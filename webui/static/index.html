@@ -7,6 +7,11 @@
   :root { --bg:#f5f6f8; --card:#fff; --line:#e3e6ea; --txt:#24292f; --sub:#6a737d;
           --blue:#0969da; --green:#1a7f37; --red:#cf222e; --amber:#9a6700; }
   * { box-sizing:border-box; margin:0; padding:0; }
+  /* 自定义占位滚动条:消除 macOS overlay 悬浮滚动条遮盖右缘文本;全部滚动容器统一生效 */
+  ::-webkit-scrollbar { width:8px; height:8px; }
+  ::-webkit-scrollbar-thumb { background:#c1c7cd; border-radius:4px; }
+  ::-webkit-scrollbar-thumb:hover { background:#9aa4af; }
+  ::-webkit-scrollbar-track { background:transparent; }
   body { font:13px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
          background:var(--bg); color:var(--txt); height:100vh; display:flex; flex-direction:column; }
   header { padding:8px 16px; background:var(--card); border-bottom:1px solid var(--line);
