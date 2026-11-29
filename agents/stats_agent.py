@@ -10,18 +10,18 @@ from agents.tool_runner import run_tool
 #============== 步骤与脚本映射 ===============
 
 SCRIPTS = {
-    "missing_single": "tools/missing_single.py",   # 2a.1 产物 04
-    "iv": "tools/iv_calc.py",                      # 2a.2 产物 05
-    "psi": "tools/psi_calc.py",                    # 2a.3 产物 06
-    "corr": "tools/correlation.py",                # 2b.1 产物 07
-    "importance": "tools/lgbm_importance.py",      # 2b.2 产物 08
+    "missing_single_stats": "tools/missing_single.py",   # 缺失单一值统计
+    "iv_decay_stats": "tools/iv_calc.py",                # IV衰减率统计
+    "psi_stats": "tools/psi_calc.py",                    # PSI统计
+    "correlation_cluster": "tools/correlation.py",       # 相关性聚簇
+    "pre_model_importance": "tools/lgbm_importance.py",  # 预模型重要度
 }
 
 #============== function 注册 ===============
 
 @register_tool("stats_agent")
 class StatsAgent(BaseTool):
-    description = "统计 Agent:阶段二a/二b 指标统计,只计算不判定。step=missing_single(04)/iv(05)/psi(06)/corr(07)/importance(08)"
+    description = "统计 Agent:阶段二a/二b 指标统计,只计算不判定。step=missing_single_stats/iv_decay_stats/psi_stats/correlation_cluster/pre_model_importance"
     parameters = {
         "type": "object",
         "properties": {

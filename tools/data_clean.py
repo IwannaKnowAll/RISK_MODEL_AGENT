@@ -3,10 +3,10 @@
 # 状态:框架 stub,计算逻辑待实现
 # 三项职能:clean_rules 特殊值转 np.nan(列名子串匹配,规则可扩展)、
 #          date_cols 日期列转 %Y%m%d、month_from 派生 month 列(%Y%m)
-# 本步不落 artifact:清洗结果写 cache/{run_id}_x_clean.parquet 与 _y_clean.parquet,供 03 join 读取
+# 本步不落 artifact:清洗结果写 cache/{run_id}_x_clean.parquet 与 _y_clean.parquet,供宽表连接(data_join)读取
 from common.artifact import cli_main
 
-STEP = "02b_clean"
+STEP = "pre_join_clean"
 TOOL = "tools/data_clean.py"
 
 

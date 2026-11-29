@@ -38,7 +38,7 @@ def check():
     assert not absent, f"缺失工具脚本:{absent}"
     assert len(WORKFLOW) == 14, "状态机应为 14 步"
     print(f"框架自检通过:工具 Agent {len(FUNCTION_LIST)} 个已注册,工具脚本 {len(scripts)} 个就位,状态机 {len(WORKFLOW)} 步")
-    print("决策点:" + ", ".join(s["no"] + " " + s["name"] for s in WORKFLOW if s["decision"]))
+    print("决策点:" + ", ".join(s["step"] for s in WORKFLOW if s["decision"]))
 
 #============== 交互模式 ===============
 

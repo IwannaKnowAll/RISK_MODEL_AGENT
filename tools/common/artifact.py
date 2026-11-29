@@ -10,7 +10,7 @@ from pathlib import Path
 #============== 信封落库 ===============
 
 def write_artifact(run_id, step, tool, params, status, results=None, summary=None, error=None, out_dir="artifacts"):
-    """写出统一信封 artifact,返回文件路径。step 形如「01_peek」「10a_search」"""
+    """写出统一信封 artifact,返回文件路径。step 用命名事实源英文名,如「data_peek」「bayes_search」"""
     env = {
         "run_id": run_id,
         "step": step,
@@ -35,7 +35,7 @@ def print_status(out, status, summary):
 
 
 def read_latest(run_id, before_step, out_dir="artifacts"):
-    """读取上游编号最大的已存在 artifact(协议 3.2)。待实现"""
+    """按上游步骤英文名检索已存在 artifact(协议 4.2)。待实现"""
     raise NotImplementedError("read_latest 上游产物读取待实现")
 
 #============== CLI 统一骨架 ===============

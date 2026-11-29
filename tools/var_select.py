@@ -3,7 +3,7 @@
 # 状态:框架 stub,计算逻辑待实现
 from common.artifact import cli_main
 
-STEP = "09_var_select"
+STEP = "var_select"
 TOOL = "tools/var_select.py"
 
 

@@ -13,20 +13,20 @@ ROOT = Path(__file__).resolve().parents[1]
 #============== 状态机步骤表(项目文档第 4 节,14 步) ===============
 
 WORKFLOW = [
-    {"no": "01",  "name": "peek",           "agent": "preprocess_agent", "step_arg": "peek",           "decision": False},
-    {"no": "02",  "name": "column_roles",   "agent": "preprocess_agent", "step_arg": "infer_roles",    "decision": True},
-    {"no": "02b", "name": "clean",          "agent": "preprocess_agent", "step_arg": "clean",          "decision": False},
-    {"no": "03",  "name": "join",           "agent": "preprocess_agent", "step_arg": "join",           "decision": False},
-    {"no": "04",  "name": "missing_single", "agent": "stats_agent",      "step_arg": "missing_single", "decision": False},
-    {"no": "05",  "name": "iv",             "agent": "stats_agent",      "step_arg": "iv",             "decision": False},
-    {"no": "06",  "name": "psi",            "agent": "stats_agent",      "step_arg": "psi",            "decision": False},
-    {"no": "3a",  "name": "initial_screen", "agent": "screen_agent",     "step_arg": "initial_screen", "decision": False},
-    {"no": "07",  "name": "corr",           "agent": "stats_agent",      "step_arg": "corr",           "decision": False},
-    {"no": "08",  "name": "importance",     "agent": "stats_agent",      "step_arg": "importance",     "decision": False},
-    {"no": "09",  "name": "var_select",     "agent": "screen_agent",     "step_arg": "var_select",     "decision": True},
-    {"no": "10a", "name": "search",         "agent": "modeling_agent",   "step_arg": "bayes_search",   "decision": False},
-    {"no": "10b", "name": "choose_params",  "agent": "modeling_agent",   "step_arg": "choose_params",  "decision": True},
-    {"no": "11",  "name": "train",          "agent": "modeling_agent",   "step_arg": "model_train",    "decision": False},
+    {"step": "data_peek",            "agent": "preprocess_agent", "decision": False},
+    {"step": "column_role_infer",    "agent": "preprocess_agent", "decision": True},
+    {"step": "pre_join_clean",       "agent": "preprocess_agent", "decision": False},
+    {"step": "data_join",            "agent": "preprocess_agent", "decision": False},
+    {"step": "missing_single_stats", "agent": "stats_agent",      "decision": False},
+    {"step": "iv_decay_stats",       "agent": "stats_agent",      "decision": False},
+    {"step": "psi_stats",            "agent": "stats_agent",      "decision": False},
+    {"step": "rule_screen",          "agent": "screen_agent",     "decision": False},
+    {"step": "correlation_cluster",  "agent": "stats_agent",      "decision": False},
+    {"step": "pre_model_importance", "agent": "stats_agent",      "decision": False},
+    {"step": "var_select",           "agent": "screen_agent",     "decision": True},
+    {"step": "bayes_search",         "agent": "modeling_agent",   "decision": False},
+    {"step": "hyperparam_choose",    "agent": "modeling_agent",   "decision": True},
+    {"step": "model_train_eval",     "agent": "modeling_agent",   "decision": False},
 ]
 
 FUNCTION_LIST = ["preprocess_agent", "stats_agent", "screen_agent", "modeling_agent", "analysis_agent"]
@@ -41,7 +41,7 @@ def build_system_message():
         "【状态机步骤表】按序推进,decision=True 为决策点必须等用户确认:",
     ]
     for s in WORKFLOW:
-        parts.append(f"- {s['no']} {s['name']} → {s['agent']}(step={s['step_arg']})"
+        parts.append(f"- {s['step']} → {s['agent']}(step={s['step']})"
                      + ("【决策点】" if s["decision"] else ""))
     return "\n\n".join(parts)
 

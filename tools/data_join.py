@@ -3,7 +3,7 @@
 # 状态:框架 stub,计算逻辑待实现
 from common.artifact import cli_main
 
-STEP = "03_join"
+STEP = "data_join"
 TOOL = "tools/data_join.py"
 
 

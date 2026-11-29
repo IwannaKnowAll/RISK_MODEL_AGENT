@@ -11,11 +11,11 @@ from agents.tool_runner import run_tool
 
 @register_tool("preprocess_agent")
 class PreprocessAgent(BaseTool):
-    description = "预处理 Agent:阶段一数据接入。step=peek 数据窥探(01);step=infer_roles 列角色推断(02,需用户确认);step=clean 拼表前清洗(02b,特殊值转nan/日期格式化/派生month,不落artifact);step=join 宽表连接(03)"
+    description = "预处理 Agent:阶段一数据接入。step=data_peek 数据窥探;step=column_role_infer 列角色推断(需用户确认);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化/派生month,不落artifact);step=data_join 宽表连接"
     parameters = {
         "type": "object",
         "properties": {
-            "step": {"type": "string", "enum": ["peek", "infer_roles", "clean", "join"], "description": "执行步骤"},
+            "step": {"type": "string", "enum": ["data_peek", "column_role_infer", "pre_join_clean", "data_join"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
             "config": {"type": "string", "description": "配置文件路径,默认 config/default_config.json"},
         },
@@ -26,19 +26,19 @@ class PreprocessAgent(BaseTool):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
         cfg = p.get("config", "config/default_config.json")
-        if step == "peek":
+        if step == "data_peek":
             return run_tool("tools/csv_peek.py", run_id, cfg)
-        if step == "infer_roles":
-            return self.infer_roles(p)
-        if step == "clean":
+        if step == "column_role_infer":
+            return self.column_role_infer(p)
+        if step == "pre_join_clean":
             return run_tool("tools/data_clean.py", run_id, cfg)
-        if step == "join":
+        if step == "data_join":
             return run_tool("tools/data_join.py", run_id, cfg)
         raise ValueError(f"未知步骤:{step}")
 
 #============== 业务逻辑 stub ===============
 
-    def infer_roles(self, p):
-        """1.2 列角色推断(文档 §4.1.2):基于 peek 与字典推断每列角色,
-        字典缺失列标「疑似无关列」,呈现推断表,等用户确认后写 config 并落库 02。待实现"""
+    def column_role_infer(self, p):
+        """1.2 列角色推断(文档 §4.1.2):基于数据窥探(data_peek)与字典推断每列角色,
+        字典缺失列标「疑似无关列」,呈现推断表,等用户确认后写 config 并落库 column_role_infer artifact。待实现"""
         raise NotImplementedError("列角色推断待实现")
