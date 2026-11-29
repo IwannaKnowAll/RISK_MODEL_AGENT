@@ -48,8 +48,14 @@
   .assistant a { color:var(--blue); }
   .errbubble { background:#ffebe9; color:var(--red); }
   #inputbar { display:flex; gap:6px; padding:8px; border-top:1px solid var(--line); align-items:center; }
-  /* 输入框:手动纵向拖高 3~10 行,超高内部竖滚,自动换行无横滚;发送按钮右对齐垂直居中 */
-  #query { flex:1; resize:vertical; height:62px; min-height:62px; max-height:210px;
+  /* 输入框:上边拖拽条调高 3~10 行(取消原生 resize 柄),超高内部竖滚,自动换行无横滚 */
+  #qbox { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #qgrip { height:6px; cursor:row-resize; position:relative; }
+  #qgrip::after { content:""; position:absolute; left:0; right:0; top:2px; height:2px;
+                  background:var(--line); border-radius:1px; }
+  #qgrip:hover::after,#qgrip.on::after { background:var(--blue); }
+  body.dragging-y { user-select:none; cursor:row-resize; }
+  #query { width:100%; resize:none; height:62px; min-height:62px; max-height:210px;
            padding:6px 8px; border:1px solid var(--line); border-radius:6px; font:inherit;
            overflow-y:auto; overflow-x:hidden; white-space:pre-wrap; word-break:break-word; }
   #send { padding:0 18px; border:0; border-radius:6px; background:var(--blue); color:#fff; cursor:pointer; }
@@ -57,6 +63,9 @@
   /* 日志:条目默认收缩(角色+行动+前两行深灰),点击展开/收起 */
   .ev { border:1px solid var(--line); border-radius:6px; margin-bottom:8px; overflow:hidden; }
   .ev .hd { padding:4px 10px; font-size:12px; display:flex; gap:8px; align-items:center; cursor:pointer; }
+  /* 角色/行动芯片平铺头行,不挤折不与内容同行 */
+  .ev .hd .tag,.ev .hd .act { flex:none; white-space:nowrap; }
+  .ev .ttl { padding:2px 10px 0; font-family:Menlo,monospace; font-size:12px; word-break:break-all; }
   .ev .pv2 { padding:2px 10px 6px; font-family:Menlo,monospace; font-size:12px; color:#57606a;
              white-space:pre-wrap; word-break:break-all;
              display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
@@ -108,7 +117,10 @@
     <h2>对话决策</h2>
     <div class="scroll" id="chat"></div>
     <div id="inputbar">
-      <textarea id="query" placeholder="输入指令,如:对三个输入文件执行数据窥探"></textarea>
+      <div id="qbox">
+        <div id="qgrip" title="拖拽调整输入框高度"></div>
+        <textarea id="query" placeholder="输入指令,如:对三个输入文件执行数据窥探"></textarea>
+      </div>
       <button id="send">发送</button>
     </div>
   </section>
@@ -173,7 +185,9 @@ function evCard(kind, title, body, ts){
   // 收缩态预览:正文前两行非空行,深灰样式
   const tmp=document.createElement("div"); tmp.innerHTML=body||"";
   const lines=(tmp.textContent||"").split("\n").filter(x=>x.trim()).slice(0,2);
-  d.innerHTML=`<div class="hd"><span class="tag t-${kind.cls}">${kind.label}</span><span class="act">${kind.act}</span><span>${esc(title)}</span><span class="ts">${ts||now()}</span></div>`
+  // 头行只留角色/行动芯片+时间戳;标题与内容一律下一行起
+  d.innerHTML=`<div class="hd"><span class="tag t-${kind.cls}">${kind.label}</span><span class="act">${kind.act}</span><span class="ts">${ts||now()}</span></div>`
+    + (title?`<div class="ttl">${esc(title)}</div>`:"")
     + (lines.length?`<div class="pv2">${esc(lines.join("\n"))}</div>`:"")
     + (body?`<div class="bd">${body}</div>`:"");
   d.querySelector(".hd").onclick=()=>d.classList.toggle("open");
@@ -189,7 +203,7 @@ function toolBody(content){
 }
 function renderEvent(ev, ts){
   const m=ev.message||{};
-  if(ev.kind==="user"){ evCard({cls:"user",label:"用户",act:"提问"}, m.content||"", ""); return; }
+  if(ev.kind==="user"){ evCard({cls:"user",label:"用户",act:"提问"}, "", esc(m.content||""), ""); return; }
   if(ev.kind==="error"){ evCard({cls:"error",label:"错误",act:"错误"}, "", esc(ev.message||"")); addBubble("errbubble", ev.message||"运行出错"); return; }
   if(ev.kind==="function_call"){
     const fc=m.function_call||{};
@@ -260,6 +274,20 @@ document.querySelectorAll(".gutter").forEach((g,gi)=>{
     document.addEventListener("mousemove",move); document.addEventListener("mouseup",up);
   });
 });
+
+/* ---- 输入框上边拖拽调高:替代原生 resize 柄 ---- */
+(function(){
+  const g=$("qgrip"), q=$("query");
+  g.addEventListener("mousedown",e=>{
+    e.preventDefault();
+    const h0=q.offsetHeight, y0=e.clientY;
+    g.classList.add("on"); document.body.classList.add("dragging-y");
+    const move=ev=>{ q.style.height=Math.max(62, Math.min(210, h0+(y0-ev.clientY)))+"px"; };
+    const up=()=>{ document.removeEventListener("mousemove",move); document.removeEventListener("mouseup",up);
+                   g.classList.remove("on"); document.body.classList.remove("dragging-y"); };
+    document.addEventListener("mousemove",move); document.addEventListener("mouseup",up);
+  });
+})();
 
 /* ---- 产物清单 ---- */
 async function loadRuns(){
