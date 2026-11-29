@@ -96,9 +96,7 @@
     </div>
     <div id="pvbar">
       数据预览:
-      <button data-src="dict_file">字典</button>
-      <button data-src="data_x">data_X</button>
-      <button data-src="data_y">data_Y</button>
+      <span id="pvkeys"></span>
       <button data-src="joined">建模宽表</button>
     </div>
     <div id="pvmeta"></div>
@@ -202,10 +200,11 @@ async function loadRuns(){
   loadSteps();
 }
 async function loadSteps(){
-  const rid=$("runsel").value; if(!rid){ $("steps").innerHTML='<div class="empty">暂无产物</div>'; return; }
+  const rid=$("runsel").value;
+  if(!rid){ $("steps").innerHTML='<div class="empty">暂无产物</div>'; $("pvkeys").innerHTML=""; return; }
   const d=await (await fetch("/api/runs")).json();
   const g=d.runs.find(r=>r.run_id===rid);
-  if(!g){ $("steps").innerHTML='<div class="empty">该 run 暂无信封</div>'; return; }
+  if(!g){ $("steps").innerHTML='<div class="empty">该 run 暂无信封</div>'; $("pvkeys").innerHTML=""; return; }
   $("steps").innerHTML="";
   g.items.forEach(it=>{
     const row=document.createElement("div"); row.className="step";
@@ -214,6 +213,7 @@ async function loadSteps(){
                       row.classList.add("active"); showEnv(it); };
     $("steps").appendChild(row);
   });
+  loadPeekKeys(g.items);
 }
 async function showEnv(it){
   $("dtitle").textContent=`${it.step} (${it.dir}/${it.path.split("/").pop()})`;
@@ -225,18 +225,34 @@ async function showEnv(it){
 $("runsel").onchange=loadSteps;
 
 /* ---- 数据预览 ---- */
-document.querySelectorAll("#pvbar button").forEach(b=>b.onclick=async()=>{
-  const rid=$("runsel").value; if(!rid) return;
-  const r=await fetch(`/api/preview?run_id=${rid}&source=${b.dataset.src}`);
-  if(!r.ok){ const d=await r.json().catch(()=>({})); $("pvmeta").textContent=d.detail||"预览失败";
-             $("pvwrap").innerHTML='<div class="empty">无数据</div>'; return; }
-  const d=await r.json();
-  $("pvmeta").textContent=Object.entries(d.meta||{}).map(([k,v])=>`${k}: ${v}`).join("  |  ");
-  if(!d.rows.length){ $("pvwrap").innerHTML='<div class="empty">空表</div>'; return; }
-  const cols=d.columns;
-  $("pvwrap").innerHTML="<table><thead><tr>"+cols.map(c=>`<th>${esc(c)}</th>`).join("")+"</tr></thead><tbody>"
-    + d.rows.map(row=>"<tr>"+cols.map(c=>`<td>${esc(row[c])}</td>`).join("")+"</tr>").join("")+"</tbody></table>";
-});
+function bindPv(b){
+  b.onclick=async()=>{
+    const rid=$("runsel").value; if(!rid) return;
+    const r=await fetch(`/api/preview?run_id=${rid}&source=${encodeURIComponent(b.dataset.src)}`);
+    if(!r.ok){ const d=await r.json().catch(()=>({})); $("pvmeta").textContent=d.detail||"预览失败";
+               $("pvwrap").innerHTML='<div class="empty">无数据</div>'; return; }
+    const d=await r.json();
+    $("pvmeta").textContent=Object.entries(d.meta||{}).map(([k,v])=>`${k}: ${v}`).join("  |  ");
+    if(!d.rows.length){ $("pvwrap").innerHTML='<div class="empty">空表</div>'; return; }
+    const cols=d.columns;
+    $("pvwrap").innerHTML="<table><thead><tr>"+cols.map(c=>`<th>${esc(c)}</th>`).join("")+"</tr></thead><tbody>"
+      + d.rows.map(row=>"<tr>"+cols.map(c=>`<td>${esc(row[c])}</td>`).join("")+"</tr>").join("")+"</tbody></table>";
+  };
+}
+bindPv(document.querySelector('#pvbar button[data-src="joined"]'));
+// 窥探预览按钮动态生成:读 data_peek 信封 results 的 file_key(文件名去扩展名)
+async function loadPeekKeys(items){
+  const box=$("pvkeys"); box.innerHTML="";
+  const it=items.find(x=>x.step==="data_peek" && x.dir==="artifacts");
+  if(!it) return;
+  const r=await fetch("/api/artifact?path="+encodeURIComponent(it.path));
+  if(!r.ok) return;
+  const env=await r.json();
+  Object.keys(env.results||{}).forEach(k=>{
+    const b=document.createElement("button"); b.dataset.src=k; b.textContent=k;
+    bindPv(b); box.appendChild(b);
+  });
+}
 
 /* ---- 初始化:状态 + 历史恢复 ---- */
 (async function init(){

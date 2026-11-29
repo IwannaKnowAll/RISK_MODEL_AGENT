@@ -227,8 +227,8 @@ def trace(run_id: str):
 
 @app.get("/api/preview")
 def preview(run_id: str, source: str):
-    """source=dict_file/data_x/data_y:读 data_peek 信封 preview;
-    source=joined:pyarrow iter_batches 取宽表前 5 行,不全量加载"""
+    """source=joined:pyarrow iter_batches 取宽表前 5 行,不全量加载;
+    其余 source=任意 file_key(文件名去扩展名):读 data_peek 信封 results[source] 的 preview"""
     if source == "joined":
         p = Path("data") / f"{run_id}_joined.parquet"
         if not p.exists():
@@ -239,8 +239,6 @@ def preview(run_id: str, source: str):
         rows = json.loads(head.to_json(orient="records", date_format="iso"))
         return {"source": source, "columns": head.columns.tolist(), "rows": rows,
                 "meta": {"n_rows": pf.metadata.num_rows, "path": str(p)}}
-    if source not in ("dict_file", "data_x", "data_y"):
-        raise HTTPException(400, "source 须为 dict_file/data_x/data_y/joined")
     p = Path("artifacts") / f"{run_id}_data_peek.json"
     if not p.exists():
         raise HTTPException(404, f"数据窥探信封不存在: {p}")

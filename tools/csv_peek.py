@@ -3,7 +3,7 @@
 # 单文件剖析:CSV 只读前 peek_rows 行(nrows 限内存)+最窄列计行数;Parquet 走 metadata 零全量读取
 # 文件体积直接取磁盘 stat;全量内存按固定公式预估,object 列给样本串长区间
 # 信封合并:多次调用按 file_key 合并 results 进同一 {run_id}_data_peek.json
-# 调用接口:--input 路径直传,一次一文件,路径匹配 config 三输入得 file_key;失败信封落 errors/
+# 调用接口:--input 路径直传,一次一文件,收任意 CSV/Parquet 路径,file_key=文件名去扩展名;失败信封落 errors/
 import json
 from pathlib import Path
 
@@ -110,19 +110,11 @@ def _profile(path, n):
 
 
 def peek(cfg, run_id, path):
-    """单文件入口:--input 路径匹配 config 三输入得 file_key,剖析后按 file_key 合并进同一信封。
-    路径不在 config 三输入内 → BusinessError(退出码 2);同文件重跑覆盖更新该 key。
+    """单文件入口:--input 收任意 CSV/Parquet 路径,file_key=文件名去扩展名。
+    剖析后按 file_key 合并进同一信封;同文件重跑覆盖更新该 key。
     返回 (results, summary)"""
-    d = cfg["data"]
     n = cfg.get("peek_rows", 5)
-    files = {"dict_file": d["dict_file"], "data_x": d["data_x"], "data_y": d["data_y"]}
-    target = Path(path).resolve()
-    matched = [k for k, v in files.items() if Path(v).resolve() == target]
-    if not matched:
-        raise BusinessError(
-            message=f"输入路径不在 config 三输入内: {path}",
-            hint="核对 --input 与 config 的 data.dict_file/data_x/data_y 一致后重跑数据窥探(data_peek)")
-    file_key = matched[0]
+    file_key = Path(path).stem
     r = _profile(path, n)
     # 合并语义:读已有 success 信封的 results,本次 file_key 覆盖更新
     env_path = Path("artifacts") / f"{run_id}_{STEP}.json"
