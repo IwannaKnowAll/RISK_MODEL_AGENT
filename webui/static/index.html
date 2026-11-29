@@ -15,10 +15,16 @@
   #runid { color:var(--sub); font-family:Menlo,monospace; }
   #busy { padding:1px 8px; border-radius:10px; font-size:12px; background:#ddf4e4; color:var(--green); }
   #busy.on { background:#fff8c5; color:var(--amber); }
-  main { flex:1; display:grid; grid-template-columns:1fr 1fr 1.2fr; gap:8px; padding:8px; min-height:0; }
-  /* min-width:0 钉死 grid 列宽,宽表/长内容只在子容器内滚动,不撑出页面横向滚动条 */
+  main { flex:1; display:flex; padding:8px; min-height:0; }
+  /* 可拖分隔条:调整相邻两栏宽度,比例存 localStorage,刷新/切换 run 保留 */
+  .gutter { flex:0 0 8px; cursor:col-resize; position:relative; }
+  .gutter::after { content:""; position:absolute; left:3px; top:0; bottom:0; width:2px;
+                   background:transparent; border-radius:1px; }
+  .gutter:hover::after,.gutter.on::after { background:var(--blue); }
+  body.dragging { user-select:none; cursor:col-resize; }
+  /* min-width:0 钉死列宽下限由拖动钳制保证,宽表/长内容只在子容器内滚动,不撑出页面横向滚动条 */
   .col { background:var(--card); border:1px solid var(--line); border-radius:6px;
-         display:flex; flex-direction:column; min-height:0; min-width:0; }
+         display:flex; flex-direction:column; min-height:0; min-width:0; flex:1 1 0; }
   .col h2 { font-size:13px; padding:8px 12px; border-bottom:1px solid var(--line); color:var(--sub); }
   .scroll { flex:1; overflow:auto; padding:10px 12px; min-height:0; }
   /* 对话 */
@@ -41,16 +47,24 @@
                           color:var(--sub); margin:0 0 6px; }
   .assistant a { color:var(--blue); }
   .errbubble { background:#ffebe9; color:var(--red); }
-  #inputbar { display:flex; gap:6px; padding:8px; border-top:1px solid var(--line); }
-  #query { flex:1; resize:none; height:56px; padding:6px 8px; border:1px solid var(--line);
-           border-radius:6px; font:inherit; }
+  #inputbar { display:flex; gap:6px; padding:8px; border-top:1px solid var(--line); align-items:center; }
+  /* 输入框:手动纵向拖高 3~10 行,超高内部竖滚,自动换行无横滚;发送按钮右对齐垂直居中 */
+  #query { flex:1; resize:vertical; height:62px; min-height:62px; max-height:210px;
+           padding:6px 8px; border:1px solid var(--line); border-radius:6px; font:inherit;
+           overflow-y:auto; overflow-x:hidden; white-space:pre-wrap; word-break:break-word; }
   #send { padding:0 18px; border:0; border-radius:6px; background:var(--blue); color:#fff; cursor:pointer; }
   #send:disabled { background:#b6c4d4; cursor:not-allowed; }
-  /* 事件流 */
+  /* 日志:条目默认收缩(角色+行动+前两行深灰),点击展开/收起 */
   .ev { border:1px solid var(--line); border-radius:6px; margin-bottom:8px; overflow:hidden; }
-  .ev .hd { padding:4px 10px; font-size:12px; display:flex; gap:8px; align-items:center; }
-  .ev .bd { padding:6px 10px; border-top:1px solid var(--line); font-family:Menlo,monospace;
+  .ev .hd { padding:4px 10px; font-size:12px; display:flex; gap:8px; align-items:center; cursor:pointer; }
+  .ev .pv2 { padding:2px 10px 6px; font-family:Menlo,monospace; font-size:12px; color:#57606a;
+             white-space:pre-wrap; word-break:break-all;
+             display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .ev .bd { display:none; padding:6px 10px; border-top:1px solid var(--line); font-family:Menlo,monospace;
             font-size:12px; white-space:pre-wrap; word-break:break-all; max-height:220px; overflow-y:auto; }
+  .ev.open .bd { display:block; }
+  .ev.open .pv2 { display:none; }
+  .act { padding:0 6px; border-radius:8px; font-size:11px; background:#eef1f4; color:var(--sub); }
   .tag { padding:0 6px; border-radius:8px; font-size:11px; color:#fff; }
   .t-user { background:#57606a; } .t-assistant { background:var(--blue); }
   .t-call { background:#8250df; } .t-tool { background:var(--green); } .t-error { background:var(--red); }
@@ -91,17 +105,19 @@
 </header>
 <main>
   <section class="col">
-    <h2>对话(决策点在此回复确认)</h2>
+    <h2>对话决策</h2>
     <div class="scroll" id="chat"></div>
     <div id="inputbar">
       <textarea id="query" placeholder="输入指令,如:对三个输入文件执行数据窥探"></textarea>
       <button id="send">发送</button>
     </div>
   </section>
+  <div class="gutter"></div>
   <section class="col">
-    <h2>调度 / 子 Agent / tool call 事件流</h2>
+    <h2>日志</h2>
     <div class="scroll" id="timeline"></div>
   </section>
+  <div class="gutter"></div>
   <section class="col">
     <h2>中间产物清单 / 信封 / 数据预览</h2>
     <select id="runsel"></select>
@@ -139,7 +155,8 @@ function addBubble(cls, text){
   $("chat").appendChild(d); $("chat").scrollTop=$("chat").scrollHeight; return d;
 }
 function renderTurn(){
-  // 本轮 assistant 定稿/流式文本 → 对话气泡(function_call 消息只进事件流)
+  // 本轮 assistant 定稿/流式文本 → 对话气泡(function_call 消息只进日志)
+  // data-ti 仅在本轮内有效:新轮 user 事件已清除旧泡标记,防跨轮 index 撞车覆写旧回复
   Object.keys(TURN).sort((a,b)=>a-b).forEach(i=>{
     const m=TURN[i];
     if(m.role!=="assistant" || m.function_call || !m.content) return;
@@ -150,11 +167,16 @@ function renderTurn(){
   $("chat").scrollTop=$("chat").scrollHeight;
 }
 
-/* ---- 事件流 ---- */
+/* ---- 日志 ---- */
 function evCard(kind, title, body, ts){
   const d=document.createElement("div"); d.className="ev";
-  d.innerHTML=`<div class="hd"><span class="tag t-${kind.cls}">${kind.label}</span><span>${esc(title)}</span><span class="ts">${ts||now()}</span></div>`
+  // 收缩态预览:正文前两行非空行,深灰样式
+  const tmp=document.createElement("div"); tmp.innerHTML=body||"";
+  const lines=(tmp.textContent||"").split("\n").filter(x=>x.trim()).slice(0,2);
+  d.innerHTML=`<div class="hd"><span class="tag t-${kind.cls}">${kind.label}</span><span class="act">${kind.act}</span><span>${esc(title)}</span><span class="ts">${ts||now()}</span></div>`
+    + (lines.length?`<div class="pv2">${esc(lines.join("\n"))}</div>`:"")
     + (body?`<div class="bd">${body}</div>`:"");
+  d.querySelector(".hd").onclick=()=>d.classList.toggle("open");
   $("timeline").appendChild(d); $("timeline").scrollTop=$("timeline").scrollHeight; return d;
 }
 function toolBody(content){
@@ -167,17 +189,17 @@ function toolBody(content){
 }
 function renderEvent(ev, ts){
   const m=ev.message||{};
-  if(ev.kind==="user"){ evCard({cls:"user",label:"用户"}, m.content||"", ""); return; }
-  if(ev.kind==="error"){ evCard({cls:"error",label:"错误"}, "", esc(ev.message||"")); addBubble("errbubble", ev.message||"运行出错"); return; }
+  if(ev.kind==="user"){ evCard({cls:"user",label:"用户",act:"提问"}, m.content||"", ""); return; }
+  if(ev.kind==="error"){ evCard({cls:"error",label:"错误",act:"错误"}, "", esc(ev.message||"")); addBubble("errbubble", ev.message||"运行出错"); return; }
   if(ev.kind==="function_call"){
     const fc=m.function_call||{};
-    evCard({cls:"call",label:"调度"}, "主 Agent → "+(fc.name||m.name||""), esc(fc.arguments||""), ts); return;
+    evCard({cls:"call",label:"调度",act:"tools calling"}, "主 Agent → "+(fc.name||m.name||""), esc(fc.arguments||""), ts); return;
   }
   if(ev.kind==="tool_result"){
-    evCard({cls:"tool",label:"工具结果"}, m.name||"", toolBody(m.content||""), ts); return;
+    evCard({cls:"tool",label:"工具结果",act:"工具结果"}, m.name||"", toolBody(m.content||""), ts); return;
   }
   if(ev.kind==="assistant" && m.content){
-    evCard({cls:"assistant",label:"主 Agent"}, "", esc(m.content), ts);
+    evCard({cls:"assistant",label:"主 Agent",act:"回答"}, "", esc(m.content), ts);
   }
 }
 
@@ -187,7 +209,9 @@ function connect(){
   es.onmessage=e=>{
     const ev=JSON.parse(e.data);
     if(ev.kind==="hello"){ return; }
-    if(ev.kind==="user"){ TURN={}; renderEvent(ev); addBubble("user", ev.message.content); return; }
+    if(ev.kind==="user"){ TURN={};
+      document.querySelectorAll("#chat [data-ti]").forEach(el=>el.removeAttribute("data-ti"));
+      renderEvent(ev); addBubble("user", ev.message.content); return; }
     if(ev.kind==="partial" || ev.kind==="message"){
       TURN[ev.index]=ev.message; renderTurn();
       if(ev.kind==="message"){
@@ -211,6 +235,31 @@ async function send(){
 }
 $("send").onclick=send;
 $("query").addEventListener("keydown",e=>{ if(e.key==="Enter"&&!e.shiftKey){ e.preventDefault(); send(); } });
+
+/* ---- 三栏宽度拖动:比例存 localStorage,刷新/切换 run 保留 ---- */
+const COLW_KEY="webui_colw", MIN_W=220;
+const cols=()=>[...document.querySelectorAll("main .col")];
+function applyW(w){ cols().forEach((c,i)=>c.style.flexGrow=w[i]); }
+function saveW(){ localStorage.setItem(COLW_KEY, JSON.stringify(cols().map(c=>c.getBoundingClientRect().width))); }
+(function(){
+  let w=null; try{ w=JSON.parse(localStorage.getItem(COLW_KEY)||"null"); }catch(e){}
+  applyW(Array.isArray(w)&&w.length===3 ? w : [1,1,1.2]);
+})();
+document.querySelectorAll(".gutter").forEach((g,gi)=>{
+  g.addEventListener("mousedown",e=>{
+    e.preventDefault();
+    const cs=cols(), a=cs[gi], b=cs[gi+1];
+    const wa=a.getBoundingClientRect().width, wb=b.getBoundingClientRect().width, x0=e.clientX, tot=wa+wb;
+    g.classList.add("on"); document.body.classList.add("dragging");
+    const move=ev=>{
+      const na=Math.max(MIN_W, Math.min(tot-MIN_W, wa+(ev.clientX-x0)));
+      a.style.flexGrow=na; b.style.flexGrow=tot-na;
+    };
+    const up=()=>{ document.removeEventListener("mousemove",move); document.removeEventListener("mouseup",up);
+                   g.classList.remove("on"); document.body.classList.remove("dragging"); saveW(); };
+    document.addEventListener("mousemove",move); document.addEventListener("mouseup",up);
+  });
+});
 
 /* ---- 产物清单 ---- */
 async function loadRuns(){
