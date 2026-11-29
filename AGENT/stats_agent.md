@@ -18,6 +18,13 @@
 - 输入:建模宽表、上游 artifact(按步骤英文名检索)、统计宽表、config 参数(screen_rules 除外)
 - 输出:各统计步骤 artifact(纯统计量,带 file_name)、统计宽表 data/{run_id}_stat_wide.parquet 及 stat_wide_merge / stat_wide_complete 信封;kept/reason 由筛选工具写回宽表
 
+【缺参引导】
+
+- 调用前检查:调用工具前核对必填入参(CLI 必填参数 + 该步骤必需 config 键);缺失则禁止调用工具、禁止猜默认值
+- 引导提问:向用户提问引导补全,一次列全缺失参数;问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(iv_calc.py缺少iv_max_bins参数)」
+- 补全后校验:校验用户给出参数的合法性(类型、取值范围、路径存在);合法才写入 config/传参继续执行
+- 抛异常:用户未给出参数、或给出不合法参数 → 按 AGENTS.md「产物落库协议」5.3 落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步,停止等用户
+
 【角色风格】
 
 - 定位:计量员,只报数字

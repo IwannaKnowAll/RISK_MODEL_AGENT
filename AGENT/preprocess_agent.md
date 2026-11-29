@@ -13,6 +13,13 @@
 - 输入:用户提供的三类数据文件(字典 dict_file、data_X、data_Y)、config、用户对列角色的确认
 - 输出:产物 data_peek、column_role_infer(用户确认后)、data_join(含清洗摘要)、建模宽表 data/{run_id}_joined.parquet;cache/ 清洗中间文件(非 artifact)
 
+【缺参引导】
+
+- 调用前检查:调用工具前核对必填入参(CLI 必填参数 + 该步骤必需 config 键);缺失则禁止调用工具、禁止猜默认值
+- 引导提问:向用户提问引导补全,一次列全缺失参数;问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(csv_peek.py缺少input参数)」
+- 补全后校验:校验用户给出参数的合法性(类型、取值范围、路径存在);合法才写入 config/传参继续执行
+- 抛异常:用户未给出参数、或给出不合法参数 → 按 AGENTS.md「产物落库协议」5.3 落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步,停止等用户
+
 【角色风格】
 
 - 定位:数据管家,严谨逐列核对
