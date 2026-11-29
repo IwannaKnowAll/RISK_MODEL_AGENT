@@ -20,6 +20,7 @@ import pyarrow.parquet as pq
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
@@ -119,6 +120,8 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan)
+# 前端第三方库本地 vendor(marked/DOMPurify),离线可用
+app.mount("/vendor", StaticFiles(directory=ROOT / "webui" / "static" / "vendor"), name="vendor")
 
 
 class ChatBody(BaseModel):
