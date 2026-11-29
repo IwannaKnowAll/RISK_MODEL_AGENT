@@ -3,7 +3,7 @@
 # 单文件剖析:CSV 只读前 peek_rows 行(nrows 限内存)+最窄列计行数;Parquet 走 metadata 零全量读取
 # 文件体积直接取磁盘 stat;全量内存按固定公式预估,object 列给样本串长区间
 # 信封合并:多次调用按 file_key 合并 results 进同一 {run_id}_data_peek.json
-# 调用接口(--input 路径直传)与失败落 errors/ 待 cli_main 扩展任务落地;当前入口暂依次读 config 三输入
+# 调用接口:--input 路径直传,一次一文件,路径匹配 config 三输入得 file_key;失败信封落 errors/
 import json
 from pathlib import Path
 
@@ -109,29 +109,32 @@ def _profile(path, n):
     }
 
 
-def peek(cfg, run_id):
-    """单文件剖析内核 _profile 逐文件执行,results 按 file_key 合并进同一信封。
-    调用接口(--input 路径直传)待定稿,当前入口暂依次读 config 三输入。
+def peek(cfg, run_id, path):
+    """单文件入口:--input 路径匹配 config 三输入得 file_key,剖析后按 file_key 合并进同一信封。
+    路径不在 config 三输入内 → BusinessError(退出码 2);同文件重跑覆盖更新该 key。
     返回 (results, summary)"""
     d = cfg["data"]
     n = cfg.get("peek_rows", 5)
     files = {"dict_file": d["dict_file"], "data_x": d["data_x"], "data_y": d["data_y"]}
-    # 合并语义:读已有 success 信封的 results,本次剖析按 file_key 覆盖更新
+    target = Path(path).resolve()
+    matched = [k for k, v in files.items() if Path(v).resolve() == target]
+    if not matched:
+        raise BusinessError(
+            message=f"输入路径不在 config 三输入内: {path}",
+            hint="核对 --input 与 config 的 data.dict_file/data_x/data_y 一致后重跑数据窥探(data_peek)")
+    file_key = matched[0]
+    r = _profile(path, n)
+    # 合并语义:读已有 success 信封的 results,本次 file_key 覆盖更新
     env_path = Path("artifacts") / f"{run_id}_{STEP}.json"
     results = {}
     if env_path.exists():
         prev = json.loads(env_path.read_text(encoding="utf-8"))
         if prev.get("status") == "success":
             results = prev.get("results", {})
-    summary = {}
-    for key, path in files.items():
-        r = _profile(path, n)
-        results[key] = r
-        summary[f"{key}_n_rows"] = r["n_rows"]
-        summary[f"{key}_n_columns"] = r["n_columns"]
+    results[file_key] = r
+    summary = {"files_done": sorted(results), "n_rows": r["n_rows"], "n_columns": r["n_columns"]}
     return results, summary
 
 
 if __name__ == "__main__":
-    cli_main(STEP, TOOL, peek,
-             param_keys=["peek_rows", "data.dict_file", "data.data_x", "data.data_y"])
+    cli_main(STEP, TOOL, peek, param_keys=["peek_rows"], input_arg=True, fail_dir="errors")

@@ -89,7 +89,7 @@ def _extract_params(cfg, param_keys):
     return params
 
 
-def cli_main(step, tool, func, param_keys=None, artifact=True):
+def cli_main(step, tool, func, param_keys=None, artifact=True, input_arg=False, fail_dir=None):
     """工具 CLI 统一入口:解析 --config/--run-id → 执行 func(cfg, run_id) → 落库 + 状态行。
     退出码:0=成功、2=业务失败(已落库)、3=工具或依赖缺失、4=数据规范校验失败。
     异常映射:NotImplementedError/ImportError → tool_missing/3;InvalidDataError → invalid_data/4;
@@ -97,16 +97,25 @@ def cli_main(step, tool, func, param_keys=None, artifact=True):
     param_keys:本步入参的 cfg 键路径列表,落库 params 只记录函数入参(协议 5.2)。
     artifact=False(成功不产 artifact 的步骤,如 pre_join_clean):
       func 返回 (out_paths, summary),out_paths 为 cache 文件路径(str 或 list),成功只打印状态行不写信封;
-      失败信封仍必须落库(协议 5.3),落 errors/ 目录,不与 artifacts/ 冲突"""
+      失败信封仍必须落库(协议 5.3),落 errors/ 目录,不与 artifacts/ 冲突。
+    input_arg=True(一次一文件步骤,如 data_peek):增加必填 --input <路径>,
+      func 签名为 func(cfg, run_id, input_path),params 额外记录 input 路径。
+    fail_dir:失败信封目录,默认随 artifact(True→artifacts/,False→errors/);
+      可显式指定(如 data_peek 成功产信封但失败落 errors/)"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--run-id", required=True)
+    if input_arg:
+        parser.add_argument("--input", required=True)
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     params = _extract_params(cfg, param_keys)
-    fail_dir = "artifacts" if artifact else "errors"
+    if input_arg:
+        params["input"] = args.input
+    if fail_dir is None:
+        fail_dir = "artifacts" if artifact else "errors"
     try:
-        results, summary = func(cfg, args.run_id)
+        results, summary = func(cfg, args.run_id, args.input) if input_arg else func(cfg, args.run_id)
     except (NotImplementedError, ImportError) as e:
         out = write_artifact(args.run_id, step, tool, params=params, status="tool_missing",
                              error={"code": 3, "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},

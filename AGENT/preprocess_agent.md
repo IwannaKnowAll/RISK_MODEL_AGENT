@@ -70,8 +70,8 @@
 - 单文件剖析:只读前「peek_rows」行(默认 5,CSV 用 nrows 限内存)+ 完整列名 + 各列 dtype(CSV 为样本推断,Parquet 取 schema)
 - 总行数:Parquet 取 metadata.num_rows(零全量读取);CSV 只读最窄列(usecols)计数
 - 文件体积直接取磁盘 stat,不读数据;全量内存按固定公式预估:n_rows×(8+Σ列宽),bool=1、数值/日期=itemsize、object/str=8+49+样本串长(最小~最大区间);单位自适应 B/KB/MB/GB,信封同存原始字节与可读串
-- 信封合并:多次调用按 file_key(dict_file/data_x/data_y)合并 results 进同一 {run_id}_data_peek.json;失败信封落 errors/(待 cli_main 扩展)
-- 调用接口(--input 路径直传、一次一文件)待定稿;当前入口暂依次读 config 三输入
+- 调用接口:--input 路径直传,一次一文件;路径匹配 config 三输入得 file_key,不匹配 → status=「error」(退出码 2)
+- 信封合并:多次调用按 file_key(dict_file/data_x/data_y)合并 results 进同一 {run_id}_data_peek.json,同文件重跑覆盖更新;失败信封落 errors/{run_id}_data_peek.json
 - 产物:{run_id}_data_peek.json
 
 2. 列角色推断(column_role_infer,预处理 Agent,无计算)
