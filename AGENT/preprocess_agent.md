@@ -4,7 +4,7 @@
 
 - 数据窥探(data_peek):调用 tools/csv_peek.py
 - 列角色推断(column_role_infer):基于数据窥探(data_peek)结果与指标字典,推断每列角色(身份（关联键） / 无关 / 指标 / 标签 / 月份 );data_X 中字典不存在的列标记「疑似无关列」;产出「列角色推断表」(列名、所属文件、推断角色、依据)。本步骤无计算
-- 拼表前清洗(pre_join_clean):调用 tools/data_clean.py,按 clean_rules(col_pattern 列名子串匹配 + values 值列表,规则可扩展)将特殊值转 np.nan;date_cols 日期列转 %Y%m%d;月份不派生,month_col 以 data_Y 自带列为唯一来源。对 data_X 与 data_Y 同时生效;不落 artifact,清洗结果写 cache/{run_id}_x_clean.parquet 与 _y_clean.parquet
+- 拼表前清洗(pre_join_clean):调用 tools/data_clean.py,按 clean_rules(col_pattern 列名子串匹配 + values 值列表,规则可扩展)将特殊值转 np.nan;date_cols 日期列转 %Y%m%d;月份不派生,month_col 以 data_Y 自带列为唯一来源。对 data_X 与 data_Y 同时生效;成功不产 artifact,清洗结果写 cache/{run_id}_x_clean.parquet 与 _y_clean.parquet;失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
 - 宽表连接(data_join):调用 tools/data_join.py,读取拼表前清洗(pre_join_clean)后的 cache 文件,按 config split_col 整型切分点与 month_col 派生划分(month <= 切分点 → base_data,month > 切分点 → test_data),产出建模宽表;清洗摘要随本步产物落库
 - 呈现数据体检摘要(行数、base_data/test_data 样本量、各月样本量、坏率)
 - 职责边界未提到的操作禁止执行
@@ -35,7 +35,7 @@
 - 月份列 month_col:格式「%Y%m」,以 data_Y 中的 month_col 列为唯一月份来源,用于划分与 PSI 月度监控
 - 划分:config「split_col」固定只能输入一个整型切分点(如 202601);month <= 切分点的样本为 base_data(基准 data),month > 切分点的样本为 test_data(对比 data);划分由宽表连接(data_join)派生写入宽表 split 列;train/test/oot 与 base_data/test_data 的派生映射待定义(见 todo_list.md)
 
-4. 连接:data_X 与 data_Y 按用户指定的关联键(默认为身份列)连接为一张建模宽表。连接必须在所有统计量计算之前完成;此后全部工具只读宽表,不再触碰原始文件。关联键缺失、匹配率异常或重复匹配 → status=「invalid_data」终止,等用户处理
+4. 连接:data_X 与 data_Y 按用户指定的关联键(默认为身份列)连接为一张建模宽表。连接必须在所有统计量计算之前完成;此后全部工具只读宽表,不再触碰原始文件。关联键缺失或重复匹配 → status=「invalid_data」终止,等用户处理;匹配率<100% → 展示总行数、未匹配行数、匹配率,转交用户判断是否继续(决策点,不设阈值)
 
 5. 数据体检(加载后强制,含在 join 产物中):行数、base_data/test_data 样本量、各月样本量、坏率;标签取值非 0/1 → 数据校验失败(退出码 4)终止
 
@@ -81,10 +81,11 @@
 - 特殊值转 np.nan:按「clean_rules」逐条执行,每条含 col_pattern(列名子串匹配)与 values(待转值列表),规则可无限追加,对 data_X 与 data_Y 同时生效。默认两条:名称带「f0」的列 [-999, -1111] 转 nan;名称带「score」的列 [0] 转 nan
 - 日期格式化:「date_cols」(默认 [],按数据集指定)中的日期列统一转 %Y%m%d(如 2024-10-31 → 20241031)
 - 月份不派生:month_col 以 data_Y 自带列为唯一来源(见本文件「数据规范」)
-- 本步不落 artifact:清洗结果写 cache/{run_id}_x_clean.parquet 与 cache/{run_id}_y_clean.parquet,供宽表连接(data_join)读取;清洗摘要随宽表连接(data_join)产物落库
+- 成功不产 artifact:清洗结果写 cache/{run_id}_x_clean.parquet 与 cache/{run_id}_y_clean.parquet,供宽表连接(data_join)读取;清洗摘要随宽表连接(data_join)产物落库;失败信封落 errors/{run_id}_pre_join_clean.json
 
 4. 宽表连接(data_join,tools/data_join.py,预处理 Agent)
 - 读取拼表前清洗(pre_join_clean)后的 cache 文件,按 config 关联键连接 data_X 与 data_Y,产出建模宽表 data/{run_id}_joined.parquet
 - 派生划分:按 config「split_col」整型切分点与 month_col 比较,month <= 切分点 → base_data,month > 切分点 → test_data,写入宽表 split 列
+- 匹配率<100%:展示总行数、未匹配行数、匹配率,转交用户判断是否继续(决策点,不设阈值)
 - 产物:{run_id}_data_join.json(行数、匹配率、target 分布、清洗摘要,及数据体检摘要:base_data/test_data 样本量、各月样本量、坏率)
 - 此后全部步骤只读宽表,不再触碰原始文件

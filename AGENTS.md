@@ -32,7 +32,7 @@
   |---|---|---|---|
   | 数据窥探 | data_peek | 预处理 | artifact |
   | 列角色推断 | column_role_infer | 预处理(用户确认) | artifact |
-  | 拼表前清洗 | pre_join_clean | 预处理 | 不产 artifact,cache/{run_id}_x_clean.parquet、_y_clean.parquet,摘要随宽表连接落库 |
+  | 拼表前清洗 | pre_join_clean | 预处理 | 成功不产 artifact:cache/{run_id}_x_clean.parquet、_y_clean.parquet,摘要随宽表连接落库;失败信封落 errors/ |
   | 宽表连接 | data_join | 预处理 | artifact + data/{run_id}_joined.parquet |
   | 缺失单一值统计 | missing_single_stats | 统计 | artifact |
   | IV衰减率统计 | iv_decay_stats | 统计 | artifact |
@@ -84,7 +84,7 @@
 ```
 
 - step 字段一律用步骤英文名;params 只记录函数入参
-- 5.3 status 取值:success / error / tool_missing / invalid_data;非 success 也必须完整落库并含 error 详情:error / tool_missing / invalid_data 时 results 置空、必含 error:{code, message, hint},hint 给出用户可执行的下一步(如安装命令)
+- 5.3 status 取值:success / error / tool_missing / invalid_data;非 success 也必须完整落库并含 error 详情:error / tool_missing / invalid_data 时 results 置空、必含 error:{code, message, hint},hint 给出用户可执行的下一步(如安装命令);成功不产 artifact 的步骤(如拼表前清洗 pre_join_clean)失败信封单独落 errors/{run_id}_<步骤英文名>.json,不与 artifacts/ 冲突
 - 5.4 run_id 格式「YYYYMMDD_HHMMSS」,每次全流程开始时生成并告知用户
 
 6. 缺工具处理协议
@@ -106,7 +106,7 @@
 - 7.5 push 失败:禁止修改任何代码,先解决推送问题
 - 7.6 里程碑 tag:可用里程碑打语义化版本(V0.1 框架、V0.2 数据接入可用…),回滚与追溯看 tag
 - 7.7 仅文档类修改(不改 tools/、config/、agents/)豁免高危备份,直接 docs 提交
-- 7.8 .gitignore:data/、artifacts/、cache/、models/、__pycache__/、*.log、.pytest_cache/、.DS_Store、workspace/
+- 7.8 .gitignore:data/、artifacts/、errors/、cache/、models/、__pycache__/、*.log、.pytest_cache/、.DS_Store、workspace/
 
 8. 测试方案
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/csv_peek.py — 1.1 数据窥探(项目文档 §4.1.1)
+# tools/csv_peek.py — 数据窥探(data_peek),口径见 AGENT/preprocess_agent.md「步骤详细口径」
 # 状态:框架 stub,计算逻辑待实现
 from common.artifact import cli_main
 
@@ -14,4 +14,5 @@ def peek(cfg, run_id):
 
 
 if __name__ == "__main__":
-    cli_main(STEP, TOOL, peek)
+    cli_main(STEP, TOOL, peek,
+             param_keys=["peek_rows", "data.dict_file", "data.data_x", "data.data_y"])
