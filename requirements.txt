@@ -7,4 +7,7 @@ optuna
 pyarrow
 pytest
 qwen-agent
+fastapi
+uvicorn
+sse-starlette
 # toad  # 仅 dev:测试对照依赖

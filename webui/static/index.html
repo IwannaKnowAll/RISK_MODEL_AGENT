@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>风控建模 AGENT 交互窗口</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --line:#e3e6ea; --txt:#24292f; --sub:#6a737d;
+          --blue:#0969da; --green:#1a7f37; --red:#cf222e; --amber:#9a6700; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font:13px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+         background:var(--bg); color:var(--txt); height:100vh; display:flex; flex-direction:column; }
+  header { padding:8px 16px; background:var(--card); border-bottom:1px solid var(--line);
+           display:flex; gap:16px; align-items:center; }
+  header b { font-size:14px; }
+  #runid { color:var(--sub); font-family:Menlo,monospace; }
+  #busy { padding:1px 8px; border-radius:10px; font-size:12px; background:#ddf4e4; color:var(--green); }
+  #busy.on { background:#fff8c5; color:var(--amber); }
+  main { flex:1; display:grid; grid-template-columns:1fr 1fr 1.2fr; gap:8px; padding:8px; min-height:0; }
+  .col { background:var(--card); border:1px solid var(--line); border-radius:6px;
+         display:flex; flex-direction:column; min-height:0; }
+  .col h2 { font-size:13px; padding:8px 12px; border-bottom:1px solid var(--line); color:var(--sub); }
+  .scroll { flex:1; overflow-y:auto; padding:10px 12px; min-height:0; }
+  /* 对话 */
+  .bubble { margin-bottom:10px; max-width:92%; padding:7px 10px; border-radius:8px; white-space:pre-wrap; word-break:break-word; }
+  .user { background:#dbeafe; margin-left:auto; }
+  .assistant { background:#f0f2f5; }
+  .errbubble { background:#ffebe9; color:var(--red); }
+  #inputbar { display:flex; gap:6px; padding:8px; border-top:1px solid var(--line); }
+  #query { flex:1; resize:none; height:56px; padding:6px 8px; border:1px solid var(--line);
+           border-radius:6px; font:inherit; }
+  #send { padding:0 18px; border:0; border-radius:6px; background:var(--blue); color:#fff; cursor:pointer; }
+  #send:disabled { background:#b6c4d4; cursor:not-allowed; }
+  /* 事件流 */
+  .ev { border:1px solid var(--line); border-radius:6px; margin-bottom:8px; overflow:hidden; }
+  .ev .hd { padding:4px 10px; font-size:12px; display:flex; gap:8px; align-items:center; }
+  .ev .bd { padding:6px 10px; border-top:1px solid var(--line); font-family:Menlo,monospace;
+            font-size:12px; white-space:pre-wrap; word-break:break-all; max-height:220px; overflow-y:auto; }
+  .tag { padding:0 6px; border-radius:8px; font-size:11px; color:#fff; }
+  .t-user { background:#57606a; } .t-assistant { background:var(--blue); }
+  .t-call { background:#8250df; } .t-tool { background:var(--green); } .t-error { background:var(--red); }
+  .st-success { color:var(--green); font-weight:600; } .st-error,.st-invalid_data,.st-tool_missing { color:var(--red); font-weight:600; }
+  .ts { color:var(--sub); font-size:11px; margin-left:auto; }
+  /* 产物 */
+  #runsel { margin:8px 12px 0; padding:4px; font:inherit; border:1px solid var(--line); border-radius:6px; }
+  .step { display:flex; gap:8px; align-items:center; padding:5px 8px; border-radius:6px; cursor:pointer; }
+  .step:hover { background:#f0f2f5; }
+  .step.active { background:#dbeafe; }
+  .step .nm { flex:1; font-family:Menlo,monospace; font-size:12px; }
+  .badge { font-size:11px; padding:0 6px; border-radius:8px; }
+  .b-success { background:#ddf4e4; color:var(--green); } .b-error,.b-invalid_data,.b-tool_missing { background:#ffebe9; color:var(--red); }
+  .b-unknown,.b-unreadable { background:#eee; color:var(--sub); }
+  .dir { font-size:11px; color:var(--sub); }
+  #detail { border-top:1px solid var(--line); max-height:45%; display:flex; flex-direction:column; min-height:120px; }
+  #detail .hd { padding:6px 12px; display:flex; gap:8px; align-items:center; font-size:12px; color:var(--sub); }
+  #detail .hd a { color:var(--blue); text-decoration:none; }
+  #envjson { flex:1; overflow:auto; padding:8px 12px; font-family:Menlo,monospace; font-size:11px;
+             white-space:pre; background:#fafbfc; }
+  #pvbar { padding:6px 12px; border-top:1px solid var(--line); display:flex; gap:6px; flex-wrap:wrap; }
+  #pvbar button { padding:2px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; cursor:pointer; font:inherit; font-size:12px; }
+  #pvbar button:hover { background:#f0f2f5; }
+  #pvmeta { padding:0 12px 4px; font-size:11px; color:var(--sub); }
+  #pvwrap { overflow:auto; max-height:200px; border-top:1px solid var(--line); }
+  table { border-collapse:collapse; font-size:11px; font-family:Menlo,monospace; }
+  th,td { border:1px solid var(--line); padding:2px 8px; white-space:nowrap; }
+  th { background:#f0f2f5; position:sticky; top:0; }
+  .empty { color:var(--sub); padding:12px; }
+</style>
+</head>
+<body>
+<header>
+  <b>风控建模 AGENT 交互窗口</b>
+  <span>run_id: <span id="runid">-</span></span>
+  <span id="busy">空闲</span>
+  <span id="keywarn" style="color:var(--red)"></span>
+</header>
+<main>
+  <section class="col">
+    <h2>对话(决策点在此回复确认)</h2>
+    <div class="scroll" id="chat"></div>
+    <div id="inputbar">
+      <textarea id="query" placeholder="输入指令,如:对三个输入文件执行数据窥探"></textarea>
+      <button id="send">发送</button>
+    </div>
+  </section>
+  <section class="col">
+    <h2>调度 / 子 Agent / tool call 事件流</h2>
+    <div class="scroll" id="timeline"></div>
+  </section>
+  <section class="col">
+    <h2>中间产物清单 / 信封 / 数据预览</h2>
+    <select id="runsel"></select>
+    <div class="scroll" id="steps" style="flex:0 1 auto; max-height:30%"></div>
+    <div id="detail">
+      <div class="hd"><span id="dtitle">点击左侧步骤查看信封</span><a id="dlink" target="_blank" style="display:none">打开 JSON</a></div>
+      <pre id="envjson" class="empty">暂无</pre>
+    </div>
+    <div id="pvbar">
+      数据预览:
+      <button data-src="dict_file">字典</button>
+      <button data-src="data_x">data_X</button>
+      <button data-src="data_y">data_Y</button>
+      <button data-src="joined">建模宽表</button>
+    </div>
+    <div id="pvmeta"></div>
+    <div id="pvwrap"><div class="empty">选择上方数据源查看前 5 行</div></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let RUN_ID = "", BUSY = false, TURN = {};   // TURN: 本轮 index → 消息(partial/message upsert)
+
+function esc(s){ return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function now(){ return new Date().toLocaleTimeString("zh-CN",{hour12:false}); }
+function setBusy(b){ BUSY=b; $("busy").textContent=b?"运行中":"空闲"; $("busy").className=b?"on":""; $("send").disabled=b; }
+
+/* ---- 对话区 ---- */
+function addBubble(cls, text){
+  const d=document.createElement("div"); d.className="bubble "+cls; d.textContent=text;
+  $("chat").appendChild(d); $("chat").scrollTop=$("chat").scrollHeight; return d;
+}
+function renderTurn(){
+  // 本轮 assistant 定稿/流式文本 → 对话气泡(function_call 消息只进事件流)
+  Object.keys(TURN).sort((a,b)=>a-b).forEach(i=>{
+    const m=TURN[i];
+    if(m.role!=="assistant" || m.function_call || !m.content) return;
+    let el=$("chat").querySelector(`[data-ti="${i}"]`);
+    if(!el){ el=addBubble("assistant",""); el.dataset.ti=i; }
+    el.textContent=m.content;
+  });
+  $("chat").scrollTop=$("chat").scrollHeight;
+}
+
+/* ---- 事件流 ---- */
+function evCard(kind, title, body, ts){
+  const d=document.createElement("div"); d.className="ev";
+  d.innerHTML=`<div class="hd"><span class="tag t-${kind.cls}">${kind.label}</span><span>${esc(title)}</span><span class="ts">${ts||now()}</span></div>`
+    + (body?`<div class="bd">${body}</div>`:"");
+  $("timeline").appendChild(d); $("timeline").scrollTop=$("timeline").scrollHeight; return d;
+}
+function toolBody(content){
+  // tool 结果为工具状态行 JSON:out/status/summary/exit_code
+  try{
+    const j=JSON.parse(content);
+    const st=j.status?`<span class="st-${esc(j.status)}">${esc(j.status)}</span>`:"";
+    return `${st} exit_code=${esc(j.exit_code ?? "-")}\nout: ${esc(j.out ?? "-")}\nsummary: ${esc(JSON.stringify(j.summary ?? j.error ?? {}, null, 1))}`;
+  }catch(e){ return esc(content); }
+}
+function renderEvent(ev, ts){
+  const m=ev.message||{};
+  if(ev.kind==="user"){ evCard({cls:"user",label:"用户"}, m.content||"", ""); return; }
+  if(ev.kind==="error"){ evCard({cls:"error",label:"错误"}, "", esc(ev.message||"")); addBubble("errbubble", ev.message||"运行出错"); return; }
+  if(ev.kind==="function_call"){
+    const fc=m.function_call||{};
+    evCard({cls:"call",label:"调度"}, "主 Agent → "+(fc.name||m.name||""), esc(fc.arguments||""), ts); return;
+  }
+  if(ev.kind==="tool_result"){
+    evCard({cls:"tool",label:"工具结果"}, m.name||"", toolBody(m.content||""), ts); return;
+  }
+  if(ev.kind==="assistant" && m.content){
+    evCard({cls:"assistant",label:"主 Agent"}, "", esc(m.content), ts);
+  }
+}
+
+/* ---- SSE ---- */
+function connect(){
+  const es=new EventSource("/api/events");
+  es.onmessage=e=>{
+    const ev=JSON.parse(e.data);
+    if(ev.kind==="hello"){ return; }
+    if(ev.kind==="user"){ TURN={}; renderEvent(ev); addBubble("user", ev.message.content); return; }
+    if(ev.kind==="partial" || ev.kind==="message"){
+      TURN[ev.index]=ev.message; renderTurn();
+      if(ev.kind==="message"){
+        const m=ev.message;
+        renderEvent({kind: m.function_call?"function_call":(m.role==="function"||m.role==="tool")?"tool_result":"assistant", message:m});
+      }
+      return;
+    }
+    if(ev.kind==="done"){ setBusy(false); loadRuns(); return; }
+    if(ev.kind==="error"){ renderEvent(ev); return; }
+  };
+  es.onerror=()=>{ /* EventSource 自动重连 */ };
+}
+
+/* ---- 发送 ---- */
+async function send(){
+  const q=$("query").value.trim(); if(!q||BUSY) return;
+  setBusy(true); $("query").value="";
+  const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:q})});
+  if(!r.ok){ const d=await r.json().catch(()=>({})); addBubble("errbubble", d.detail||"发送失败"); setBusy(false); }
+}
+$("send").onclick=send;
+$("query").addEventListener("keydown",e=>{ if(e.key==="Enter"&&!e.shiftKey){ e.preventDefault(); send(); } });
+
+/* ---- 产物清单 ---- */
+async function loadRuns(){
+  const d=await (await fetch("/api/runs")).json();
+  const sel=$("runsel"), cur=sel.value;
+  sel.innerHTML=d.runs.map(r=>`<option value="${r.run_id}">${r.run_id}${r.run_id===d.current?" (当前)":""}</option>`).join("");
+  if(cur && d.runs.some(r=>r.run_id===cur)) sel.value=cur;
+  else if(d.runs.length) sel.value=d.runs[0].run_id;
+  loadSteps();
+}
+async function loadSteps(){
+  const rid=$("runsel").value; if(!rid){ $("steps").innerHTML='<div class="empty">暂无产物</div>'; return; }
+  const d=await (await fetch("/api/runs")).json();
+  const g=d.runs.find(r=>r.run_id===rid);
+  if(!g){ $("steps").innerHTML='<div class="empty">该 run 暂无信封</div>'; return; }
+  $("steps").innerHTML="";
+  g.items.forEach(it=>{
+    const row=document.createElement("div"); row.className="step";
+    row.innerHTML=`<span class="nm">${esc(it.step)}</span><span class="dir">${esc(it.dir)}/</span><span class="badge b-${esc(it.status)}">${esc(it.status)}</span>`;
+    row.onclick=()=>{ document.querySelectorAll(".step").forEach(x=>x.classList.remove("active"));
+                      row.classList.add("active"); showEnv(it); };
+    $("steps").appendChild(row);
+  });
+}
+async function showEnv(it){
+  $("dtitle").textContent=`${it.step} (${it.dir}/${it.path.split("/").pop()})`;
+  $("dlink").href="/api/artifact?path="+encodeURIComponent(it.path); $("dlink").style.display="";
+  const r=await fetch("/api/artifact?path="+encodeURIComponent(it.path));
+  const j=await r.json();
+  $("envjson").textContent=JSON.stringify(j,null,2); $("envjson").classList.remove("empty");
+}
+$("runsel").onchange=loadSteps;
+
+/* ---- 数据预览 ---- */
+document.querySelectorAll("#pvbar button").forEach(b=>b.onclick=async()=>{
+  const rid=$("runsel").value; if(!rid) return;
+  const r=await fetch(`/api/preview?run_id=${rid}&source=${b.dataset.src}`);
+  if(!r.ok){ const d=await r.json().catch(()=>({})); $("pvmeta").textContent=d.detail||"预览失败";
+             $("pvwrap").innerHTML='<div class="empty">无数据</div>'; return; }
+  const d=await r.json();
+  $("pvmeta").textContent=Object.entries(d.meta||{}).map(([k,v])=>`${k}: ${v}`).join("  |  ");
+  if(!d.rows.length){ $("pvwrap").innerHTML='<div class="empty">空表</div>'; return; }
+  const cols=d.columns;
+  $("pvwrap").innerHTML="<table><thead><tr>"+cols.map(c=>`<th>${esc(c)}</th>`).join("")+"</tr></thead><tbody>"
+    + d.rows.map(row=>"<tr>"+cols.map(c=>`<td>${esc(row[c])}</td>`).join("")+"</tr>").join("")+"</tbody></table>";
+});
+
+/* ---- 初始化:状态 + 历史恢复 ---- */
+(async function init(){
+  const s=await (await fetch("/api/state")).json();
+  RUN_ID=s.run_id; $("runid").textContent=s.run_id; setBusy(s.busy);
+  if(!s.api_key_present) $("keywarn").textContent="缺少 DEEPSEEK_API_KEY,无法对话";
+  const h=await (await fetch("/api/history")).json();
+  h.messages.forEach(m=>{
+    if(m.role==="user") addBubble("user", m.content.replace(/^\[run_id=\d{8}_\d{6}\]\s*/,""));
+    else if(m.role==="assistant" && m.content && !m.function_call) addBubble("assistant", m.content);
+  });
+  h.trace.forEach(ev=>renderEvent(ev, (ev.timestamp||"").slice(11,19)));
+  await loadRuns(); connect();
+})();
+</script>
+</body>
+</html>

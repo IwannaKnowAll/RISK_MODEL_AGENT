@@ -1,0 +1,258 @@
+# -*- coding: utf-8 -*-
+# webui/server.py — 前端交互窗口服务(FastAPI,本地 http://localhost:8001)
+# 启动:python webui/server.py(项目根目录下运行;cwd 即数据根,artifacts/logs 落 cwd)
+# 职责:对话驱动主 Agent(替代终端 input)、消息流 SSE 实时推送、trace 旁路落库、
+#       产物清单/信封查看/数据预览(data_peek 信封 preview + joined parquet 前 5 行)
+# 边界:单会话串行(一次一轮),只记录不计算;决策点确认走聊天回复
+import asyncio
+import json
+import os
+import sys
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))  # agents/main 从项目根导入;数据目录随 cwd(沙箱友好)
+sys.path.insert(0, str(ROOT / "tools"))  # tools/common 内部用「from common.xxx」裸导入,与 CLI 直跑同口径
+
+import pyarrow.parquet as pq
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+from sse_starlette.sse import EventSourceResponse
+
+from agents.main_agent import build_main_agent
+from agents.trace import append_event, read_trace
+from main import LLM_config
+from tools.common.io_utils import new_run_id
+
+#============== 会话状态(单会话串行) ===============
+
+STATE = {
+    "run_id": new_run_id(),
+    "messages": [],      # 对话历史,逐轮累积(与 main.py chat 同口径)
+    "busy": False,       # 一轮进行中标志
+    "bot": None,         # 主 Agent 实例,首轮惰性装配
+}
+LOCK = threading.Lock()
+SUBSCRIBERS = []         # SSE 订阅队列列表
+LOOP = None              # 事件循环引用,工作线程经 call_soon_threadsafe 投递
+
+
+def broadcast(event):
+    """向全部 SSE 订阅者投递事件(线程安全)"""
+    if LOOP is None:
+        return
+    for q in list(SUBSCRIBERS):
+        LOOP.call_soon_threadsafe(q.put_nowait, event)
+
+
+def _plain(m):
+    """qwen-agent Message → 纯 dict:只留 role/name/content/function_call,content 列表取文本"""
+    out = {}
+    for k in ("role", "name", "function_call"):
+        if m.get(k):
+            out[k] = m[k]
+    c = m.get("content", "")
+    if isinstance(c, list):
+        c = "".join(item.get("text", "") if isinstance(item, dict) else str(item) for item in c)
+    out["content"] = c or ""
+    return out
+
+
+def _event_kind(m):
+    """消息 → 调度事件类型:assistant 带 function_call=调度子 Agent;function/tool=工具结果;其余=发言"""
+    if m.get("function_call"):
+        return "function_call"
+    if m.get("role") in ("function", "tool"):
+        return "tool_result"
+    return "assistant"
+
+
+def _finalize(run_id, index, m):
+    """定稿消息:落 trace + 推送 message 事件"""
+    plain = _plain(m)
+    append_event(run_id, {"kind": _event_kind(m), "index": index, "message": plain})
+    broadcast({"kind": "message", "index": index, "message": plain})
+
+
+def _run_turn(run_id, query):
+    """工作线程:跑一轮 bot.run,增量消息定稿落库+推送,末条流式 partial"""
+    resp = []
+    finalized = 0      # 已定稿条数
+    last_partial = None
+    try:
+        if STATE["bot"] is None:
+            STATE["bot"] = build_main_agent(LLM_config)
+        for resp in STATE["bot"].run(STATE["messages"]):
+            # 除末条外全部定稿(末条仍在流式增长)
+            while finalized < len(resp) - 1:
+                _finalize(run_id, finalized, resp[finalized])
+                finalized += 1
+            if resp:
+                cur = _plain(resp[-1])
+                if cur != last_partial:
+                    broadcast({"kind": "partial", "index": len(resp) - 1, "message": cur})
+                    last_partial = cur
+        while finalized < len(resp):
+            _finalize(run_id, finalized, resp[finalized])
+            finalized += 1
+        STATE["messages"].extend(resp)
+    except Exception as e:
+        append_event(run_id, {"kind": "error", "message": str(e)})
+        broadcast({"kind": "error", "message": str(e)})
+    finally:
+        with LOCK:
+            STATE["busy"] = False
+        broadcast({"kind": "done"})
+
+
+#============== FastAPI 装配 ===============
+
+@asynccontextmanager
+async def lifespan(app):
+    global LOOP
+    LOOP = asyncio.get_running_loop()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+class ChatBody(BaseModel):
+    query: str
+
+
+@app.get("/")
+def index():
+    return FileResponse(ROOT / "webui" / "static" / "index.html")
+
+
+@app.get("/api/state")
+def state():
+    return {"run_id": STATE["run_id"], "busy": STATE["busy"],
+            "api_key_present": bool(LLM_config.get("api_key"))}
+
+
+@app.post("/api/chat")
+def chat(body: ChatBody):
+    query = body.query.strip()
+    if not query:
+        raise HTTPException(400, "消息为空")
+    if not LLM_config.get("api_key"):
+        raise HTTPException(400, "缺少环境变量 DEEPSEEK_API_KEY,无法调用 LLM")
+    with LOCK:
+        if STATE["busy"]:
+            raise HTTPException(409, "上一轮进行中,请等待完成")
+        STATE["busy"] = True
+    run_id = STATE["run_id"]
+    STATE["messages"].append({"role": "user", "content": f"[run_id={run_id}] {query}"})
+    append_event(run_id, {"kind": "user", "message": {"role": "user", "content": query}})
+    broadcast({"kind": "user", "message": {"role": "user", "content": query}})
+    threading.Thread(target=_run_turn, args=(run_id, query), daemon=True).start()
+    return {"ok": True, "run_id": run_id}
+
+
+@app.get("/api/events")
+async def events():
+    q = asyncio.Queue()
+    SUBSCRIBERS.append(q)
+
+    async def gen():
+        try:
+            yield {"data": json.dumps({"kind": "hello", "run_id": STATE["run_id"]}, ensure_ascii=False)}
+            while True:
+                event = await q.get()
+                yield {"data": json.dumps(event, ensure_ascii=False)}
+        finally:
+            SUBSCRIBERS.remove(q)
+
+    return EventSourceResponse(gen())
+
+
+@app.get("/api/history")
+def history():
+    """页面刷新恢复:对话历史 + 本 run 调度事件"""
+    return {"run_id": STATE["run_id"],
+            "messages": [_plain(m) for m in STATE["messages"]],
+            "trace": read_trace(STATE["run_id"])}
+
+
+#============== 产物清单与信封 ===============
+
+def _runs_scan():
+    """扫 artifacts/ 与 errors/ 信封,按 run_id 归组(文件名 {run_id}_{step}.json)"""
+    groups = {}
+    for d in ("artifacts", "errors"):
+        base = Path(d)
+        if not base.exists():
+            continue
+        for p in sorted(base.glob("*.json")):
+            run_id, step = p.name[:15], p.name[16:-5]
+            try:
+                env = json.loads(p.read_text(encoding="utf-8"))
+                status, ts = env.get("status", "unknown"), env.get("timestamp", "")
+            except (json.JSONDecodeError, OSError):
+                status, ts = "unreadable", ""
+            groups.setdefault(run_id, []).append(
+                {"step": step, "status": status, "dir": d, "path": str(p), "timestamp": ts})
+    return [{"run_id": rid, "items": items} for rid, items in sorted(groups.items(), reverse=True)]
+
+
+@app.get("/api/runs")
+def runs():
+    return {"current": STATE["run_id"], "runs": _runs_scan()}
+
+
+@app.get("/api/artifact")
+def artifact(path: str):
+    """信封原文;路径限定 artifacts/ 与 errors/ 下的 .json,防目录穿越"""
+    p = Path(path).resolve()
+    allowed = [Path(d).resolve() for d in ("artifacts", "errors")]
+    if p.suffix != ".json" or not any(p.is_relative_to(a) for a in allowed):
+        raise HTTPException(400, "路径须为 artifacts/ 或 errors/ 下的 JSON 信封")
+    if not p.exists():
+        raise HTTPException(404, f"信封不存在: {path}")
+    return JSONResponse(json.loads(p.read_text(encoding="utf-8")))
+
+
+@app.get("/api/trace")
+def trace(run_id: str):
+    return {"run_id": run_id, "events": read_trace(run_id)}
+
+
+#============== 数据预览 ===============
+
+@app.get("/api/preview")
+def preview(run_id: str, source: str):
+    """source=dict_file/data_x/data_y:读 data_peek 信封 preview;
+    source=joined:pyarrow iter_batches 取宽表前 5 行,不全量加载"""
+    if source == "joined":
+        p = Path("data") / f"{run_id}_joined.parquet"
+        if not p.exists():
+            raise HTTPException(404, f"宽表不存在: {p}")
+        pf = pq.ParquetFile(p)
+        batch = next(pf.iter_batches(batch_size=5), None)
+        head = batch.to_pandas() if batch is not None else pf.schema_arrow.empty_table().to_pandas()
+        rows = json.loads(head.to_json(orient="records", date_format="iso"))
+        return {"source": source, "columns": head.columns.tolist(), "rows": rows,
+                "meta": {"n_rows": pf.metadata.num_rows, "path": str(p)}}
+    if source not in ("dict_file", "data_x", "data_y"):
+        raise HTTPException(400, "source 须为 dict_file/data_x/data_y/joined")
+    p = Path("artifacts") / f"{run_id}_data_peek.json"
+    if not p.exists():
+        raise HTTPException(404, f"数据窥探信封不存在: {p}")
+    env = json.loads(p.read_text(encoding="utf-8"))
+    r = env.get("results", {}).get(source)
+    if r is None:
+        raise HTTPException(404, f"信封中无 {source} 的窥探结果,先对该文件执行数据窥探(data_peek)")
+    return {"source": source, "columns": [c["name"] for c in r["columns"]], "rows": r["preview"],
+            "meta": {k: r[k] for k in ("file_name", "n_rows", "n_columns",
+                                       "file_size_human", "est_full_memory_human")}}
+
+
+if __name__ == "__main__":
+    print(f"交互窗口:http://localhost:8001  run_id:{STATE['run_id']}")
+    uvicorn.run(app, host="127.0.0.1", port=8001)
