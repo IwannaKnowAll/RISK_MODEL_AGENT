@@ -3,7 +3,7 @@
 【职责边界】
 
 - 数据窥探(data_peek):调用 tools/csv_peek.py
-- 列角色推断(column_role_infer):基于数据窥探(data_peek)结果与指标字典,推断每列角色(身份 / 无关 / 指标 / 标签 / 月份 / 关联键);data_X 中字典不存在的列标记「疑似无关列」;产出「列角色推断表」(列名、所属文件、推断角色、依据)。本步骤无计算
+- 列角色推断(column_role_infer):基于数据窥探(data_peek)结果与指标字典,推断每列角色(身份（关联键） / 无关 / 指标 / 标签 / 月份 );data_X 中字典不存在的列标记「疑似无关列」;产出「列角色推断表」(列名、所属文件、推断角色、依据)。本步骤无计算
 - 拼表前清洗(pre_join_clean):调用 tools/data_clean.py,按 clean_rules(col_pattern 列名子串匹配 + values 值列表,规则可扩展)将特殊值转 np.nan;date_cols 日期列转 %Y%m%d;月份不派生,month_col 以 data_Y 自带列为唯一来源。对 data_X 与 data_Y 同时生效;不落 artifact,清洗结果写 cache/{run_id}_x_clean.parquet 与 _y_clean.parquet
 - 宽表连接(data_join):调用 tools/data_join.py,读取拼表前清洗(pre_join_clean)后的 cache 文件,按 config split_col 整型切分点与 month_col 派生划分(month <= 切分点 → base_data,month > 切分点 → test_data),产出建模宽表;清洗摘要随本步产物落库
 - 呈现数据体检摘要(行数、base_data/test_data 样本量、各月样本量、坏率)
