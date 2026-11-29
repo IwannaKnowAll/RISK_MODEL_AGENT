@@ -1,14 +1,53 @@
 # -*- coding: utf-8 -*-
 # tools/data_clean.py — 拼表前清洗(pre_join_clean),口径见 AGENT/preprocess_agent.md「步骤详细口径」
-# 状态:框架 stub,计算逻辑待实现
 # 两项职能:clean_rules 特殊值转 np.nan(列名子串匹配,规则可扩展)、date_cols 日期列转 %Y%m%d
 # 月份不派生:month_col 以 data_Y 自带列为唯一来源
 # 成功不产 artifact:清洗结果写 cache/{run_id}_x_clean.parquet 与 _y_clean.parquet,供宽表连接(data_join)读取;
+# 清洗摘要另写 cache/{run_id}_clean_summary.json,随宽表连接(data_join)产物落库;
 # 失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
-from common.artifact import cli_main
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from common.artifact import cli_main, InvalidDataError
+from common.io_utils import load_table
 
 STEP = "pre_join_clean"
 TOOL = "tools/data_clean.py"
+
+
+def _clean_one(df, clean_rules, date_cols):
+    """对单个 DataFrame 执行清洗,返回清洗统计(不修改月份列)"""
+    rule_stats = []
+    for rule in clean_rules:
+        pattern, values = rule["col_pattern"], rule["values"]
+        cols = [c for c in df.columns if pattern in str(c)]
+        n_replaced = 0
+        for c in cols:
+            mask = df[c].isin(values)
+            n_replaced += int(mask.sum())
+            # where 整列替换,整型列自动升浮点容纳 NaN,避免逐格赋值 dtype 冲突
+            df[c] = df[c].where(~mask, np.nan)
+        rule_stats.append({"col_pattern": pattern, "values": values,
+                           "matched_cols": cols, "n_replaced": n_replaced})
+    date_converted = []
+    for c in date_cols:
+        if c not in df.columns:  # date_cols 按数据集指定,本文件不含该列则跳过
+            continue
+        parsed = pd.to_datetime(df[c], errors="coerce")
+        bad = df[c].notna() & parsed.isna()
+        if bad.any():
+            examples = df.loc[bad, c].drop_duplicates().head(5).tolist()
+            raise InvalidDataError(
+                message=f"日期列 {c} 存在无法解析的值,示例: {examples}",
+                hint="检查该列日期格式(需可解析为日期,如 2024-10-31)后重跑拼表前清洗(pre_join_clean)",
+            )
+        df[c] = parsed.dt.strftime("%Y%m%d")
+        date_converted.append(c)
+    return {"n_rows": len(df), "n_columns": len(df.columns),
+            "clean_rules": rule_stats, "date_cols_converted": date_converted}
 
 
 def clean(cfg, run_id):
@@ -17,8 +56,23 @@ def clean(cfg, run_id):
     2. date_cols 指定日期列统一转 %Y%m%d(如 2024-10-31 → 20241031)
     月份不派生,month_col 以 data_Y 自带列为唯一来源。
     成功:清洗后文件写 cache/,返回 (cache 路径列表, summary),不写 artifacts;
-    失败:信封落 errors/。待实现"""
-    raise NotImplementedError("data_clean 拼表前清洗待实现")
+    失败:信封落 errors/"""
+    d = cfg["data"]
+    clean_rules = d.get("clean_rules") or []
+    date_cols = d.get("date_cols") or []
+    cache = Path("cache")
+    cache.mkdir(parents=True, exist_ok=True)
+    outs, summary = [], {}
+    for tag, key in [("x", "data_x"), ("y", "data_y")]:
+        df = load_table(d[key])
+        summary[tag] = _clean_one(df, clean_rules, date_cols)
+        out = cache / f"{run_id}_{tag}_clean.parquet"
+        df.to_parquet(out, index=False)
+        outs.append(str(out))
+    # 清洗摘要 sidecar:供宽表连接(data_join)读取并随其信封落库
+    (cache / f"{run_id}_clean_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return outs, summary
 
 
 if __name__ == "__main__":
