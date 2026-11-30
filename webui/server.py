@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 # webui/server.py — 前端交互窗口服务(FastAPI,本地 http://localhost:8001)
-# 启动:python webui/server.py(项目根目录下运行;cwd 即数据根,artifacts/logs 落 cwd)
+# 启动:python webui/server.py [--run-id YYYYMMDD_HHMMSS](项目根目录下运行;cwd 即数据根,artifacts/logs 落 cwd)
+#       --run-id 指定已有 run 续跑(复用其 artifacts 与 config/runs/{run_id}.json);缺省新建 run
 # 职责:对话驱动主 Agent(替代终端 input)、消息流 SSE 实时推送、trace 旁路落库、
 #       产物清单/信封查看/数据预览(data_peek 信封 preview + joined parquet 前 5 行)
 # 边界:单会话串行(一次一轮),只记录不计算;决策点确认走聊天回复
@@ -28,7 +29,7 @@ from agents.main_agent import build_main_agent
 from agents.preprocess_agent import PreprocessAgent, confirm_mapping, confirm_roles
 from agents.tool_runner import ensure_run_config
 from tools.common.artifact import BusinessError
-from agents.trace import append_event, read_trace
+from agents.trace import append_event, read_trace, trace_path
 from main import LLM_config
 from tools.common.io_utils import new_run_id
 
@@ -40,8 +41,15 @@ STATE = {
     "busy": False,       # 一轮进行中标志
     "bot": None,         # 主 Agent 实例,首轮惰性装配
 }
-ensure_run_config(STATE["run_id"])  # 起 run 复制 default 创建 run 级 config,本 run 全部工具统一读取
 LOCK = threading.Lock()
+
+
+def set_run_id(run_id):
+    """设定本会话 run_id 并确保 run 级 config 就绪;--run-id 指定时复用该 run 已有产物续跑"""
+    STATE["run_id"] = run_id
+    ensure_run_config(run_id)
+
+
 SUBSCRIBERS = []         # SSE 订阅队列列表
 LOOP = None              # 事件循环引用,工作线程经 call_soon_threadsafe 投递
 
@@ -134,7 +142,9 @@ class ChatBody(BaseModel):
 
 @app.get("/")
 def index():
-    return FileResponse(ROOT / "webui" / "static" / "index.html")
+    # no-store:改码后刷新必得新 JS,杜绝旧标签页跑旧前端
+    return FileResponse(ROOT / "webui" / "static" / "index.html",
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/state")
@@ -250,6 +260,47 @@ def history():
             "trace": read_trace(STATE["run_id"])}
 
 
+class RollbackBody(BaseModel):
+    turn: int
+
+
+@app.post("/api/rollback")
+def rollback(body: RollbackBody):
+    """回退到第 turn 轮(0 起)用户对话发起前:截断对话历史与 trace,
+    删除本 run 该轮起产生的 artifacts/errors 信封;不动 config/data/cache/models"""
+    run_id = STATE["run_id"]
+    with LOCK:
+        if STATE["busy"]:
+            raise HTTPException(409, "上一轮进行中,请等待完成")
+        n = body.turn
+        user_pos = [i for i, m in enumerate(STATE["messages"]) if m.get("role") == "user"]
+        if n < 0 or n >= len(user_pos):
+            raise HTTPException(400, f"turn 越界:当前共 {len(user_pos)} 轮用户对话")
+        events = read_trace(run_id)
+        user_ev = [i for i, e in enumerate(events) if e.get("kind") == "user"]
+        if n >= len(user_ev):
+            raise HTTPException(400, "调度日志与对话历史不一致,无法定位回退点")
+        ts_cut = events[user_ev[n]]["timestamp"]
+        idx = user_pos[n]
+        # 信封 timestamp 与 trace 同为 ISO 秒级带时区格式,字符串比较即时间比较
+        deleted = 0
+        for d in ("artifacts", "errors"):
+            for p in Path(d).glob(f"{run_id}_*.json"):
+                try:
+                    ts = json.loads(p.read_text(encoding="utf-8")).get("timestamp", "")
+                except (json.JSONDecodeError, OSError):
+                    continue  # 无时间戳可判定的信封不删
+                if ts and ts >= ts_cut:
+                    p.unlink()
+                    deleted += 1
+        keep = events[:user_ev[n]]
+        trace_path(run_id).write_text(
+            "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in keep), encoding="utf-8")
+        removed = len(STATE["messages"]) - idx
+        del STATE["messages"][idx:]
+    return {"ok": True, "removed": removed, "remaining": idx, "deleted": deleted}
+
+
 #============== 产物清单与信封 ===============
 
 def _runs_scan():
@@ -322,5 +373,11 @@ def preview(run_id: str, source: str):
 
 
 if __name__ == "__main__":
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run-id", default=None,
+                    help="复用既有 run_id 续跑(读该 run 的 artifacts 与 config/runs/{run_id}.json);缺省新建 run")
+    set_run_id(ap.parse_args().run_id or new_run_id())  # 并确保 run 级 config 就绪
     print(f"交互窗口:http://localhost:8001  run_id:{STATE['run_id']}")
     uvicorn.run(app, host="127.0.0.1", port=8001)

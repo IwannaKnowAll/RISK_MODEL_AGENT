@@ -11,13 +11,12 @@ from agents.tool_runner import run_list_files
 
 @register_tool("analysis_agent")
 class AnalysisAgent(BaseTool):
-    description = "分析 Agent:只读 artifacts/ 与宽表,输出分析建议与最终报告,不做数值计算,结论落库 analysis 产物;WORKFLOW 步骤的执行调度归对应工具 Agent,误派本 Agent 一律 wrong_agent 拒绝;step=list_files 文件清单(通用工具,必传 input=目录实际路径,不落库)"
+    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,只对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物, 如果没有中间过程与最终结果输入，拒绝任务指派。"
     parameters = {
         "type": "object",
         "properties": {
-            "step": {"type": "string", "description": "待分析的步骤英文名,如 iv_decay_stats、model_train_eval;或 list_files 文件清单"},
+            "step": {"type": "string", "description": "待分析的步骤英文名,如 iv_decay_stats、model_train_eval"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "input": {"type": "string", "description": "list_files:待列出文件的目录实际路径,由用户在对话中提供"},
         },
         "required": ["step", "run_id"],
     }
