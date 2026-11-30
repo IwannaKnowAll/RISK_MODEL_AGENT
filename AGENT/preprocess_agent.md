@@ -4,9 +4,9 @@
 
 - 文件清单(list_files):调用 tools/common/list_files.py(通用工具,所有 Agent 可语义调用,见 AGENTS.md 2.5);输入=目录实际路径,递归列出全部文件(含子目录),输出三列 Markdown 表(文件名/层级/绝对路径);不落库,仅文字输出;辅助步骤,不入 WORKFLOW、不作任何步骤上游依赖
 - 数据窥探(data_peek):调用 tools/csv_peek.py;对每个输入文件单独执行,结果按 file_key 合并进同一信封
-- 列角色推断(column_role_infer):必须环节,不提供跳过选项;两阶段决策点——阶段A 列名规范化(用户逐文件将原始列名映射为规范名,独立映射确认卡),阶段B 逐文件推断每列角色(6 值封闭枚举:身份 id / 标签 target / 月份 month / 日期 date / 指标 feature / 无关 exclude);双通路——通路1 预处理 Agent 内部 LLM 语义推断(默认,预填进可编辑确认卡),通路2 用户人工指定(mode=manual 空表,搜索/规则筛选批量归入角色),两通路可组合;data_X 中字典不存在的列标记「疑似无关列」;用户确认后写入 run 级 config 并落库。本步骤无计算(LLM 仅做语义归属,禁止数值计算)
-- 拼表前清洗(pre_join_clean):调用 tools/data_clean.py;先执行列名映射(config data.column_mapping);仅对【指标】列按 clean_rules 将特殊值转 np.nan(规则由客户输入,输入后沉淀进 config,后续流程直接调用无需重复输入);date 日期列转 %Y%m%d;月份不派生,month_col 以 data_Y 自带列为唯一来源。成功不产 artifact,清洗结果写 cache/{run_id}_x_clean.parquet(X 多文件时逐文件产出)与 _y_clean.parquet;失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
-- 宽表连接(data_join):调用 tools/data_join.py,读取拼表前清洗(pre_join_clean)后的 cache 文件;以 data_Y 为基表,各 data_X 按 config 列表顺序依次 inner join 为一张建模宽表;关联键来自列角色推断并经用户确认;键缺失或重复匹配 → 征得用户同意后推理 join key 候选,候选必须经用户确认后才能用于连接;按 config split_col 整型切分点与 month_col 派生划分(month <= 切分点 → base_data,month > 切分点 → test_data);清洗摘要随本步产物落库
+- 列角色推断(column_role_infer):必须环节,不提供跳过选项;单一决策卡(角色 + 连接键 + 新列名合并一张卡,无独立映射卡);8 值封闭枚举:索引 test_id / 身份证 id_number / 日期 ds / 手机号 mobile / 标签 target / 月份 month / 指标 feature / 无关 exclude;exclude 禁止 LLM 推断,仅用户下拉选择;双通路——通路1 预处理 Agent 内部 LLM 语义推断(默认,基于原始列名 + 跨 run 历史确认记录参考,预填进可编辑确认卡),通路2 用户人工指定(mode=manual 空表,搜索/规则筛选批量归入角色),两通路可组合;LLM 判不出的列兜底:data_X → feature,data_Y → target;data_X 中字典不存在的列标 feature+suspect=true(疑似无关,置顶提示);用户确认后由新列名生成 column_mapping,写入 run 级 config 并落库。本步骤无计算(LLM 仅做语义归属,禁止数值计算)
+- 拼表前清洗(pre_join_clean):调用 tools/data_clean.py;先执行列名映射(config data.column_mapping);仅对【指标】列按 clean_rules 将特殊值转 np.nan(规则由客户输入,输入后沉淀进 config,后续流程直接调用无需重复输入);ds 日期列转 %Y%m%d;月份不派生,month_col 以 data_Y 自带列为唯一来源。成功不产 artifact,清洗结果写 cache/{run_id}_x_clean.parquet(X 多文件时逐文件产出)与 _y_clean.parquet;失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
+- 宽表连接(data_join):调用 tools/data_join.py,读取拼表前清洗(pre_join_clean)后的 cache 文件;连接键来自角色卡连接键标记(join_key):X join X 键先将各 data_X 相互 inner join,Y join X 键再以 data_Y 为基表连接;正式连接前先执行快速预检(--precheck,各 data_X 间 X join X 键两两匹配率),异常先提示不进入正式连接;键缺失、重复匹配或非法角色作键 → 报错提示用户回角色卡改标后重跑,禁止 Agent 推理 join key 候选;按 config split_col 整型切分点与 month_col 派生划分(month <= 切分点 → base_data,month > 切分点 → test_data);清洗摘要随本步产物落库
 - 呈现数据体检摘要(行数、base_data/test_data 样本量、各月样本量、坏率)
 - 职责边界未提到的操作禁止执行
 
@@ -33,39 +33,43 @@
 - 指标文件 data_X(CSV/Parquet,支持多个):config data.data_x 为文件路径列表;每文件一行一个样本
 - 标签文件 data_Y(CSV/Parquet,仅一个):含关联键、标签列、月份列
 
-2. 列名规范化(column_role_infer 阶段A):
-- 规范名仅 5 个:date(日期)/ id_number(身份证)/ mobile(手机号)/ user_name(姓名)/ month(月份);代码与 config 用英文名,回答用户用「中文名(英文名)」
-- 用户基于数据窥探(data_peek)结果,逐文件将原始列名映射为规范名;指标列与标签列不改名(同名冲突后缀除外)
-- 约束:每个文件(含 data_Y)的 date/id_number/mobile 列均可缺失,但不可三者同时缺失;校验失败 → 提示用户补列或终止
-- month 仅 data_Y 适用(月份唯一来源);data_X 中的月份类列推断为无关
-- 映射持久化:写入 config data.column_mapping,结构 {file_key: {原始列名: 新列名}};拼表前清洗(pre_join_clean)直接读取执行,无需重复输入
+2. 新列名规则(column_role_infer 角色卡「新列名」列):
+- 规范名仅 5 个:test_id(索引)/ id_number(身份证)/ mobile(手机号)/ ds(日期)/ month(月份);代码与 config 用英文名,回答用户用「中文名(英文名)」
+- 角色为 test_id/id_number/mobile/ds 时,新列名固定为角色值本身(锁定不可编辑);其他角色默认原始列名,用户可自定义(含冲突后缀);无「新名须原列名前缀」约束
+- 约束:每个文件(含 data_Y)的 test_id/id_number/mobile/ds 角色列均可缺失,但不可四者同时缺失;校验失败 → 提示用户补列或终止
+- month 仅 data_Y 适用(月份唯一来源);data_X 中的月份类列兜底 feature
+- 映射持久化:确认时由新列名 ≠ 原始列名的行按 file_key 分组生成 config data.column_mapping,结构 {file_key: {原始列名: 新列名}};拼表前清洗(pre_join_clean)直接读取执行,无需重复输入
 
 3. 同名指标冲突(多 data_X):
 - 非关联键的指标列在不同 data_X 间同名 → 列出冲突列与所属文件,转交用户:标注后缀或终止(status=「invalid_data」)
 - 用户标注的后缀并入 column_mapping 持久化(如「f001」→「f001_a」),column_role_infer 产物记录处理依据
 
-4. 列角色(column_role_infer 阶段B,6 值封闭枚举):
+4. 列角色(column_role_infer,8 值封闭枚举):
 
-| 枚举值 | 中文名 | 出现文件 | 确认后 config 落点 | 判定依据(无计算,仅 peek/字典/config 比对) |
+| 枚举值 | 中文名 | 出现文件 | 确认后 config 落点 | LLM 可否推断 / 判定依据(无计算,仅 peek/字典/config/历史记录比对) |
 |---|---|---|---|---|
-| id | 身份（关联键） | X / Y | id_cols;is_join_key=true 者另写 join_keys | 命中 config join_keys/id_cols;规范名 id_number/mobile/user_name;列名含 id/cust 等 |
-| target | 标签 | 仅 Y | target_col | 命中 config target_col;preview 取值仅 0/1 |
-| month | 月份 | 仅 Y | month_col | 命中 config month_col;规范名 month;int 形如 %Y%m |
-| date | 日期 | X / Y | date_cols | 规范名 date;dtype 日期或列名含 date/日期/时间 |
-| feature | 指标 | 仅 X | feature_cols(null=剩余全量) | 列名存在于指标字典 |
-| exclude | 无关 | X / Y | exclude_cols | 字典缺失、无建模含义候选 |
+| test_id | 索引 | X / Y | id_cols | 可;字段名语义(如 cust_no/uid)+ 跨 run 历史确认记录 |
+| id_number | 身份证 | X / Y | id_cols | 可;同上,身份证语义 |
+| ds | 日期 | X / Y | ds_cols | 可;dtype 日期或列名含 date/日期/时间 |
+| mobile | 手机号 | X / Y | id_cols | 可;同上,手机号语义 |
+| target | 标签 | 仅 Y | target_col | 可;命中 config target_col;preview 取值仅 0/1 |
+| month | 月份 | 仅 Y | month_col | 可;命中 config month_col;int 形如 %Y%m |
+| feature | 指标 | 仅 X | feature_cols(null=剩余全量) | 可;列名存在于指标字典;兜底——data_X 判不出的列一律 feature |
+| exclude | 无关 | X / Y | exclude_cols | 禁止 LLM 推断,仅用户下拉选择 |
 
-- 每列记录字段:file_key(所属文件)、column(列名)、role(枚举值)、is_join_key(仅 role=id 有意义,true 表示参与连接)、suspect(疑似无关标记)、basis(推断依据)、source(inferred / user_modified)
-- 疑似无关列:data_X 中字典不存在的列 → 候选 exclude + suspect=true,确认表置顶重点提示
-- 确认时校验:target、month 在 data_Y 中各恰好 1 列;is_join_key=true 的列在 X/Y 两侧同名存在且 ≥1;判不出的列候选 exclude+suspect,不默认入模,交用户裁决
-- 决策点:用户逐一确认或改标,确认后写入 config 并落库
+- 连接键标记 join_key:枚举 not_key(默认)/ x_join_x / y_join_x / x_join_x+y_join_x(组合);x_join_x=各 data_X 之间按该键相互连接,y_join_x=data_Y 与 data_X 按该键连接;仅 test_id/id_number/mobile/ds 角色可标连接键,target/month/feature/exclude 强制 not_key,传入连接键报错
+- 每列记录字段:file_key(所属文件)、column(原始列名)、role(枚举值,单值字符串)、join_key(连接键枚举组合)、new_name(新列名,身份/日期角色锁定为角色值)、suspect(疑似无关标记)、basis(推断依据)、source(inferred / user_modified);suspect/basis 落信封供追溯,前端不展示
+- LLM 推断参考:字段名 + 跨 run 历史确认记录(扫 artifacts/*_column_role_infer.json 取 user_confirmed=true,run_id 倒序,原始列名→role/新列名,仅取新 8 值行);确定性覆盖优先级:列名命中规范名→角色 > config target_col/month_col 命中 > data_X 字典成员→feature > LLM;LLM 输出非法/缺失/data_X 判不出 → feature,data_Y 判不出 → target;LLM 禁止输出 exclude
+- 疑似无关列:data_X 中字典不存在的列 → feature + suspect=true,确认表置顶重点提示,用户可下拉改 exclude
+- 确认时校验:target、month 在 data_Y 中各恰好 1 列;每文件 test_id/id_number/mobile/ds 至少其一;y_join_x 键 ≥1 且在 Y 与 X 两侧同名存在;x_join_x 键须存在于全部 data_X;feature 仅 data_X;映射后列名重复/跨 data_X 同名指标冲突校验沿用「数据规范」3
+- 决策点:用户逐一确认或改标(角色/连接键/新列名同卡编辑),确认后生成 column_mapping 写入 config 并落库
 
 5. data_Y 必含列与划分口径(实际列名由用户指定,规范名写入 config):
 - 标签列 target:「0=好客户, 1=坏客户」
 - 月份列 month_col:格式「%Y%m」,以 data_Y 中的 month_col 列为唯一月份来源,用于划分与 PSI 月度监控
 - 划分:config「split_col」固定只能输入一个整型切分点(如 202601);month <= 切分点的样本为 base_data(基准 data),month > 切分点的样本为 test_data(对比 data);划分由宽表连接(data_join)派生写入宽表 split 列;train/test/oot 与 base_data/test_data 的派生映射待定义(见 todo_list.md)
 
-6. 连接:data_Y 为基表,各 data_X 按 config data.data_x 列表顺序依次 inner join 为一张建模宽表。连接必须在所有统计量计算之前完成;此后全部工具只读宽表,不再触碰原始文件。关联键来自用户确认的列角色(is_join_key=true,规范名对齐后两侧同名);关联键缺失或重复匹配 → 展示异常详情,征得用户同意后 Agent 推理 join key 候选(基于 peek 预览与规范名,非数值计算),候选必须经用户确认并写入 config 后才能用于连接;无候选或用户拒绝 → status=「invalid_data」终止。每次连接展示该文件行数、未匹配行数、匹配率;匹配率<100% → 展示行数差与缺失行数占比,提示「请检查关联键」,转交用户判断是否继续(决策点,不设硬阈值、不写 config)
+6. 连接:先各 data_X 之间按 x_join_x_keys 相互 inner join,再以 data_Y 为基表按 y_join_x_keys 连接为一张建模宽表;复合键(多列)按列列表 merge,不做字符串拼接。连接必须在所有统计量计算之前完成;此后全部工具只读宽表,不再触碰原始文件。连接键来自用户确认的连接键标记:x_join_x 键须存在于全部 data_X,y_join_x 键须存在于 data_Y 与 X 侧且 ≥1;target/month/feature/exclude 角色列作键 → 报错信封(含列名与角色)。快速预检(--precheck)先于正式连接:各 data_X 间 x_join_x 键两两匹配率,任一 <100% → 落信封 phase=precheck_pending 提示用户,不进入正式连接(决策点,不设硬阈值;用户回角色卡改标重跑,或对话明确继续后 force 跳过预检正式连接);无 x_join_x 键或仅 1 个 data_X 跳过预检。键缺失或重复匹配 → status=「invalid_data」,展示异常详情,提示用户回角色卡改标后重跑,禁止 Agent 推理 join key 候选。正式连接逐文件展示行数、未匹配行数、匹配率;匹配率<100% → 展示行数差与缺失行数占比,提示「请检查关联键」,转交用户判断是否继续(决策点,不设硬阈值、不写 config)
 
 7. 数据体检(加载后强制,含在 join 产物中):行数、base_data/test_data 样本量、各月样本量、坏率;标签取值非 0/1 → 数据校验失败(退出码 4)终止
 
@@ -78,18 +82,19 @@
     "data_x": ["data/data_x_1.parquet", "data/data_x_2.parquet"],
     "data_y": "data/data_y.parquet",
     "column_mapping": {},
-    "join_keys": ["cust_no"],
+    "x_join_x_keys": ["test_id"],
+    "y_join_x_keys": ["test_id", "ds"],
     "target_col": "target",
     "split_col": 202601,
     "month_col": "month",
-    "id_cols": ["cust_no"],
+    "id_cols": ["test_id"],
     "exclude_cols": null,
     "feature_cols": null,
     "clean_rules": [
       {"col_pattern": "f0", "values": [-999, -1111]},
       {"col_pattern": "score", "values": [0]}
     ],
-    "date_cols": []
+    "ds_cols": []
   },
   "peek_rows": 5
 }
@@ -107,30 +112,31 @@
 - 产物:{run_id}_data_peek.json
 
 2. 列角色推断(column_role_infer,预处理 Agent,无计算)
-- 必须环节,不提供跳过选项;输入:数据窥探(data_peek)信封 + 指标字典 + config
-- 输入登记:phase=mapping 首调必传 data_y(标签文件 file_key),可选 data_x(指标文件 file_key 列表,默认 peek 信封其余文件);按 peek 信封路径回写 run 级 config data.data_x/data_y;未传且 config 未登记 → missing_param 引导提问(列已窥探 file_key)
-- 阶段A 列名规范化:逐文件呈现列清单 → 用户将原始列名映射为规范名(仅 date/id_number/mobile/user_name/month 五个;指标列与标签列不改名)→ 校验每文件 date/id_number/mobile 至少其一 → 映射写入 run 级 config data.column_mapping
-- 同名指标冲突:列出冲突列与所属文件 → 用户标注后缀或终止(invalid_data);后缀并入 column_mapping 持久化,产物记录处理依据
-- 阶段B 角色推断(双通路):通路1(默认)预处理 Agent 内部 LLM 先分析总结列名规则(前缀类/包含类/语义类),按字典语义 + peek 预览 + config 比对将每列归属 6 值枚举(见「数据规范」4),每条附 basis;通路2 mode=manual 产空角色表(role=null 待填),用户搜索/规则筛选(前缀/包含子串批量命中)勾选后批量归入角色;通路1 结果预填进可编辑确认卡,用户可再按通路2 调整补填;用户明确「我自己填」时仅走通路2;无论哪条通路最终产物一致
-- 疑似无关列:data_X 中字典不存在的列标 exclude+suspect=true,确认表置顶;判不出的列不默认入模
-- 决策点:阶段A 映射确认(独立映射卡)、冲突后缀标注、阶段B 角色逐一确认或改标(可编辑角色卡);确认后写入 run 级 config 并落库,改标记录 source=user_modified
-- 确认写入:run 级 config config/runs/{run_id}.json(起 run 时复制 default_config.json 创建,本 run 全部工具统一读取),不改 default_config.json;[CONFIRM] 回传由 webui server 结构化分流(校验+写 config+更新信封),不进主 Agent LLM;阶段A 确认后 server 直接续调预处理 Agent 产阶段B 推断表(固定续接,不经主 Agent)
-- 信封阶段:results.phase=mapping_pending(阶段A 待确认)/ roles_pending(阶段B 待确认)/ confirmed(全部确认);前端按 phase 渲染映射卡或角色卡
-- 产物:{run_id}_column_role_infer.json(列名映射 + 列角色表 + 依据)
+- 必须环节,不提供跳过选项;输入:数据窥探(data_peek)信封 + 指标字典 + config + 跨 run 历史确认记录
+- 输入登记:首调必传 data_y(标签文件 file_key),可选 data_x(指标文件 file_key 列表,默认 peek 信封其余文件);按 peek 信封路径回写 run 级 config data.data_x/data_y;未传且 config 未登记 → missing_param 引导提问(列已窥探 file_key)
+- 角色推断(双通路,基于原始列名):通路1(默认)预处理 Agent 内部 LLM 先分析总结列名规则(前缀类/包含类/语义类),按字段名语义 + 字典含义 + peek 预览 + config 比对 + 历史确认记录将每列归属 8 值枚举(见「数据规范」4,禁止输出 exclude),每条附 basis;通路2 mode=manual 产空角色表(role=null 待填),用户搜索/规则筛选(前缀/包含子串批量命中)勾选后批量归入角色;通路1 结果预填进可编辑确认卡,用户可再按通路2 调整补填;用户明确「我自己填」时仅走通路2;无论哪条通路最终产物一致
+- 历史确认记录:扫 artifacts/*_column_role_infer.json(排除当前 run)取 user_confirmed=true,run_id 倒序,建原始列名→role/新列名参考表(仅取新 8 值行,旧枚举行忽略),注入 LLM prompt 作推断参考
+- 兜底与覆盖:确定性覆盖优先级=列名命中规范名→角色 > config target_col/month_col 命中 > data_X 字典成员→feature > LLM;LLM 非法/缺失/X 判不出 → feature,Y 判不出 → target;config id_cols/连接键命中仅作 prompt 参考,不硬覆盖
+- 疑似无关列:data_X 中字典不存在的列标 feature+suspect=true,确认表置顶;用户可下拉改 exclude
+- 决策点(单卡):角色卡五列=所属文件/原始列名/角色/连接键/新列名;角色 8 值单选下拉(显示「中文名(英文名)」,传英文名);连接键复选下拉 X join X / Y join X / Not Key(默认),Not Key 与前两者互斥;身份/日期角色新列名锁定为角色值,其他角色可自定义;冲突后缀在新列名列标注;确认后生成 column_mapping 写入 run 级 config 并落库,改标记录 source=user_modified
+- 确认写入:run 级 config config/runs/{run_id}.json(起 run 时复制 default_config.json 创建,本 run 全部工具统一读取),不改 default_config.json;[CONFIRM] 回传由 webui server 结构化分流(校验+写 config+更新信封),不进主 Agent LLM;确认后 server 注记通知主 Agent 继续 WORKFLOW 下一步拼表前清洗(pre_join_clean)
+- 信封阶段:results.phase=roles_pending(待确认)/ confirmed(已确认);前端按 phase 渲染角色卡或收起
+- 产物:{run_id}_column_role_infer.json(列角色表:file_key/column/role/join_key/new_name/suspect/basis/source)
 
 3. 拼表前清洗(pre_join_clean,tools/data_clean.py,预处理 Agent)
 - 列名映射:按 config data.column_mapping 逐文件执行改名(规范名 + 冲突后缀);后续规则匹配均基于改名后列名
-- 特殊值转 np.nan:仅对【指标】列(角色=feature,读 column_role_infer 产物)执行;按「clean_rules」逐条,col_pattern(列名子串匹配)+ values(待转值列表);规则由客户输入,输入后沉淀进 config,后续流程直接调用无需重复输入。默认两条:名称带「f0」的列 [-999, -1111] 转 nan;名称带「score」的列 [0] 转 nan
-- 日期格式化:「date_cols」(默认 [],按数据集指定)中的日期列统一转 %Y%m%d(如 2024-10-31 → 20241031)
+- 特殊值转 np.nan:仅对【指标】列(角色=feature,读 column_role_infer 产物,以 new_name 匹配改名后列名)执行;按「clean_rules」逐条,col_pattern(列名子串匹配)+ values(待转值列表);规则由客户输入,输入后沉淀进 config,后续流程直接调用无需重复输入。默认两条:名称带「f0」的列 [-999, -1111] 转 nan;名称带「score」的列 [0] 转 nan
+- 日期格式化:「ds_cols」(默认 [],确认时由 role=ds 列的 new_name 写入)中的日期列统一转 %Y%m%d(如 2024-10-31 → 20241031)
 - 月份不派生:month_col 以 data_Y 自带列为唯一来源(见本文件「数据规范」)
 - 成功不产 artifact:清洗结果写 cache/{run_id}_x_clean.parquet(X 多文件时逐文件产出,文件名含 file_key)与 cache/{run_id}_y_clean.parquet,供宽表连接(data_join)读取;清洗摘要随宽表连接(data_join)产物落库;失败信封落 errors/{run_id}_pre_join_clean.json
 
 4. 宽表连接(data_join,tools/data_join.py,预处理 Agent)
-- 读取拼表前清洗(pre_join_clean)后的 cache 文件;data_Y 为基表,各 data_X 按 config data.data_x 列表顺序依次 inner join,产出建模宽表 data/{run_id}_joined.parquet
-- 关联键:用户确认的 is_join_key=true 列;缺失或重复匹配 → 展示异常详情,征得用户同意后 Agent 推理候选(基于 peek 预览与规范名,非数值计算),候选经用户确认写入 config 后重新连接;无候选或用户拒绝 → status=「invalid_data」终止
-- 连接校验(内置,不设硬阈值、不写 config):每次连接展示该文件行数、未匹配行数、匹配率;匹配率<100% → 展示行数差与缺失行数占比,提示「请检查关联键」,转交用户判断是否继续(决策点)
+- 读取拼表前清洗(pre_join_clean)后的 cache 文件;先各 data_X 按 x_join_x_keys 相互 inner join,再以 data_Y 为基表按 y_join_x_keys 连接,产出建模宽表 data/{run_id}_joined.parquet;复合键按列列表 merge,不拼接字符串
+- 快速预检(--precheck,先于正式连接):各 data_X 间 x_join_x 键两两匹配率,落同一信封 results.phase=precheck_pending;任一 <100% → 提示用户不进正式连接(决策点,不设硬阈值;用户回角色卡改标重跑,或对话明确继续 → 主 Agent 传 force=true 跳过预检正式连接);全部 100%、无 x_join_x 键或仅 1 个 data_X → 跳过/通过预检直接正式连接
+- 连接键:config x_join_x_keys/y_join_x_keys(确认时由 join_key 标记列的 new_name 写入);y_join_x_keys ≥1 必需;x 键须存在于全部 data_X,y 键须存在于 Y 与 X 侧;target/month/feature/exclude 角色列作键 → 报错信封含列名与角色;键缺失或重复匹配 → status=「invalid_data」,提示用户回角色卡改标后重跑,禁止 Agent 推理候选
+- 连接校验(内置,不设硬阈值、不写 config):正式连接逐文件展示行数、未匹配行数、匹配率;匹配率<100% → 展示行数差与缺失行数占比,提示「请检查关联键」,转交用户判断是否继续(决策点)
 - 派生划分:按 config「split_col」整型切分点与 month_col 比较,month <= 切分点 → base_data,month > 切分点 → test_data,写入宽表 split 列
-- 产物:{run_id}_data_join.json(行数、逐文件匹配明细、target 分布、清洗摘要,及数据体检摘要:base_data/test_data 样本量、各月样本量、坏率)
+- 产物:{run_id}_data_join.json(results.phase=precheck_pending 预检待裁决 / joined 正式连接完成;行数、逐文件匹配明细、target 分布、清洗摘要,及数据体检摘要:base_data/test_data 样本量、各月样本量、坏率)
 - 此后全部步骤只读宽表,不再触碰原始文件
 
 5. 文件清单(list_files,tools/common/list_files.py,预处理 Agent,辅助步骤)

@@ -59,19 +59,19 @@ def _save_cfg(cfg):
 
 
 def _write_roles():
-    """column_role_infer 确认产物(改名后列名),供清洗读 feature 列"""
+    """column_role_infer 确认产物(新枚举:column=原始列名,new_name=新列名,join_key 连接键枚举)"""
     from tools.common.artifact import write_artifact
     rows = [
-        {"file_key": "x1", "column": "cust_no", "role": "id", "is_join_key": True},
-        {"file_key": "x1", "column": "f001", "role": "feature", "is_join_key": False},
-        {"file_key": "x1", "column": "f002", "role": "feature", "is_join_key": False},
-        {"file_key": "x1", "column": "note", "role": "exclude", "is_join_key": False},
-        {"file_key": "x2", "column": "cust_no", "role": "id", "is_join_key": True},
-        {"file_key": "x2", "column": "f003", "role": "feature", "is_join_key": False},
-        {"file_key": "y", "column": "cust_no", "role": "id", "is_join_key": True},
-        {"file_key": "y", "column": "label", "role": "target", "is_join_key": False},
-        {"file_key": "y", "column": "month", "role": "month", "is_join_key": False},
-        {"file_key": "y", "column": "score_x", "role": "exclude", "is_join_key": False},
+        {"file_key": "x1", "column": "cust", "role": "test_id", "join_key": "x_join_x+y_join_x", "new_name": "test_id"},
+        {"file_key": "x1", "column": "f001", "role": "feature", "join_key": "not_key", "new_name": "f001"},
+        {"file_key": "x1", "column": "f002", "role": "feature", "join_key": "not_key", "new_name": "f002"},
+        {"file_key": "x1", "column": "note", "role": "exclude", "join_key": "not_key", "new_name": "note"},
+        {"file_key": "x2", "column": "cust_no", "role": "test_id", "join_key": "x_join_x+y_join_x", "new_name": "test_id"},
+        {"file_key": "x2", "column": "f003", "role": "feature", "join_key": "not_key", "new_name": "f003"},
+        {"file_key": "y", "column": "cust_no", "role": "test_id", "join_key": "y_join_x", "new_name": "test_id"},
+        {"file_key": "y", "column": "label", "role": "target", "join_key": "not_key", "new_name": "label"},
+        {"file_key": "y", "column": "month", "role": "month", "join_key": "not_key", "new_name": "month"},
+        {"file_key": "y", "column": "score_x", "role": "exclude", "join_key": "not_key", "new_name": "score_x"},
     ]
     write_artifact(RUN, "column_role_infer", "agents/preprocess_agent.py", {}, "success",
                    results={"phase": "confirmed", "column_roles": rows, "user_confirmed": True})
@@ -81,7 +81,10 @@ def _cfg_registered(paths):
     cfg = _run_cfg()
     cfg["data"]["data_x"] = [str(paths["x1"]), str(paths["x2"])]
     cfg["data"]["data_y"] = str(paths["y"])
-    cfg["data"]["column_mapping"] = {"x1": {"cust": "cust_no"}}
+    cfg["data"]["column_mapping"] = {"x1": {"cust": "test_id"}, "x2": {"cust_no": "test_id"},
+                                     "y": {"cust_no": "test_id"}}
+    cfg["data"]["x_join_x_keys"] = ["test_id"]
+    cfg["data"]["y_join_x_keys"] = ["test_id"]
     _save_cfg(cfg)
     _write_roles()
     return cfg
@@ -97,7 +100,7 @@ def test_bug2_wrong_agent_routing(proj):
     assert "preprocess_agent" in res["error"]["hint"]
 
 
-#============== Bug1:mapping 首调登记 X/Y ===============
+#============== Bug1:column_role_infer 首调登记 X/Y(单卡,manual 免 LLM) ===============
 
 def test_bug1_mapping_register(proj):
     tmp, paths = proj
@@ -105,11 +108,14 @@ def test_bug1_mapping_register(proj):
     _write_peek(paths)
     from agents.preprocess_agent import PreprocessAgent
     res = json.loads(PreprocessAgent().call(
-        {"step": "column_role_infer", "run_id": RUN, "phase": "mapping", "data_y": "y"}))
+        {"step": "column_role_infer", "run_id": RUN, "data_y": "y", "mode": "manual"}))
     assert res["status"] == "success", res
     cfg = _run_cfg()
     assert cfg["data"]["data_y"] == str(paths["y"])
     assert cfg["data"]["data_x"] == [str(paths["x1"]), str(paths["x2"])]
+    env = json.loads(Path(res["out"]).read_text(encoding="utf-8"))
+    assert env["results"]["phase"] == "roles_pending"
+    assert all(r["join_key"] == "not_key" and r["role"] is None for r in env["results"]["column_roles"])
 
 
 def test_bug1_missing_param_guide(proj):
@@ -118,7 +124,7 @@ def test_bug1_missing_param_guide(proj):
     _write_peek(paths)
     from agents.preprocess_agent import PreprocessAgent
     res = json.loads(PreprocessAgent().call(
-        {"step": "column_role_infer", "run_id": RUN, "phase": "mapping"}))
+        {"step": "column_role_infer", "run_id": RUN}))
     assert res["status"] == "error"
     env = json.loads(Path(res["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "missing_param"
@@ -136,7 +142,7 @@ def test_clean_multix_feature_only(proj):
     assert (tmp / "cache" / f"{RUN}_x_clean_x2.parquet").exists()
     assert (tmp / "cache" / f"{RUN}_y_clean.parquet").exists()
     cx1 = pd.read_parquet(tmp / "cache" / f"{RUN}_x_clean_x1.parquet")
-    assert "cust_no" in cx1.columns and "cust" not in cx1.columns  # 映射改名生效
+    assert "test_id" in cx1.columns and "cust" not in cx1.columns  # 映射改名生效
     assert pd.isna(cx1["f001"].iloc[1])  # 指标列特殊值转 nan
     assert (cx1["note"] == -999).all()  # exclude 列不转
     cy = pd.read_parquet(tmp / "cache" / f"{RUN}_y_clean.parquet")
@@ -152,12 +158,12 @@ def test_join_multix_inner(proj):
     from tools import data_clean, data_join
     data_clean.clean(cfg, RUN)
     res, summary = data_join.join(cfg, RUN)
-    assert res["n_rows"] == 3  # x1 的 cust=5 与 y 的 cust=4 互不命中,inner 后 3 行
-    j1, j2 = res["joins"]
-    assert j1["file_key"] == "x1" and j1["n_unmatched"] == 1 and j1["match_rate"] == 0.75
-    assert j2["file_key"] == "x2" and j2["n_unmatched"] == 1 and j2["match_rate"] == 0.75
+    assert res["n_rows"] == 3  # X-X inner 剩 {1,2,3},Y 基表 inner 后同 3 行
+    (j,) = res["joins"]
+    assert j["file_key"] == "x1+x2" and j["n_x"] == 3 and j["n_unmatched"] == 0
+    assert j["n_base_before"] == 4 and j["n_base_after"] == 3
     wide = pd.read_parquet(tmp / "data" / f"{RUN}_joined.parquet")
-    assert set(wide["cust_no"]) == {1, 2, 3}
+    assert set(wide["test_id"]) == {1, 2, 3}
     assert res["split_counts"] == {"base_data": 2, "test_data": 1}
     assert "f001" in wide.columns and "f003" in wide.columns
 

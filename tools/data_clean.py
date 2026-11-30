@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # tools/data_clean.py — 拼表前清洗(pre_join_clean),口径见 AGENT/preprocess_agent.md「步骤详细口径」
 # 先按 column_mapping 逐文件改名;clean_rules 特殊值转 np.nan 仅对【指标】列(role=feature,读 column_role_infer 产物)
-# date_cols 日期列转 %Y%m%d;月份不派生:month_col 以 data_Y 自带列为唯一来源
+# ds_cols 日期列转 %Y%m%d;月份不派生:month_col 以 data_Y 自带列为唯一来源
 # 成功不产 artifact:清洗结果逐 X 文件写 cache/{run_id}_x_clean_<file_key>.parquet 与 _y_clean.parquet,供宽表连接(data_join)读取;
 # 清洗摘要另写 cache/{run_id}_clean_summary.json,随宽表连接(data_join)产物落库;
 # 失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
@@ -18,7 +18,7 @@ STEP = "pre_join_clean"
 TOOL = "tools/data_clean.py"
 
 
-def _clean_one(df, clean_rules, date_cols, feature_cols):
+def _clean_one(df, clean_rules, ds_cols, feature_cols):
     """对单个 DataFrame 执行清洗:特殊值规则仅作用于指标列,返回清洗统计(不修改月份列)"""
     rule_stats = []
     for rule in clean_rules:
@@ -32,9 +32,9 @@ def _clean_one(df, clean_rules, date_cols, feature_cols):
             df[c] = df[c].where(~mask, np.nan)
         rule_stats.append({"col_pattern": pattern, "values": values,
                            "matched_cols": cols, "n_replaced": n_replaced})
-    date_converted = []
-    for c in date_cols:
-        if c not in df.columns:  # date_cols 按数据集指定,本文件不含该列则跳过
+    ds_converted = []
+    for c in ds_cols:
+        if c not in df.columns:  # ds_cols 按数据集指定,本文件不含该列则跳过
             continue
         parsed = pd.to_datetime(df[c], errors="coerce")
         bad = df[c].notna() & parsed.isna()
@@ -45,22 +45,22 @@ def _clean_one(df, clean_rules, date_cols, feature_cols):
                 hint="检查该列日期格式(需可解析为日期,如 2024-10-31)后重跑拼表前清洗(pre_join_clean)",
             )
         df[c] = parsed.dt.strftime("%Y%m%d")
-        date_converted.append(c)
+        ds_converted.append(c)
     return {"n_rows": len(df), "n_columns": len(df.columns),
-            "clean_rules": rule_stats, "date_cols_converted": date_converted}
+            "clean_rules": rule_stats, "ds_cols_converted": ds_converted}
 
 
 def clean(cfg, run_id):
     """对多个 data_X 与 data_Y 执行拼表前清洗:
     1. 按 column_mapping 逐文件改名(规范名 + 冲突后缀)
     2. 仅对【指标】列(role=feature)按 clean_rules(col_pattern 子串匹配 + values 值列表)将特殊值转 np.nan
-    3. date_cols 指定日期列统一转 %Y%m%d(如 2024-10-31 → 20241031)
+    3. ds_cols 指定日期列统一转 %Y%m%d(如 2024-10-31 → 20241031)
     月份不派生,month_col 以 data_Y 自带列为唯一来源。
     成功:清洗后文件写 cache/(X 逐文件含 file_key),返回 (cache 路径列表, summary),不写 artifacts;
     失败:信封落 errors/"""
     d = cfg["data"]
     clean_rules = d.get("clean_rules") or []
-    date_cols = d.get("date_cols") or []
+    ds_cols = d.get("ds_cols") or []
     mapping = d.get("column_mapping") or {}
     roles = read_latest(run_id, "column_role_infer")["results"]["column_roles"]
     dx = d["data_x"]
@@ -72,8 +72,9 @@ def clean(cfg, run_id):
     for k, path, side in files:
         df = load_table(path)
         df = df.rename(columns=mapping.get(k, {}))
-        feature_cols = {r["column"] for r in roles if r["file_key"] == k and r["role"] == "feature"}
-        summary[k] = _clean_one(df, clean_rules, date_cols, feature_cols)
+        # 清洗在改名后 df 上进行,feature 列集合按 new_name 匹配
+        feature_cols = {r["new_name"] for r in roles if r["file_key"] == k and r["role"] == "feature"}
+        summary[k] = _clean_one(df, clean_rules, ds_cols, feature_cols)
         name = f"{run_id}_x_clean_{k}.parquet" if side == "x" else f"{run_id}_y_clean.parquet"
         out = cache / name
         df.to_parquet(out, index=False)
@@ -87,5 +88,5 @@ def clean(cfg, run_id):
 if __name__ == "__main__":
     cli_main(STEP, TOOL, clean,
              param_keys=["data.data_x", "data.data_y", "data.column_mapping",
-                         "data.clean_rules", "data.date_cols"],
+                         "data.clean_rules", "data.ds_cols"],
              artifact=False)

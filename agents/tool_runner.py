@@ -97,10 +97,11 @@ def ensure_run_config(run_id):
 
 #============== CLI 调用 ===============
 
-def run_tool(script, run_id, config=None, input_path=None):
+def run_tool(script, run_id, config=None, input_path=None, flags=None):
     """执行「python tools/<tool>.py --config ... --run-id ...」,返回单行 JSON 字符串。
     config:None 时统一用 run 级 config/runs/{run_id}.json(不存在则创建)。
     input_path:一次一文件步骤(如 data_peek)的 --input 路径,非 None 时追加。
+    flags:额外 CLI 开关列表(如 ["--precheck"]),非 None 时追加。
     退出码语义:0=成功、2=业务失败、3=工具或依赖缺失、4=数据校验失败(协议 3.4)。
     执行前先过决策点硬门禁:上游决策点未确认 → 直接返回 decision_pending 拒绝,不执行工具"""
     blocked = _decision_gate(script, run_id)
@@ -111,6 +112,8 @@ def run_tool(script, run_id, config=None, input_path=None):
     cmd = [sys.executable, script, "--config", config, "--run-id", run_id]
     if input_path is not None:
         cmd += ["--input", input_path]
+    if flags:
+        cmd += list(flags)
     proc = subprocess.run(cmd, capture_output=True, text=True)
     line = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
     status = json.loads(line)

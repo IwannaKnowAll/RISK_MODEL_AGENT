@@ -75,7 +75,7 @@
   .cfcard .ft .hint { color:var(--sub); font-size:11px; }
   .cfcard.done .tw,.cfcard.done .ft { display:none; }
   .cfcard .sum { padding:4px 10px 6px; color:var(--green); font-size:12px; }
-  /* 确认卡工具栏:搜索/规则筛选/批量归入角色(列角色卡)与搜索(映射卡) */
+  /* 确认卡工具栏:搜索/规则筛选/批量归入角色(列角色卡) */
   .cfcard .tb { padding:6px 10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;
                 border-top:1px solid var(--line); font-size:12px; }
   .cfcard .tb input[type=text] { padding:2px 6px; border:1px solid var(--line); border-radius:4px;
@@ -88,6 +88,15 @@
   .cfcard tr.suspect td { background:#fff8c5; }
   .cfcard tr.hide { display:none; }
   .cfcard td input[type=text] { padding:1px 4px; border:1px solid var(--line); border-radius:4px; width:130px; }
+  /* 连接键复选下拉:Not Key 与 X/Y join X 互斥 */
+  .cfcard .jk { position:relative; display:inline-block; }
+  .cfcard .jkbtn { font:inherit; font-size:12px; padding:1px 6px; border:1px solid var(--line);
+                   border-radius:4px; background:#fff; cursor:pointer; }
+  .cfcard .jkbtn:disabled { opacity:.5; cursor:not-allowed; }
+  .cfcard .jkpanel { display:none; position:absolute; left:0; top:100%; z-index:5; background:#fff;
+                     border:1px solid var(--line); border-radius:4px; padding:4px 8px; white-space:nowrap; }
+  .cfcard .jkpanel.open { display:block; }
+  .cfcard .jkpanel label { display:block; font-size:12px; cursor:pointer; }
   #inputbar { display:flex; gap:6px; padding:8px; border-top:1px solid var(--line); align-items:center; }
   /* 输入框:上边拖拽条调高 3~10 行(取消原生 resize 柄),超高内部竖滚,自动换行无横滚 */
   #qbox { flex:1; display:flex; flex-direction:column; min-width:0; }
@@ -303,25 +312,12 @@ function renderEvent(ev, ts){
 }
 
 /* ---- 结构化确认卡:通用 schema 驱动渲染器,全决策点复用(契约见 AGENT/main_agent.md) ---- */
-// 触发键 = 信封 step(不带阶段后缀),全部查表以它为唯一口径;
-// column_role_infer 的阶段差异收进 variants,按信封 results.phase 选卡
+// 触发键 = 信封 step,全部查表以它为唯一口径;
+// column_role_infer 按信封 results.phase 选卡(roles_pending 单卡待确认 / confirmed 收起)
 const CONFIRM_SCHEMAS = {
   column_role_infer: { decision:"column_role_infer", variants:{
-    mapping_pending: { title:"列名规范化确认(column_role_infer 阶段A)", mapping:true },
-    roles_pending: { title:"列角色推断确认(column_role_infer 阶段B)",
-      toolbar:true, highlightSuspect:true,
-      rows: env => env.results.column_roles || [],
-      cols: [
-        {key:"_sel", label:"选", type:"rowcheck"},
-        {key:"file_key", label:"所属文件", type:"text"},
-        {key:"column", label:"列名", type:"text"},
-        {key:"role", label:"角色", type:"select", options:["id","target","month","date","feature","exclude"], editable:true},
-        {key:"is_join_key", label:"关联键", type:"check", editable:true},
-        {key:"suspect", label:"疑似无关", type:"check"},
-        {key:"basis", label:"依据", type:"text"} ],
-      payload: rows => ({column_roles: rows.map(r=>({file_key:r.file_key, column:r.column, role:r.role,
-        is_join_key:!!r.is_join_key, source:r._edited?"user_modified":(r.source||"inferred")}))}) },
-    confirmed: { title:"列角色推断确认(column_role_infer 阶段B)", collapsed:true } } },
+    roles_pending: { title:"列角色推断确认(column_role_infer)", custom:"roles" },
+    confirmed: { title:"列角色推断确认(column_role_infer)", collapsed:true } } },
   var_select: { decision:"var_select", title:"指标终筛确认(var_select)",
     collapsed: env => !!(env.results||{}).user_confirmed,
     rows: env => (env.results.selected||[]).map(f=>({feature:f, kept:true, reason:""}))
@@ -352,7 +348,7 @@ function confirmCard(key, env, sc, ts){
   const rows=sc.rows(env);
   const d=document.createElement("div"); d.className="cfcard";
   const thead="<tr>"+sc.cols.map(c=>`<th>${esc(c.label)}</th>`).join("")+"</tr>";
-  const tbody=rows.map((r,ri)=>`<tr data-row="${ri}"${r.suspect&&sc.highlightSuspect?' class="suspect"':""}>`+sc.cols.map(c=>{
+  const tbody=rows.map((r,ri)=>`<tr data-row="${ri}">`+sc.cols.map(c=>{
     const v=cfVal(r,c);
     if(c.type==="rowcheck") return `<td><input type="checkbox" class="rowsel" data-ri="${ri}" data-key="_sel"></td>`;
     if(c.type==="select") return `<td><select data-ri="${ri}" data-key="${c.key}">${v==null?'<option value="" selected>(待填)</option>':""}${c.options.map(o=>`<option${o===v?" selected":""}>${esc(o)}</option>`).join("")}</select></td>`;
@@ -361,16 +357,7 @@ function confirmCard(key, env, sc, ts){
     if(c.type==="json") return `<td>${esc(JSON.stringify(v))}</td>`;
     return `<td>${esc(v ?? "")}</td>`;
   }).join("")+"</tr>").join("");
-  // 工具栏:搜索过滤 + 前缀/包含规则批量命中勾选 + 勾选行批量归入角色(通路2)
-  const toolbar=sc.toolbar?`<div class="tb">
-    <input type="text" class="f-search" placeholder="搜索列名">
-    <select class="f-rmode"><option value="prefix">前缀</option><option value="contains">包含</option></select>
-    <input type="text" class="f-rule" placeholder="规则子串">
-    <button class="f-hit">命中勾选</button>
-    <select class="f-brole">${["feature","exclude","id","date","target","month"].map(o=>`<option>${o}</option>`).join("")}</select>
-    <button class="f-apply">批量归入角色</button></div>`:"";
   d.innerHTML=`<div class="hd"><span class="tag t-call">决策点</span><b>${esc(sc.title)}</b><span class="ts">${ts||now()}</span></div>`
-    +toolbar
     +`<div class="tw"><table><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>`
     +`<div class="ft"><button>确认</button><span class="hint">不同意可在输入框直接回复</span></div>`;
   const btn=d.querySelector(".ft button");
@@ -383,21 +370,6 @@ function confirmCard(key, env, sc, ts){
       if(k==="_picked"){ rows.forEach(x=>x._picked=false); r._picked=true; }
       r._edited=true; sync(); };
   });
-  if(sc.toolbar){
-    const tb=d.querySelector(".tb"), trs=[...d.querySelectorAll("tbody tr")];
-    const search=tb.querySelector(".f-search"), rule=tb.querySelector(".f-rule"),
-          rmode=tb.querySelector(".f-rmode"), brole=tb.querySelector(".f-brole");
-    search.oninput=()=>{ const q=search.value.trim().toLowerCase();
-      trs.forEach((tr,ri)=>tr.classList.toggle("hide", !!q && !String(rows[ri].column??"").toLowerCase().includes(q))); };
-    tb.querySelector(".f-hit").onclick=()=>{ const q=rule.value.trim().toLowerCase(); if(!q) return;
-      trs.forEach((tr,ri)=>{ if(tr.classList.contains("hide")) return;
-        const name=String(rows[ri].column??"").toLowerCase();
-        if(rmode.value==="prefix"?name.startsWith(q):name.includes(q)){
-          rows[ri]._sel=true; tr.querySelector(".rowsel").checked=true; } }); };
-    tb.querySelector(".f-apply").onclick=()=>{ const role=brole.value;
-      rows.forEach((r,ri)=>{ if(!r._sel) return; r.role=role; r._edited=true;
-        const sel=d.querySelector(`table select[data-ri="${ri}"][data-key="role"]`); if(sel) sel.value=role; }); };
-  }
   sync();
   btn.onclick=async()=>{
     btn.disabled=true;
@@ -406,42 +378,104 @@ function confirmCard(key, env, sc, ts){
   };
   $("chat").appendChild(d); $("chat").scrollTop=$("chat").scrollHeight; return d;
 }
-// 阶段A 映射卡:全列清单直读 data_peek 信封,新名列可编辑(默认原名,datalist 5 规范名),payload 只含改名列
-function mappingCard(key, env, sc, ts){
-  fetch("/api/artifact?path="+encodeURIComponent(`artifacts/${RUN_ID}_data_peek.json`))
-    .then(r=>r.ok?r.json():null).then(pk=>{
-    if(!pk || CF_CARDS[key]) return;
-    const rows=[];
-    Object.entries(pk.results||{}).forEach(([fk,r])=>{
-      const sample=(r.preview||[{}])[0];
-      (r.columns||[]).forEach(c=>rows.push({file_key:fk, column:c.name, dtype:c.dtype, sample:sample[c.name], new_name:c.name}));
+// 角色确认卡(单卡):所属文件/原始列名/角色(8 值单选)/连接键(复选互斥)/新列名(身份日期锁定同名)
+const ROLE_LABELS={test_id:"索引",id_number:"身份证",ds:"日期",mobile:"手机号",target:"标签",month:"月份",feature:"指标",exclude:"无关"};
+const KEY_ROLES=["test_id","id_number","mobile","ds"];  // 可标连接键角色,新列名锁定为角色值
+const roleOptHTML=v=>Object.entries(ROLE_LABELS).map(([k,zh])=>`<option value="${k}"${k===v?" selected":""}>${zh}(${k})</option>`).join("");
+function jkLabel(v){ return v==="x_join_x+y_join_x"?"X join X + Y join X":v==="x_join_x"?"X join X":v==="y_join_x"?"Y join X":"Not Key"; }
+// 点击空白处收起所有连接键下拉
+document.addEventListener("click",()=>document.querySelectorAll(".jkpanel.open").forEach(p=>p.classList.remove("open")));
+function rolesCard(key, env, sc, ts){
+  const rows=(env.results.column_roles||[]).map(r=>({...r}));
+  const d=document.createElement("div"); d.className="cfcard";
+  const tbody=rows.map((r,ri)=>{
+    const locked=KEY_ROLES.includes(r.role), jk=r.join_key||"not_key";
+    return `<tr data-row="${ri}"${r.suspect?' class="suspect"':""}>`
+      +`<td><input type="checkbox" class="rowsel" data-ri="${ri}"></td>`
+      +`<td>${esc(r.file_key)}</td><td>${esc(r.column)}</td>`
+      +`<td><select data-ri="${ri}" data-key="role">${r.role==null?'<option value="" selected>(待填)</option>':""}${roleOptHTML(r.role)}</select></td>`
+      +`<td><div class="jk" data-ri="${ri}"><button type="button" class="jkbtn"${locked?"":" disabled"}>${esc(jkLabel(jk))}</button>`
+      +`<div class="jkpanel">`
+      +[["x_join_x","X join X"],["y_join_x","Y join X"],["not_key","Not Key"]].map(([k,zh])=>`<label><input type="checkbox" class="jkopt" data-jk="${k}"${jk.includes(k)?" checked":""}>${zh}</label>`).join("")
+      +`</div></div></td>`
+      +`<td><input type="text" data-ri="${ri}" data-key="new_name" value="${esc(r.new_name ?? r.column)}"${locked?" disabled":""}></td></tr>`;
+  }).join("");
+  d.innerHTML=`<div class="hd"><span class="tag t-call">决策点</span><b>${esc(sc.title)}</b><span class="ts">${ts||now()}</span></div>`
+    +`<div class="tb"><input type="text" class="f-search" placeholder="搜索列名">`
+    +`<select class="f-rmode"><option value="prefix">前缀</option><option value="contains">包含</option></select>`
+    +`<input type="text" class="f-rule" placeholder="规则子串"><button class="f-hit">命中勾选</button>`
+    +`<select class="f-brole">${roleOptHTML("feature")}</select><button class="f-apply">批量归入角色</button></div>`
+    +`<div class="tw"><table><thead><tr><th>选</th><th>所属文件</th><th>原始列名</th><th>角色</th><th>连接键</th><th>新列名</th></tr></thead><tbody>${tbody}</tbody></table></div>`
+    +`<div class="ft"><button>确认</button><span class="hint">不同意可在输入框直接回复</span></div>`;
+  const trs=[...d.querySelectorAll("tbody tr")];
+  // 连接键 UI 同步:按 r.join_key 刷新勾选/按钮文案;非键角色禁用下拉
+  function syncJk(ri){
+    const r=rows[ri], box=trs[ri].querySelector(".jk"), panel=box.querySelector(".jkpanel");
+    panel.querySelector('[data-jk="x_join_x"]').checked=r.join_key.includes("x_join_x");
+    panel.querySelector('[data-jk="y_join_x"]').checked=r.join_key.includes("y_join_x");
+    panel.querySelector('[data-jk="not_key"]').checked=r.join_key==="not_key";
+    const btn=box.querySelector(".jkbtn");
+    btn.textContent=jkLabel(r.join_key); btn.disabled=!KEY_ROLES.includes(r.role);
+  }
+  // 角色变更联动:身份/日期锁新列名=角色值;其他角色默认原始列名且强制 Not Key
+  function applyRole(ri, role){
+    const r=rows[ri], tr=trs[ri], old=r.role;
+    r.role=role; r._edited=true;
+    const inp=tr.querySelector('input[data-key="new_name"]');
+    if(KEY_ROLES.includes(role)){ r.new_name=role; inp.value=role; inp.disabled=true; }
+    else{ inp.disabled=false;
+      if(KEY_ROLES.includes(old)){ r.new_name=r.column; inp.value=r.column; }
+      r.join_key="not_key"; }
+    syncJk(ri);
+  }
+  d.querySelectorAll("table select[data-key=role]").forEach(sel=>{ sel.onchange=()=>applyRole(+sel.dataset.ri, sel.value); });
+  d.querySelectorAll("table input[data-key=new_name]").forEach(inp=>{ inp.onchange=()=>{ rows[+inp.dataset.ri].new_name=inp.value.trim(); rows[+inp.dataset.ri]._edited=true; }; });
+  d.querySelectorAll(".jk").forEach(box=>{
+    const ri=+box.dataset.ri, btn=box.querySelector(".jkbtn"), panel=box.querySelector(".jkpanel");
+    btn.onclick=e=>{ e.stopPropagation();
+      d.querySelectorAll(".jkpanel.open").forEach(p=>{ if(p!==panel) p.classList.remove("open"); });
+      panel.classList.toggle("open"); };
+    panel.onclick=e=>e.stopPropagation();
+    // 互斥:勾 Not Key 清掉 X/Y join X;勾 X/Y join X 清掉 Not Key;全不选回落 Not Key
+    panel.querySelectorAll(".jkopt").forEach(cb=>{
+      cb.onchange=()=>{
+        const r=rows[ri], k=cb.dataset.jk;
+        let x=panel.querySelector('[data-jk="x_join_x"]').checked,
+            y=panel.querySelector('[data-jk="y_join_x"]').checked,
+            n=panel.querySelector('[data-jk="not_key"]').checked;
+        if(k==="not_key"&&n){ x=false; y=false; }
+        else if(k!=="not_key"&&cb.checked){ n=false; }
+        r.join_key=x&&y?"x_join_x+y_join_x":x?"x_join_x":y?"y_join_x":"not_key";
+        r._edited=true; syncJk(ri);
+      };
     });
-    const d=document.createElement("div"); d.className="cfcard";
-    const canon=["date","id_number","mobile","user_name","month"];
-    d.innerHTML=`<div class="hd"><span class="tag t-call">决策点</span><b>${esc(sc.title)}</b><span class="ts">${ts||now()}</span></div>`
-      +`<div class="tb"><input type="text" class="f-search" placeholder="搜索列名"><span class="hint">新名仅限 5 规范名或原列名前缀(冲突后缀);身份/日期/月份列改规范名,指标/标签列不改名</span></div>`
-      +`<datalist id="canonlist">${canon.map(c=>`<option value="${c}">`).join("")}</datalist>`
-      +`<div class="tw"><table><thead><tr><th>所属文件</th><th>原始列名</th><th>dtype</th><th>样本</th><th>新列名</th></tr></thead><tbody>`
-      + rows.map((r,ri)=>`<tr data-row="${ri}"><td>${esc(r.file_key)}</td><td>${esc(r.column)}</td><td>${esc(r.dtype)}</td><td>${esc(r.sample ?? "")}</td><td><input type="text" list="canonlist" data-ri="${ri}" value="${esc(r.new_name)}"></td></tr>`).join("")
-      +`</tbody></table></div>`
-      +`<div class="ft"><button>确认映射</button><span class="hint">不同意可在输入框直接回复</span></div>`;
-    const trs=[...d.querySelectorAll("tbody tr")];
-    d.querySelector(".f-search").oninput=e=>{ const q=e.target.value.trim().toLowerCase();
-      trs.forEach((tr,ri)=>tr.classList.toggle("hide", !!q && !String(rows[ri].column).toLowerCase().includes(q))); };
-    d.querySelectorAll("tbody input").forEach(el=>{ el.onchange=()=>{ rows[+el.dataset.ri].new_name=el.value.trim(); }; });
-    const btn=d.querySelector(".ft button");
-    btn.onclick=async()=>{
-      btn.disabled=true;
-      const cm={};
-      rows.forEach(r=>{ if(r.new_name && r.new_name!==r.column){ (cm[r.file_key]=cm[r.file_key]||{})[r.column]=r.new_name; } });
-      const ok=await postChat("[CONFIRM] "+JSON.stringify({step:"column_role_infer", decisions:{column_mapping:cm}}));
-      if(ok){ CONFIRMED[key]=true; cfDone(d, sc); } else btn.disabled=false;
-    };
-    $("chat").appendChild(d); $("chat").scrollTop=$("chat").scrollHeight;
-    CF_CARDS[key]=d;
   });
+  // 工具栏:搜索过滤 + 前缀/包含规则批量命中勾选 + 勾选行批量归入角色
+  const tb=d.querySelector(".tb"), search=tb.querySelector(".f-search"), rule=tb.querySelector(".f-rule"),
+        rmode=tb.querySelector(".f-rmode"), brole=tb.querySelector(".f-brole");
+  search.oninput=()=>{ const q=search.value.trim().toLowerCase();
+    trs.forEach((tr,ri)=>tr.classList.toggle("hide", !!q && !String(rows[ri].column??"").toLowerCase().includes(q))); };
+  tb.querySelector(".f-hit").onclick=()=>{ const q=rule.value.trim().toLowerCase(); if(!q) return;
+    trs.forEach((tr,ri)=>{ if(tr.classList.contains("hide")) return;
+      const name=String(rows[ri].column??"").toLowerCase();
+      if(rmode.value==="prefix"?name.startsWith(q):name.includes(q)){
+        rows[ri]._sel=true; tr.querySelector(".rowsel").checked=true; } }); };
+  tb.querySelector(".f-apply").onclick=()=>{ const role=brole.value;
+    rows.forEach((r,ri)=>{ if(!r._sel) return;
+      trs[ri].querySelector('select[data-key="role"]').value=role; applyRole(ri, role); }); };
+  const btn=d.querySelector(".ft button");
+  btn.onclick=async()=>{
+    btn.disabled=true;
+    const payload={column_roles: rows.map(r=>({file_key:r.file_key, column:r.column, role:r.role,
+      join_key:r.join_key||"not_key", new_name:r.new_name ?? r.column,
+      source:r._edited?"user_modified":(r.source||"inferred")}))};
+    const ok=await postChat("[CONFIRM] "+JSON.stringify({step:sc.decision, decisions:payload}));
+    if(ok){ CONFIRMED[key]=true; cfDone(d, sc); } else btn.disabled=false;
+  };
+  $("chat").appendChild(d); $("chat").scrollTop=$("chat").scrollHeight;
+  CF_CARDS[key]=d; return d;
 }
-// 决策步判定与选卡唯一入口:信封 step → {去重键, schema};阶段卡按 results.phase 选变体,无对应卡返回 null
+// 决策步判定与选卡唯一入口:信封 step → {去重键, schema};variants 按 results.phase 选变体,无对应卡返回 null
 function resolveSchema(step, env){
   const entry=CONFIRM_SCHEMAS[step];
   if(!entry) return null;
@@ -458,7 +492,7 @@ function ensureConfirm(step, path, ts){
     if(CF_CARDS[key]) return;
     const done = sc.collapsed===true || (typeof sc.collapsed==="function" && sc.collapsed(env));
     if(done || CONFIRMED[key]){ CONFIRMED[key]=true; CF_CARDS[key]=cfCollapsed(sc); return; }
-    if(sc.mapping){ mappingCard(key, env, sc, ts); return; }
+    if(sc.custom==="roles"){ rolesCard(key, env, sc, ts); return; }
     CF_CARDS[key]=confirmCard(key, env, sc, ts);
   });
 }

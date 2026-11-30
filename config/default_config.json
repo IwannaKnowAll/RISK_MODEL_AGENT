@@ -8,14 +8,15 @@
     ],
     "data_y": "data/data_y.parquet",
     "column_mapping": {},
-    "join_keys": [
-      "cust_no"
-    ],
+    "x_join_x_keys": [],
+    "y_join_x_keys": [],
     "target_col": "label",
     "split_col": 202601,
     "month_col": "month",
     "id_cols": [
-      "cust_no"
+      "test_id",
+      "id_number",
+      "mobile"
     ],
     "exclude_cols": null,
     "feature_cols": null,
@@ -34,7 +35,7 @@
         ]
       }
     ],
-    "date_cols": []
+    "ds_cols": []
   },
   "screen_rules": [
     {

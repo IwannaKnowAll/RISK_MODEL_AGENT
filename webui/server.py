@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 from agents.main_agent import build_main_agent
-from agents.preprocess_agent import PreprocessAgent, confirm_mapping, confirm_roles
+from agents.preprocess_agent import confirm_roles
 from agents.tool_runner import ensure_run_config
 from tools.common.artifact import BusinessError
 from agents.trace import append_event, read_trace, trace_path
@@ -153,23 +153,6 @@ def state():
             "api_key_present": bool(LLM_config.get("api_key"))}
 
 
-def _continue_roles(run_id, mode):
-    """阶段A 确认后固定续接:直接调预处理 Agent 产阶段B 推断表,不经主 Agent LLM"""
-    try:
-        line = PreprocessAgent().call({"step": "column_role_infer", "run_id": run_id,
-                                       "phase": "roles", "mode": mode})
-        m = {"role": "function", "name": "preprocess_agent", "content": line}
-        append_event(run_id, {"kind": "tool_result", "message": m})
-        broadcast({"kind": "message", "index": len(STATE["messages"]), "message": m})
-    except Exception as e:
-        append_event(run_id, {"kind": "error", "message": str(e)})
-        broadcast({"kind": "error", "message": str(e)})
-    finally:
-        with LOCK:
-            STATE["busy"] = False
-        broadcast({"kind": "done"})
-
-
 def _handle_confirm(run_id, query):
     """[CONFIRM] 结构化分流(契约见 AGENT/main_agent.md):同步校验+写 config+更新信封,
     原始回传只进 trace/广播不进对话历史;历史仅追加简短事实性注记"""
@@ -185,20 +168,13 @@ def _handle_confirm(run_id, query):
             raise HTTPException(409, "上一轮进行中,请等待完成")
         STATE["busy"] = True
     try:
-        if "column_mapping" in decisions:
-            env = confirm_mapping(run_id, decisions)  # 阶段A:校验失败抛错 → 400,前端按钮恢复
-            mode = (env.get("params") or {}).get("mode", "infer")
-            note = "[决策点已确认] column_role_infer 阶段A 列名映射已确认,config 已更新"
-            worker = lambda: _continue_roles(run_id, mode)
-        elif "column_roles" in decisions:
-            if not LLM_config.get("api_key"):
-                raise HTTPException(400, "缺少环境变量 DEEPSEEK_API_KEY,无法继续调度")
-            confirm_roles(run_id, decisions)  # 阶段B
-            note = ("[决策点已确认] column_role_infer 阶段B 列角色已确认,config 已更新,"
-                    "请继续 WORKFLOW 下一步 pre_join_clean")
-            worker = lambda: _run_turn(run_id, note)
-        else:
-            raise HTTPException(400, "decisions 须含 column_mapping(阶段A)或 column_roles(阶段B)")
+        if "column_roles" not in decisions:
+            raise HTTPException(400, "decisions 须含 column_roles(角色确认卡)")
+        if not LLM_config.get("api_key"):
+            raise HTTPException(400, "缺少环境变量 DEEPSEEK_API_KEY,无法继续调度")
+        confirm_roles(run_id, decisions)  # 单卡:校验失败抛错 → 400,前端按钮恢复
+        note = ("[决策点已确认] column_role_infer 列角色已确认,config 已更新,"
+                "请继续 WORKFLOW 下一步 pre_join_clean")
     except (ValueError, BusinessError) as e:
         with LOCK:
             STATE["busy"] = False
@@ -210,7 +186,7 @@ def _handle_confirm(run_id, query):
     append_event(run_id, {"kind": "user", "message": {"role": "user", "content": query}})
     broadcast({"kind": "user", "message": {"role": "user", "content": query}})
     STATE["messages"].append({"role": "user", "content": f"[run_id={run_id}] {note}"})
-    threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=_run_turn, args=(run_id, note), daemon=True).start()
     return {"ok": True, "run_id": run_id}
 
 

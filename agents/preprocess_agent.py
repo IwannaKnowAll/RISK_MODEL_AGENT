@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # agents/preprocess_agent.py — 预处理 Agent(阶段一 数据接入,职责见 AGENT/preprocess_agent.md)
-# 以 function 形式注册供主 Agent 调用;column_role_infer 两阶段双通路在本文件实现(无计算,LLM 仅语义归属)
+# 以 function 形式注册供主 Agent 调用;column_role_infer 单卡双通路在本文件实现(无计算,LLM 仅语义归属)
 import csv
 import json
 from collections import Counter
@@ -11,8 +11,10 @@ from qwen_agent.tools.base import BaseTool, register_tool
 from agents.tool_runner import run_tool, run_config_path, run_list_files
 from tools.common.artifact import BusinessError, read_latest, write_artifact
 
-CANON_NAMES = ["date", "id_number", "mobile", "user_name", "month"]  # 阶段A 仅有的 5 个规范名
-ROLE_ENUM = ["id", "target", "month", "date", "feature", "exclude"]  # 阶段B 6 值封闭枚举
+ROLE_ENUM = ["test_id", "id_number", "mobile", "ds", "target", "month", "feature", "exclude"]  # 8 值封闭枚举
+LLM_ENUM = [r for r in ROLE_ENUM if r != "exclude"]  # exclude 禁止 LLM 推断,仅用户下拉选择
+JOIN_KEY_ENUM = ["not_key", "x_join_x", "y_join_x", "x_join_x+y_join_x"]  # 连接键枚举组合
+KEY_ROLES = ("test_id", "id_number", "mobile", "ds")  # 可标连接键的角色;新列名锁定为角色值
 STEP = "column_role_infer"
 TOOL_NAME = "agents/preprocess_agent.py"
 
@@ -38,13 +40,37 @@ def _data_files(cfg):
     return [_file_key(p) for p in xs], _file_key(cfg["data"]["data_y"])
 
 
-def _mapped_columns(peek_results, file_key, mapping):
-    """文件映射后列清单:[(原始列名, 新列名, dtype, 首行样本值)]"""
+def _peek_columns(peek_results, file_key):
+    """文件原始列清单:[(原始列名, dtype, 首行样本值)]"""
     r = peek_results[file_key]
-    m = mapping.get(file_key, {})
     sample = (r.get("preview") or [{}])[0]
-    return [(c["name"], m.get(c["name"], c["name"]), c["dtype"], sample.get(c["name"]))
-            for c in r["columns"]]
+    return [(c["name"], c["dtype"], sample.get(c["name"])) for c in r["columns"]]
+
+
+def _default_new_name(orig, role):
+    """身份/日期角色新列名锁定为角色值;其他角色默认原始列名"""
+    return role if role in KEY_ROLES else orig
+
+
+def _history_ref(run_id):
+    """跨 run 历史确认记录:扫 artifacts/*_column_role_infer.json(排除当前 run),
+    取 user_confirmed=true,run_id 倒序,建原始列名→{role,new_name} 参考表(仅取新 8 值行)"""
+    ref = {}
+    suffix = f"_{STEP}.json"
+    for p in sorted(Path("artifacts").glob(f"*{suffix}"), reverse=True):
+        rid = p.name[:-len(suffix)]
+        if rid == run_id:
+            continue
+        try:
+            env = json.loads(p.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        if env.get("status") != "success" or not env.get("results", {}).get("user_confirmed"):
+            continue
+        for r in env["results"].get("column_roles", []):
+            if r.get("role") in ROLE_ENUM and r.get("column") not in ref:
+                ref[r["column"]] = {"role": r["role"], "new_name": r.get("new_name", r["column"])}
+    return ref
 
 
 def _status_line(out, status, summary, exit_code):
@@ -56,7 +82,7 @@ def _status_line(out, status, summary, exit_code):
 
 @register_tool("preprocess_agent")
 class PreprocessAgent(BaseTool):
-    description = "预处理 Agent:阶段一数据接入。step=list_files 文件清单(必传 input=目录实际路径,递归列出全部文件,返回 Markdown 表:文件名/层级/绝对路径;不落库,将 results.markdown 渲染给用户;辅助步骤,不入 WORKFLOW);step=data_peek 数据窥探(必传 input=文件实际路径,一次一文件,多文件分别调用);step=column_role_infer 列角色推断(两阶段:phase=mapping 列名规范化确认卡(默认,首调必传 data_y=标签文件 file_key,可选 data_x=指标文件 file_key 列表,默认 peek 其余文件,按 peek 回写 config)/phase=roles 角色推断表,mode=infer 内部 LLM 推断(默认)/mode=manual 用户人工指定空表;均需用户确认,返回 pending 信封后停止调度等确认卡,禁止自行填写映射/角色或抢跑下游);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,不落artifact);step=data_join 宽表连接"
+    description = "预处理 Agent:阶段一数据接入。step=list_files 文件清单(必传 input=目录实际路径,递归列出全部文件,返回 Markdown 表:文件名/层级/绝对路径;不落库,将 results.markdown 渲染给用户;辅助步骤,不入 WORKFLOW);step=data_peek 数据窥探(必传 input=文件实际路径,一次一文件,多文件分别调用);step=column_role_infer 列角色推断(单一决策卡:角色+连接键+新列名合并一张卡;首调必传 data_y=标签文件 file_key,可选 data_x=指标文件 file_key 列表,默认 peek 其余文件,按 peek 回写 config;mode=infer 内部 LLM 推断(默认)/mode=manual 用户人工指定空表;均需用户确认,返回 pending 信封后停止调度等确认卡,禁止自行填写角色/连接键/新列名或抢跑下游);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,不落artifact);step=data_join 宽表连接(默认先快速预检各 data_X 间 X join X 键两两匹配率,任一<100% 停止调度呈现匹配率等用户裁决;用户对话明确继续后传 force=true 跳过预检直接正式连接)"
     parameters = {
         "type": "object",
         "properties": {
@@ -64,10 +90,10 @@ class PreprocessAgent(BaseTool):
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
             "config": {"type": "string", "description": "配置文件路径,默认 run 级 config/runs/{run_id}.json"},
             "input": {"type": "string", "description": "data_peek:待窥探文件实际路径(CSV/Parquet),一次一文件;list_files:待列出文件的目录实际路径;均由用户在对话中提供"},
-            "phase": {"type": "string", "enum": ["mapping", "roles"], "description": "column_role_infer 专用:mapping=阶段A 列名规范化(默认);roles=阶段B 角色推断(阶段A 确认后由 server 固定续接,主 Agent 无需自行调用)"},
             "mode": {"type": "string", "enum": ["infer", "manual"], "description": "column_role_infer 专用:infer=通路1 内部 LLM 语义推断(默认);manual=通路2 用户人工指定(用户明确「我自己填」时传)"},
-            "data_y": {"type": "string", "description": "column_role_infer phase=mapping 首调必传:标签文件 file_key(文件名去扩展名,须已 data_peek);按 peek 信封路径回写 config data.data_y"},
-            "data_x": {"type": "array", "items": {"type": "string"}, "description": "column_role_infer phase=mapping 可选:指标文件 file_key 列表,默认 peek 信封除 data_y 外其余文件;按 peek 信封路径回写 config data.data_x"},
+            "data_y": {"type": "string", "description": "column_role_infer 首调必传:标签文件 file_key(文件名去扩展名,须已 data_peek);按 peek 信封路径回写 config data.data_y"},
+            "data_x": {"type": "array", "items": {"type": "string"}, "description": "column_role_infer 可选:指标文件 file_key 列表,默认 peek 信封除 data_y 外其余文件;按 peek 信封路径回写 config data.data_x"},
+            "force": {"type": "boolean", "description": "data_join 专用:true=跳过快速预检直接正式连接(仅当预检异常后用户在对话中明确继续时传)"},
         },
         "required": ["step", "run_id"],
     }
@@ -90,29 +116,34 @@ class PreprocessAgent(BaseTool):
         if step == "pre_join_clean":
             return run_tool("tools/data_clean.py", run_id, cfg)
         if step == "data_join":
+            if p.get("force"):
+                return run_tool("tools/data_join.py", run_id, cfg)
+            line = run_tool("tools/data_join.py", run_id, cfg, flags=["--precheck"])
+            j = json.loads(line)
+            if j.get("status") != "success":
+                return line
+            env = json.loads(Path(j["out"]).read_text(encoding="utf-8"))
+            if env["results"].get("phase") == "precheck_pending":
+                return line  # 预检异常:停止调度,主 Agent 呈现两两匹配率等用户裁决
             return run_tool("tools/data_join.py", run_id, cfg)
         raise ValueError(f"未知步骤:{step}")
 
-#============== 列角色推断:两阶段产表 ===============
+#============== 列角色推断:单卡产表 ===============
 
     def column_role_infer(self, p):
-        """两阶段决策点产表(无计算):phase=mapping 产映射待确认信封;
-        phase=roles 产角色推断表(mode=infer LLM 语义推断 / mode=manual 空表)。
-        确认写 config 由模块级 confirm_mapping/confirm_roles 承接(server 结构化分流调用)"""
+        """单一决策点产表(无计算):登记输入后产角色推断表
+        (mode=infer LLM 语义推断 / mode=manual 空表,角色+连接键+新列名同卡)。
+        确认写 config 由模块级 confirm_roles 承接(server 结构化分流调用)"""
         run_id = p["run_id"]
-        phase, mode = p.get("phase", "mapping"), p.get("mode", "infer")
-        params = {"phase": phase, "mode": mode}
+        mode = p.get("mode", "infer")
+        params = {"mode": mode}
         if p.get("data_y"):
             params["data_y"] = p["data_y"]
         if p.get("data_x"):
             params["data_x"] = p["data_x"]
         try:
-            if phase == "mapping":
-                results, summary = self._mapping_pending(run_id, p)
-            elif phase == "roles":
-                results, summary = self._roles_pending(run_id, mode)
-            else:
-                raise BusinessError(f"未知 phase:{phase}", "phase 取 mapping 或 roles")
+            x_keys, y_key = self._register_inputs(run_id, p)
+            results, summary = self._roles_pending(run_id, mode, x_keys, y_key)
         except Exception as e:
             err = ({"code": e.code, "message": e.message, "hint": e.hint}
                    if isinstance(e, BusinessError)
@@ -122,9 +153,9 @@ class PreprocessAgent(BaseTool):
         out = write_artifact(run_id, STEP, TOOL_NAME, params, "success", results=results, summary=summary)
         return _status_line(out, "success", summary, 0)
 
-    def _mapping_pending(self, run_id, p):
-        """阶段A:首调传 data_y(可选 data_x)按 peek 登记输入路径回写 config;
-        未传且 config 未登记 → missing_param 引导;校验后产映射待确认信封(全列清单前端直读 peek 信封)"""
+    def _register_inputs(self, run_id, p):
+        """输入登记:首调传 data_y(可选 data_x)按 peek 登记输入路径回写 config;
+        未传且 config 未登记 → missing_param 引导;返回 (x_keys, y_key)"""
         peek = read_latest(run_id, "data_peek")["results"]
         cfg = _load_cfg(run_id)
         y_key = p.get("data_y")
@@ -155,31 +186,23 @@ class PreprocessAgent(BaseTool):
                                     f"传 data_y=标签文件 file_key(可选 data_x=指标文件 file_key 列表)指定输入;"
                                     f"已窥探 file_key:{sorted(peek)}",
                                     code="missing_param")
-        keys = x_keys + [y_key]
-        results = {"phase": "mapping_pending", "column_mapping": {}, "column_roles": [],
-                   "user_confirmed": False}
-        summary = {"files": keys, "n_columns": sum(len(peek[k]["columns"]) for k in keys)}
-        return results, summary
+        return x_keys, y_key
 
-    def _roles_pending(self, run_id, mode):
-        """阶段B:按已确认 column_mapping 取改名后列名,双通路产角色表"""
-        env = read_latest(run_id, STEP)
-        if env["results"].get("phase") == "mapping_pending":
-            raise BusinessError("阶段A 列名映射尚未确认", "先在映射确认卡确认列名映射")
+    def _roles_pending(self, run_id, mode, x_keys, y_key):
+        """基于原始列名双通路产角色表(角色+连接键+新列名同卡,连接键默认 not_key 由用户标记)"""
         cfg = _load_cfg(run_id)
         peek = read_latest(run_id, "data_peek")["results"]
-        mapping = cfg["data"].get("column_mapping") or {}
-        x_keys, y_key = _data_files(cfg)
-        files = {k: _mapped_columns(peek, k, mapping) for k in x_keys + [y_key]}
+        files = {k: _peek_columns(peek, k) for k in x_keys + [y_key]}
         if mode == "manual":
-            rows = [{"file_key": k, "column": new, "role": None, "is_join_key": False,
-                     "suspect": False, "basis": "待用户指定", "source": "inferred"}
-                    for k, cols in files.items() for (_, new, _, _) in cols]
+            rows = [{"file_key": k, "column": orig, "role": None, "join_key": "not_key",
+                     "new_name": orig, "suspect": False, "basis": "待用户指定", "source": "inferred"}
+                    for k, cols in files.items() for (orig, _, _) in cols]
             naming_rules = []
         else:
-            rows, naming_rules = self._infer_roles(cfg, files, y_key, self._load_dict(cfg))
+            rows, naming_rules = self._infer_roles(cfg, files, y_key, self._load_dict(cfg),
+                                                   _history_ref(run_id))
         rows.sort(key=lambda r: not r["suspect"])  # 疑似无关列置顶(稳定排序保留文件序)
-        results = {"phase": "roles_pending", "column_mapping": mapping, "column_roles": rows,
+        results = {"phase": "roles_pending", "column_roles": rows,
                    "naming_rules": naming_rules, "user_confirmed": False}
         summary = {"n_columns": len(rows), "n_suspect": sum(r["suspect"] for r in rows), "mode": mode}
         return results, summary
@@ -196,8 +219,10 @@ class PreprocessAgent(BaseTool):
         with open(p, newline="", encoding="utf-8") as f:
             return {r[d["dict_name_col"]]: r[d["dict_desc_col"]] for r in csv.DictReader(f)}
 
-    def _infer_roles(self, cfg, files, y_key, dict_map):
-        """通路1:内部 LLM 总结列名规则 + 逐列语义归属,代码确定性覆盖(规范名/config 命中/字典成员)"""
+    def _infer_roles(self, cfg, files, y_key, dict_map, hist):
+        """通路1:内部 LLM 总结列名规则 + 逐列语义归属(基于原始列名,参考跨 run 历史确认记录),
+        代码确定性覆盖(规范名/config target_col/month_col/字典成员);LLM 禁止输出 exclude,
+        判不出兜底:data_X → feature,data_Y → target"""
         from qwen_agent.llm import get_chat_model
         from main import LLM_config  # 函数内懒 import,防循环依赖
         if not LLM_config.get("api_key"):
@@ -207,17 +232,23 @@ class PreprocessAgent(BaseTool):
         lines = []
         for k, cols in files.items():
             side = "data_Y" if k == y_key else "data_X"
-            for orig, new, dtype, sample in cols:
-                desc = dict_map.get(orig) or dict_map.get(new)
-                lines.append(f"{k}({side}) | 列名={new} | dtype={dtype} | 样本={sample!r} | "
-                             + (f"字典含义={desc}" if desc else "字典缺失"))
+            for orig, dtype, sample in cols:
+                desc = dict_map.get(orig)
+                h = hist.get(orig)
+                lines.append(f"{k}({side}) | 列名={orig} | dtype={dtype} | 样本={sample!r} | "
+                             + (f"字典含义={desc}" if desc else "字典缺失")
+                             + (f" | 历史确认={h['role']}(新列名 {h['new_name']})" if h else ""))
         prompt = (
-            "你是金融信贷风控数据管家。下面是各输入文件的列清单(列名/类型/首行样本/指标字典含义)。\n"
+            "你是金融信贷风控数据管家。下面是各输入文件的列清单(原始列名/类型/首行样本/指标字典含义/跨 run 历史确认记录)。\n"
             "任务:1) 总结列名命名规则(前缀类/包含类/语义类);2) 将每列归属到封闭枚举 "
-            "role∈{id,target,month,date,feature,exclude},每列附一句话依据 basis。\n"
-            "约束:target/month 仅 data_Y;feature 仅 data_X 且列名应存在于指标字典;"
-            "data_X 字典缺失且非身份/日期列 → exclude;身份证/手机号/姓名语义列归 id,日期语义归 date,"
-            "月份语义在 data_Y 归 month、在 data_X 归 exclude。禁止任何数值计算,只凭列名语义/样本形态/字典含义判断。\n"
+            "role∈{test_id,id_number,ds,mobile,target,month,feature},每列附一句话依据 basis。\n"
+            "语义:test_id=索引/客户号类字段,id_number=身份证,mobile=手机号,ds=日期,target=标签,month=月份,feature=指标。\n"
+            "约束:禁止输出 exclude(无关仅由用户选择);target/month 仅 data_Y;feature 仅 data_X;"
+            "data_X 判不出的列一律 feature,data_Y 判不出的列一律 target;"
+            "历史确认记录为往期 run 用户确认结果,作强参考;config 参考(仅参考不强制):"
+            f"id_cols={dd.get('id_cols')},x_join_x_keys={dd.get('x_join_x_keys')},"
+            f"y_join_x_keys={dd.get('y_join_x_keys')},target_col={dd.get('target_col')},month_col={dd.get('month_col')}。"
+            "禁止任何数值计算,只凭列名语义/样本形态/字典含义/历史记录判断。\n"
             '只输出 JSON:{"naming_rules":["..."],"columns":[{"file_key":"...","column":"...","role":"...","basis":"..."}]}\n'
             "列清单:\n" + "\n".join(lines))
         resp = None
@@ -228,106 +259,50 @@ class PreprocessAgent(BaseTool):
             text = "".join(x.get("text", "") if isinstance(x, dict) else str(x) for x in text)
         parsed = json.loads(text[text.index("{"):text.rindex("}") + 1])
         llm_rows = {(r["file_key"], r["column"]): r for r in parsed.get("columns", [])}
-        join_keys, id_cols = set(dd.get("join_keys") or []), set(dd.get("id_cols") or [])
         rows = []
         for k, cols in files.items():
             is_y = k == y_key
-            for orig, new, dtype, sample in cols:
-                lr = llm_rows.get((k, new), {})
+            for orig, dtype, sample in cols:
+                lr = llm_rows.get((k, orig), {})
                 role, basis = lr.get("role"), lr.get("basis", "LLM 语义归属")
-                suspect = False
-                in_dict = orig in dict_map or new in dict_map
-                # 确定性覆盖:规范名 > config 命中 > 字典成员 > LLM 语义
-                if new in ("id_number", "mobile", "user_name"):
-                    role, basis = "id", f"规范名 {new}(身份列)"
-                elif new == "date":
-                    role, basis = "date", "规范名 date(日期列)"
-                elif new == "month":
-                    role, basis = ("month", "规范名 month(月份列)") if is_y else ("exclude", "data_X 月份类列不参与建模")
-                elif is_y and new == dd.get("target_col"):
+                in_dict = orig in dict_map
+                # 确定性覆盖:规范名 > config target_col/month_col > 字典成员 > LLM 语义
+                if orig in KEY_ROLES:
+                    role, basis = orig, f"规范名 {orig}"
+                elif orig == "month":
+                    role, basis = ("month", "规范名 month(月份列)") if is_y else ("feature", "data_X 月份类列兜底指标")
+                elif is_y and orig == dd.get("target_col"):
                     role, basis = "target", "命中 config target_col"
-                elif is_y and new == dd.get("month_col"):
+                elif is_y and orig == dd.get("month_col"):
                     role, basis = "month", "命中 config month_col"
-                elif new in join_keys or new in id_cols:
-                    role, basis = "id", "命中 config join_keys/id_cols"
-                elif not is_y and role in ("target", "month"):
-                    role, basis = "exclude", "target/month 仅 data_Y 适用,data_X 同类列归无关"
                 elif not is_y and in_dict:
-                    role, basis = "feature", f"指标字典存在:{dict_map.get(orig) or dict_map.get(new)}"
-                elif not is_y and role not in ("id", "date"):
-                    role, suspect, basis = "exclude", True, "data_X 字典缺失列,疑似无关,待用户裁决"
-                if role not in ROLE_ENUM:
-                    role, suspect, basis = "exclude", True, "判不出角色,疑似无关,待用户裁决"
-                if is_y and role == "feature":
-                    role, basis = "exclude", "feature 仅 data_X 适用"
-                rows.append({"file_key": k, "column": new, "role": role,
-                             "is_join_key": role == "id" and new in join_keys,
+                    role, basis = "feature", f"指标字典存在:{dict_map[orig]}"
+                elif role not in LLM_ENUM:
+                    role, basis = (("target", "判不出角色,兜底标签") if is_y
+                                   else ("feature", "判不出角色,兜底指标"))
+                elif not is_y and role in ("target", "month"):
+                    role, basis = "feature", "target/month 仅 data_Y 适用,兜底指标"
+                elif is_y and role == "feature":
+                    role, basis = "target", "feature 仅 data_X 适用,兜底标签"
+                suspect = (not is_y) and role == "feature" and not in_dict
+                rows.append({"file_key": k, "column": orig, "role": role, "join_key": "not_key",
+                             "new_name": _default_new_name(orig, role),
                              "suspect": suspect, "basis": basis, "source": "inferred"})
         return rows, parsed.get("naming_rules", [])
 
 #============== 确认写回(server [CONFIRM] 结构化分流调用,校验失败抛 ValueError → HTTP 400) ===============
 
-def confirm_mapping(run_id, decisions):
-    """阶段A 确认:校验列名映射 → 写 run 级 config data.column_mapping → 更新信封"""
-    mapping = decisions.get("column_mapping")
-    if not isinstance(mapping, dict):
-        raise ValueError("decisions.column_mapping 须为 {file_key:{原始列名:新列名}}")
-    env = read_latest(run_id, STEP)
-    peek = read_latest(run_id, "data_peek")["results"]
-    cfg = _load_cfg(run_id)
-    x_keys, y_key = _data_files(cfg)
-    problems, mapped = [], {}
-    for k in x_keys + [y_key]:
-        m = mapping.get(k, {})
-        cols = [c["name"] for c in peek[k]["columns"]]
-        for orig, new in m.items():
-            if orig not in cols:
-                problems.append(f"{k}:原始列不存在 {orig}")
-            if not (new in CANON_NAMES or new.startswith(orig)):
-                problems.append(f"{k}:{orig}→{new} 新名须为规范名({'/'.join(CANON_NAMES)})或以原列名为前缀(冲突后缀)")
-            if new == "month" and k != y_key:
-                problems.append(f"{k}:month 仅 data_Y 适用({orig}→{new})")
-        names = [m.get(c, c) for c in cols]
-        dup = sorted(n for n, c in Counter(names).items() if c > 1)
-        if dup:
-            problems.append(f"{k}:映射后列名重复 {dup}")
-        if not ({"date", "id_number", "mobile"} & set(names)):
-            problems.append(f"{k}:日期(date)/身份证(id_number)/手机号(mobile)至少其一,当前三者皆缺")
-        mapped[k] = names
-    seen = {}
-    for k in x_keys:
-        for n in mapped[k]:
-            if n in CANON_NAMES:
-                continue
-            if n in seen and seen[n] != k:
-                problems.append(f"跨 data_X 同名指标冲突:{n}({seen[n]} 与 {k}),请标注后缀")
-            seen[n] = k
-    if problems:
-        raise ValueError(";".join(problems))
-    cfg["data"]["column_mapping"] = mapping
-    _save_cfg(run_id, cfg)
-    env["results"].update({"phase": "roles_pending", "column_mapping": mapping,
-                           "column_roles": [], "user_confirmed": False})
-    write_artifact(run_id, STEP, TOOL_NAME, env["params"], "success",
-                   results=env["results"], summary=env.get("summary"))
-    return env
-
-
 def confirm_roles(run_id, decisions):
-    """阶段B 确认:校验角色表 → 写 run 级 config 落点 → 信封 phase=confirmed;
-    改标行 source=user_modified,basis/suspect 沿用推断信封"""
+    """单卡确认:校验角色/连接键/新列名 → 由 new_name≠原始列名行生成 column_mapping →
+    写 run 级 config 落点 → 信封 phase=confirmed;改标行 source=user_modified,basis/suspect 沿用推断信封"""
     rows_in = decisions.get("column_roles")
     if not isinstance(rows_in, list) or not rows_in:
         raise ValueError("decisions.column_roles 须为非空列表")
     env = read_latest(run_id, STEP)
-    if env["results"].get("phase") == "mapping_pending":
-        raise ValueError("先确认阶段A 列名映射")
     peek = read_latest(run_id, "data_peek")["results"]
     cfg = _load_cfg(run_id)
     x_keys, y_key = _data_files(cfg)
-    mapping = cfg["data"].get("column_mapping") or {}
-    expected = {(k, new) for k in x_keys + [y_key]
-                for (_, new, _, _) in _mapped_columns(peek, k, mapping)}
+    expected = {(k, c["name"]) for k in x_keys + [y_key] for c in peek[k]["columns"]}
     got = {(r.get("file_key"), r.get("column")) for r in rows_in}
     if got != expected:
         raise ValueError(f"角色表须覆盖全部列且不新增:缺 {sorted(expected - got)},多 {sorted(got - expected)}")
@@ -335,39 +310,86 @@ def confirm_roles(run_id, decisions):
     rows, problems = [], []
     for r in rows_in:
         k, col, role = r.get("file_key"), r.get("column"), r.get("role")
+        jk = r.get("join_key", "not_key")
         if role not in ROLE_ENUM:
             problems.append(f"{k}.{col}:role 须为 {'/'.join(ROLE_ENUM)},当前 {role}")
             continue
+        if jk not in JOIN_KEY_ENUM:
+            problems.append(f"{k}.{col}:join_key 须为 {'/'.join(JOIN_KEY_ENUM)},当前 {jk}")
+            continue
+        if role not in KEY_ROLES and jk != "not_key":
+            problems.append(f"{k}.{col}:角色 {role} 禁止作连接键(仅 {'/'.join(KEY_ROLES)} 可标)")
+            jk = "not_key"
+        new = r.get("new_name") or col
+        if not isinstance(new, str) or not new.strip():
+            problems.append(f"{k}.{col}:new_name 须为非空字符串")
+            continue
+        if role in KEY_ROLES and new != role:
+            problems.append(f"{k}.{col}:角色 {role} 的新列名固定为 {role},不可自定义")
+            new = role
         o = old.get((k, col), {})
-        changed = role != o.get("role") or bool(r.get("is_join_key")) != bool(o.get("is_join_key"))
-        rows.append({"file_key": k, "column": col, "role": role,
-                     "is_join_key": bool(r.get("is_join_key")) and role == "id",
+        changed = (role != o.get("role") or jk != o.get("join_key", "not_key")
+                   or new != o.get("new_name", col))
+        rows.append({"file_key": k, "column": col, "role": role, "join_key": jk, "new_name": new,
                      "suspect": o.get("suspect", False), "basis": o.get("basis", "用户指定"),
                      "source": "user_modified" if changed or r.get("source") == "user_modified"
                                else o.get("source", "inferred")})
-    y_roles = [r for r in rows if r["file_key"] == y_key]
+    by_file = {k: [r for r in rows if r["file_key"] == k] for k in x_keys + [y_key]}
+    for k, rs in by_file.items():
+        if not any(r["role"] in KEY_ROLES for r in rs):
+            problems.append(f"{k}:索引(test_id)/身份证(id_number)/手机号(mobile)/日期(ds)至少其一,当前四者皆缺")
+        dup = sorted(n for n, c in Counter(r["new_name"] for r in rs).items() if c > 1)
+        if dup:
+            problems.append(f"{k}:映射后列名重复 {dup}")
+    y_roles = by_file[y_key]
     for role in ("target", "month"):
         n = sum(r["role"] == role for r in y_roles)
         if n != 1:
             problems.append(f"data_Y 中 {role} 须恰好 1 列,当前 {n}")
-    jk = {r["column"] for r in rows if r["is_join_key"]}
-    if not jk:
-        problems.append("is_join_key=true 的关联键须 ≥1")
-    y_names = {r["column"] for r in y_roles}
-    x_names = {r["column"] for r in rows if r["file_key"] != y_key}
-    for c in sorted(jk):
-        if c not in y_names or c not in x_names:
-            problems.append(f"关联键 {c} 须 X/Y 两侧同名存在")
     problems += [f"{r['column']}:feature 仅 data_X 适用" for r in y_roles if r["role"] == "feature"]
+    for k in x_keys:
+        problems += [f"{k}.{r['column']}:{r['role']} 仅 data_Y 适用"
+                     for r in by_file[k] if r["role"] in ("target", "month")]
+    # 跨 data_X 同名指标冲突(基于 new_name,冲突后缀由用户在新列名列标注)
+    seen = {}
+    for k in x_keys:
+        for r in by_file[k]:
+            if r["role"] != "feature":
+                continue
+            n = r["new_name"]
+            if n in seen and seen[n] != k:
+                problems.append(f"跨 data_X 同名指标冲突:{n}({seen[n]} 与 {k}),请在新列名标注后缀")
+            seen[n] = k
+    # 连接键校验:x_join_x 键须存在于全部 data_X;y_join_x 键 ≥1 且 Y 与 X 两侧同名
+    xk = sorted({r["new_name"] for r in rows if "x_join_x" in r["join_key"]})
+    yk = sorted({r["new_name"] for r in rows if "y_join_x" in r["join_key"]})
+    if not yk:
+        problems.append("Y join X 连接键须 ≥1")
+    y_names = {r["new_name"] for r in y_roles}
+    x_names = {k: {r["new_name"] for r in by_file[k]} for k in x_keys}
+    x_union = set().union(*x_names.values())
+    for c in yk:
+        if c not in y_names or c not in x_union:
+            problems.append(f"Y join X 键 {c} 须 Y 与 X 两侧同名存在")
+    for c in xk:
+        miss = [k for k in x_keys if c not in x_names[k]]
+        if miss:
+            problems.append(f"X join X 键 {c} 须存在于全部 data_X,缺少:{miss}")
     if problems:
         raise ValueError(";".join(problems))
     dd = cfg["data"]
-    dd["id_cols"] = sorted({r["column"] for r in rows if r["role"] == "id"})
-    dd["join_keys"] = sorted(jk)
-    dd["target_col"] = next(r["column"] for r in y_roles if r["role"] == "target")
-    dd["month_col"] = next(r["column"] for r in y_roles if r["role"] == "month")
-    dd["date_cols"] = sorted({r["column"] for r in rows if r["role"] == "date"})
-    dd["exclude_cols"] = sorted({r["column"] for r in rows if r["role"] == "exclude"})
+    dd["column_mapping"] = {}
+    for k in x_keys + [y_key]:
+        m = {r["column"]: r["new_name"] for r in by_file[k] if r["new_name"] != r["column"]}
+        if m:
+            dd["column_mapping"][k] = m
+    dd["id_cols"] = sorted({r["new_name"] for r in rows if r["role"] in ("test_id", "id_number", "mobile")})
+    dd["x_join_x_keys"] = xk
+    dd["y_join_x_keys"] = yk
+    dd["target_col"] = next(r["new_name"] for r in y_roles if r["role"] == "target")
+    dd["month_col"] = next(r["new_name"] for r in y_roles if r["role"] == "month")
+    dd["ds_cols"] = sorted({r["new_name"] for r in rows if r["role"] == "ds"})
+    dd["exclude_cols"] = sorted({r["new_name"] for r in rows if r["role"] == "exclude"})
     dd["feature_cols"] = None  # null=剩余全量
     _save_cfg(run_id, cfg)
     env["results"].update({"phase": "confirmed", "column_roles": rows, "user_confirmed": True})
