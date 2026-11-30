@@ -42,6 +42,16 @@ SCRIPT_STEP = {
 NO_ARTIFACT_STEPS = {"pre_join_clean", "rule_screen"}
 
 
+def run_list_files(p):
+    """通用工具文件清单(list_files)共享入口:所有 Agent 可语义调用(AGENTS.md 2.5),不落库"""
+    if not p.get("input"):
+        return json.dumps({"status": "error", "error": {
+            "code": 2, "message": "list_files 缺少 input 参数",
+            "hint": "传 input=目录实际路径;路径未知时向用户询问"}},
+            ensure_ascii=False)
+    return run_tool("tools/common/list_files.py", p["run_id"], p.get("config"), input_path=p["input"])
+
+
 def _decision_gate(script, run_id):
     """上游决策点硬门禁:凡 WORKFLOW 位置在决策点之后的步骤,逐一检查其前全部决策点
     信封 results.user_confirmed=true;缺失或未确认 → 结构化拒绝(decision_pending),不执行工具。

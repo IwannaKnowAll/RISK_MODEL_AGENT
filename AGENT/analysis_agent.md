@@ -2,6 +2,7 @@
 
 【职责边界】
 
+- 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
 - 数据分析职能:任何数据分析工作均由本 Agent 负责;只读 artifacts/ 与宽表,根据用户需求，对中间过程与最终结果输出数据类图表统计、文本类分析建议
 - 结论落库「{run_id}_analysis_<步骤英文名>.json」(步骤英文名以 AGENTS.md「命名事实源」注册表为准);analysis 文件不入 WORKFLOW、不作任何步骤的上游依赖
 - 最终报告(final_report):汇总各步骤产物与各分析结论,产出最终报告 artifact(占位:schema 细节待定义,见 todo_list.md);final_report 是 WORKFLOW 步骤,其 artifact 区别于 analysis 文件

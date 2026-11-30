@@ -2,7 +2,7 @@
 
 【职责边界】
 
-- 文件清单(list_files):调用 tools/common/list_files.py(通用工具,当前仅授权本 Agent);输入=目录实际路径,递归列出全部文件(含子目录),输出三列 Markdown 表(文件名/层级/绝对路径);不落库,仅文字输出;辅助步骤,不入 WORKFLOW、不作任何步骤上游依赖
+- 文件清单(list_files):调用 tools/common/list_files.py(通用工具,所有 Agent 可语义调用,见 AGENTS.md 2.5);输入=目录实际路径,递归列出全部文件(含子目录),输出三列 Markdown 表(文件名/层级/绝对路径);不落库,仅文字输出;辅助步骤,不入 WORKFLOW、不作任何步骤上游依赖
 - 数据窥探(data_peek):调用 tools/csv_peek.py;对每个输入文件单独执行,结果按 file_key 合并进同一信封
 - 列角色推断(column_role_infer):必须环节,不提供跳过选项;两阶段决策点——阶段A 列名规范化(用户逐文件将原始列名映射为规范名,独立映射确认卡),阶段B 逐文件推断每列角色(6 值封闭枚举:身份 id / 标签 target / 月份 month / 日期 date / 指标 feature / 无关 exclude);双通路——通路1 预处理 Agent 内部 LLM 语义推断(默认,预填进可编辑确认卡),通路2 用户人工指定(mode=manual 空表,搜索/规则筛选批量归入角色),两通路可组合;data_X 中字典不存在的列标记「疑似无关列」;用户确认后写入 run 级 config 并落库。本步骤无计算(LLM 仅做语义归属,禁止数值计算)
 - 拼表前清洗(pre_join_clean):调用 tools/data_clean.py;先执行列名映射(config data.column_mapping);仅对【指标】列按 clean_rules 将特殊值转 np.nan(规则由客户输入,输入后沉淀进 config,后续流程直接调用无需重复输入);date 日期列转 %Y%m%d;月份不派生,month_col 以 data_Y 自带列为唯一来源。成功不产 artifact,清洗结果写 cache/{run_id}_x_clean.parquet(X 多文件时逐文件产出)与 _y_clean.parquet;失败信封落 errors/(AGENTS.md「产物落库协议」5.3)

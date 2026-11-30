@@ -2,6 +2,7 @@
 
 【职责边界】
 
+- 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
 - 贝叶斯寻参(bayes_search):调用 tools/bayes_search.py
 - 超参挑选(hyperparam_choose):呈现 top 候选超参组合的指标对比表,根据超参评价规则对超参数做出推荐;决策点等用户挑选
 - 正式建模评估(model_train_eval):调用 tools/model_train.py

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/common/list_files.py — 文件清单(list_files),通用工具,当前仅授权预处理 Agent 调用
+# tools/common/list_files.py — 文件清单(list_files),通用工具,所有 Agent 可语义调用(AGENTS.md 2.5)
 # 辅助步骤:不入 WORKFLOW、不作任何步骤上游依赖;不落库(成功/失败均不产信封),仅输出文字
 # 输入:--input 目录路径;递归全部子目录,输出三列 Markdown 表(文件名/层级/绝对路径)
 # stdout 单行 JSON(协议 4.3):results.markdown 供 Agent 渲染;--config/--run-id 仅为协议兼容,本工具不使用

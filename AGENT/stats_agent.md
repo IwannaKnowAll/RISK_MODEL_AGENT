@@ -2,6 +2,8 @@
 
 【职责边界】
 
+- 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
+
 负责:
 - 缺失单一值统计(missing_single_stats):调用 tools/missing_single.py
 - IV衰减率统计(iv_decay_stats):调用 tools/iv_calc.py

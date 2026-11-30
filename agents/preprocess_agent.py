@@ -8,7 +8,7 @@ from pathlib import Path
 
 from qwen_agent.tools.base import BaseTool, register_tool
 
-from agents.tool_runner import run_tool, run_config_path
+from agents.tool_runner import run_tool, run_config_path, run_list_files
 from tools.common.artifact import BusinessError, read_latest, write_artifact
 
 CANON_NAMES = ["date", "id_number", "mobile", "user_name", "month"]  # 阶段A 仅有的 5 个规范名
@@ -77,12 +77,7 @@ class PreprocessAgent(BaseTool):
         step, run_id = p["step"], p["run_id"]
         cfg = p.get("config")
         if step == "list_files":
-            if not p.get("input"):
-                return json.dumps({"status": "error", "error": {
-                    "code": 2, "message": "list_files 缺少 input 参数",
-                    "hint": "传 input=目录实际路径;路径未知时向用户询问"}},
-                    ensure_ascii=False)
-            return run_tool("tools/common/list_files.py", run_id, cfg, input_path=p["input"])
+            return run_list_files(p)
         if step == "data_peek":
             if not p.get("input"):
                 return json.dumps({"status": "error", "error": {

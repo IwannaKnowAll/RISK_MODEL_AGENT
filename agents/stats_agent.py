@@ -5,7 +5,7 @@ import json
 
 from qwen_agent.tools.base import BaseTool, register_tool
 
-from agents.tool_runner import run_tool
+from agents.tool_runner import run_tool, run_list_files
 
 #============== 步骤与脚本映射 ===============
 
@@ -21,17 +21,20 @@ SCRIPTS = {
 
 @register_tool("stats_agent")
 class StatsAgent(BaseTool):
-    description = "统计 Agent:阶段二a/二b 指标统计,只计算不判定。step=missing_single_stats/iv_decay_stats/psi_stats/correlation_cluster/pre_model_importance"
+    description = "统计 Agent:阶段二a/二b 指标统计,只计算不判定。step=missing_single_stats/iv_decay_stats/psi_stats/correlation_cluster/pre_model_importance;step=list_files 文件清单(通用工具,必传 input=目录实际路径,不落库)"
     parameters = {
         "type": "object",
         "properties": {
-            "step": {"type": "string", "enum": list(SCRIPTS), "description": "执行步骤"},
+            "step": {"type": "string", "enum": list(SCRIPTS) + ["list_files"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
             "config": {"type": "string", "description": "配置文件路径,默认 run 级 config/runs/{run_id}.json"},
+            "input": {"type": "string", "description": "list_files:待列出文件的目录实际路径,由用户在对话中提供"},
         },
         "required": ["step", "run_id"],
     }
 
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
+        if p["step"] == "list_files":
+            return run_list_files(p)
         return run_tool(SCRIPTS[p["step"]], p["run_id"], p.get("config"))
