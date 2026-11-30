@@ -9,7 +9,7 @@ from qwen_agent.tools.base import BaseTool, register_tool
 
 @register_tool("analysis_agent")
 class AnalysisAgent(BaseTool):
-    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物"
+    description = "分析 Agent:只读 artifacts/ 与宽表,输出分析建议与最终报告,不做数值计算,结论落库 analysis 产物;WORKFLOW 步骤的执行调度归对应工具 Agent,误派本 Agent 一律 wrong_agent 拒绝"
     parameters = {
         "type": "object",
         "properties": {
@@ -21,6 +21,15 @@ class AnalysisAgent(BaseTool):
 
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
+        # 路由硬门禁:WORKFLOW 步骤执行归步骤表指定 Agent,误派分析 Agent 直接拒绝
+        from agents.main_agent import WORKFLOW  # 懒 import 防循环依赖
+        route = {s["step"]: s["agent"] for s in WORKFLOW}
+        if p.get("step") in route:
+            return json.dumps({"status": "error", "error": {
+                "code": "wrong_agent",
+                "message": f"{p['step']} 为 WORKFLOW 步骤,执行 Agent 为 {route[p['step']]},非分析 Agent",
+                "hint": f"改调 {route[p['step']]}(step={p['step']});分析 Agent 仅承接分析建议与最终报告"}},
+                ensure_ascii=False)
         return self.analyze(p)
 
 #============== 业务逻辑 stub ===============

@@ -108,6 +108,7 @@
 
 2. 列角色推断(column_role_infer,预处理 Agent,无计算)
 - 必须环节,不提供跳过选项;输入:数据窥探(data_peek)信封 + 指标字典 + config
+- 输入登记:phase=mapping 首调必传 data_y(标签文件 file_key),可选 data_x(指标文件 file_key 列表,默认 peek 信封其余文件);按 peek 信封路径回写 run 级 config data.data_x/data_y;未传且 config 未登记 → missing_param 引导提问(列已窥探 file_key)
 - 阶段A 列名规范化:逐文件呈现列清单 → 用户将原始列名映射为规范名(仅 date/id_number/mobile/user_name/month 五个;指标列与标签列不改名)→ 校验每文件 date/id_number/mobile 至少其一 → 映射写入 run 级 config data.column_mapping
 - 同名指标冲突:列出冲突列与所属文件 → 用户标注后缀或终止(invalid_data);后缀并入 column_mapping 持久化,产物记录处理依据
 - 阶段B 角色推断(双通路):通路1(默认)预处理 Agent 内部 LLM 先分析总结列名规则(前缀类/包含类/语义类),按字典语义 + peek 预览 + config 比对将每列归属 6 值枚举(见「数据规范」4),每条附 basis;通路2 mode=manual 产空角色表(role=null 待填),用户搜索/规则筛选(前缀/包含子串批量命中)勾选后批量归入角色;通路1 结果预填进可编辑确认卡,用户可再按通路2 调整补填;用户明确「我自己填」时仅走通路2;无论哪条通路最终产物一致

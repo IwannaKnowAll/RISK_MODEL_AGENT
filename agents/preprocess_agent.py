@@ -56,7 +56,7 @@ def _status_line(out, status, summary, exit_code):
 
 @register_tool("preprocess_agent")
 class PreprocessAgent(BaseTool):
-    description = "预处理 Agent:阶段一数据接入。step=list_files 文件清单(必传 input=目录实际路径,递归列出全部文件,返回 Markdown 表:文件名/层级/绝对路径;不落库,将 results.markdown 渲染给用户;辅助步骤,不入 WORKFLOW);step=data_peek 数据窥探(必传 input=文件实际路径,一次一文件,多文件分别调用);step=column_role_infer 列角色推断(两阶段:phase=mapping 列名规范化确认卡(默认)/phase=roles 角色推断表,mode=infer 内部 LLM 推断(默认)/mode=manual 用户人工指定空表;均需用户确认,返回 pending 信封后停止调度等确认卡,禁止自行填写映射/角色或抢跑下游);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,不落artifact);step=data_join 宽表连接"
+    description = "预处理 Agent:阶段一数据接入。step=list_files 文件清单(必传 input=目录实际路径,递归列出全部文件,返回 Markdown 表:文件名/层级/绝对路径;不落库,将 results.markdown 渲染给用户;辅助步骤,不入 WORKFLOW);step=data_peek 数据窥探(必传 input=文件实际路径,一次一文件,多文件分别调用);step=column_role_infer 列角色推断(两阶段:phase=mapping 列名规范化确认卡(默认,首调必传 data_y=标签文件 file_key,可选 data_x=指标文件 file_key 列表,默认 peek 其余文件,按 peek 回写 config)/phase=roles 角色推断表,mode=infer 内部 LLM 推断(默认)/mode=manual 用户人工指定空表;均需用户确认,返回 pending 信封后停止调度等确认卡,禁止自行填写映射/角色或抢跑下游);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,不落artifact);step=data_join 宽表连接"
     parameters = {
         "type": "object",
         "properties": {
@@ -66,6 +66,8 @@ class PreprocessAgent(BaseTool):
             "input": {"type": "string", "description": "data_peek:待窥探文件实际路径(CSV/Parquet),一次一文件;list_files:待列出文件的目录实际路径;均由用户在对话中提供"},
             "phase": {"type": "string", "enum": ["mapping", "roles"], "description": "column_role_infer 专用:mapping=阶段A 列名规范化(默认);roles=阶段B 角色推断(阶段A 确认后由 server 固定续接,主 Agent 无需自行调用)"},
             "mode": {"type": "string", "enum": ["infer", "manual"], "description": "column_role_infer 专用:infer=通路1 内部 LLM 语义推断(默认);manual=通路2 用户人工指定(用户明确「我自己填」时传)"},
+            "data_y": {"type": "string", "description": "column_role_infer phase=mapping 首调必传:标签文件 file_key(文件名去扩展名,须已 data_peek);按 peek 信封路径回写 config data.data_y"},
+            "data_x": {"type": "array", "items": {"type": "string"}, "description": "column_role_infer phase=mapping 可选:指标文件 file_key 列表,默认 peek 信封除 data_y 外其余文件;按 peek 信封路径回写 config data.data_x"},
         },
         "required": ["step", "run_id"],
     }
@@ -105,9 +107,13 @@ class PreprocessAgent(BaseTool):
         run_id = p["run_id"]
         phase, mode = p.get("phase", "mapping"), p.get("mode", "infer")
         params = {"phase": phase, "mode": mode}
+        if p.get("data_y"):
+            params["data_y"] = p["data_y"]
+        if p.get("data_x"):
+            params["data_x"] = p["data_x"]
         try:
             if phase == "mapping":
-                results, summary = self._mapping_pending(run_id)
+                results, summary = self._mapping_pending(run_id, p)
             elif phase == "roles":
                 results, summary = self._roles_pending(run_id, mode)
             else:
@@ -121,16 +127,40 @@ class PreprocessAgent(BaseTool):
         out = write_artifact(run_id, STEP, TOOL_NAME, params, "success", results=results, summary=summary)
         return _status_line(out, "success", summary, 0)
 
-    def _mapping_pending(self, run_id):
-        """阶段A:校验 peek 覆盖全部输入文件,产映射待确认信封(全列清单前端直读 peek 信封)"""
+    def _mapping_pending(self, run_id, p):
+        """阶段A:首调传 data_y(可选 data_x)按 peek 登记输入路径回写 config;
+        未传且 config 未登记 → missing_param 引导;校验后产映射待确认信封(全列清单前端直读 peek 信封)"""
         peek = read_latest(run_id, "data_peek")["results"]
         cfg = _load_cfg(run_id)
-        x_keys, y_key = _data_files(cfg)
+        y_key = p.get("data_y")
+        if y_key:
+            x_keys = p.get("data_x")
+            if x_keys is None:
+                x_keys = [k for k in peek if k != y_key]
+            if not isinstance(x_keys, list) or not all(isinstance(k, str) for k in x_keys):
+                raise BusinessError("data_x 须为 file_key 字符串列表",
+                                    f"传 data_x=[指标文件 file_key...];已窥探 file_key:{sorted(peek)}",
+                                    code="invalid_param")
+            if y_key in x_keys:
+                raise BusinessError(f"data_y({y_key})不可同时出现在 data_x",
+                                    "data_x 仅含指标文件 file_key", code="invalid_param")
+            missing = [k for k in x_keys + [y_key] if k not in peek]
+            if missing:
+                raise BusinessError(f"指定的 file_key 未窥探:{missing}",
+                                    f"先对缺失文件执行数据窥探(data_peek);已窥探 file_key:{sorted(peek)}",
+                                    code="invalid_param")
+            cfg["data"]["data_x"] = [peek[k]["path"] for k in x_keys]
+            cfg["data"]["data_y"] = peek[y_key]["path"]
+            _save_cfg(run_id, cfg)
+        else:
+            x_keys, y_key = _data_files(cfg)
+            missing = [k for k in x_keys + [y_key] if k not in peek]
+            if missing:
+                raise BusinessError(f"config 未登记输入文件,数据窥探缺少文件:{missing}",
+                                    f"传 data_y=标签文件 file_key(可选 data_x=指标文件 file_key 列表)指定输入;"
+                                    f"已窥探 file_key:{sorted(peek)}",
+                                    code="missing_param")
         keys = x_keys + [y_key]
-        missing = [k for k in keys if k not in peek]
-        if missing:
-            raise BusinessError(f"数据窥探缺少文件:{missing}",
-                                "先对缺失文件执行数据窥探(data_peek)后再重跑本步")
         results = {"phase": "mapping_pending", "column_mapping": {}, "column_roles": [],
                    "user_confirmed": False}
         summary = {"files": keys, "n_columns": sum(len(peek[k]["columns"]) for k in keys)}

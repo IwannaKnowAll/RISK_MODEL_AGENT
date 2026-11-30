@@ -32,7 +32,7 @@
   |---|---|---|---|
   | 数据窥探 | data_peek | 预处理 | artifact |
   | 列角色推断 | column_role_infer | 预处理(用户确认) | artifact |
-  | 拼表前清洗 | pre_join_clean | 预处理 | 成功不产 artifact:cache/{run_id}_x_clean.parquet、_y_clean.parquet,摘要随宽表连接落库;失败信封落 errors/ |
+  | 拼表前清洗 | pre_join_clean | 预处理 | 成功不产 artifact:cache/{run_id}_x_clean_<file_key>.parquet(逐 X 文件)、_y_clean.parquet,摘要随宽表连接落库;失败信封落 errors/ |
   | 宽表连接 | data_join | 预处理 | artifact + data/{run_id}_joined.parquet |
   | 缺失单一值统计 | missing_single_stats | 统计 | artifact |
   | IV衰减率统计 | iv_decay_stats | 统计 | artifact |
