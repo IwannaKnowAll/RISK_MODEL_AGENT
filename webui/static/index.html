@@ -64,6 +64,19 @@
   .cfcard .ft .hint { color:var(--sub); font-size:11px; }
   .cfcard.done .tw,.cfcard.done .ft { display:none; }
   .cfcard .sum { padding:4px 10px 6px; color:var(--green); font-size:12px; }
+  /* 确认卡工具栏:搜索/规则筛选/批量归入角色(列角色卡)与搜索(映射卡) */
+  .cfcard .tb { padding:6px 10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;
+                border-top:1px solid var(--line); font-size:12px; }
+  .cfcard .tb input[type=text] { padding:2px 6px; border:1px solid var(--line); border-radius:4px;
+                                 font:inherit; font-size:12px; width:110px; }
+  .cfcard .tb select { font:inherit; font-size:12px; }
+  .cfcard .tb button { padding:2px 8px; border:1px solid var(--line); border-radius:4px;
+                       background:#fff; cursor:pointer; font:inherit; font-size:12px; }
+  .cfcard .tb button:hover { background:#f0f2f5; }
+  .cfcard .tb .hint { color:var(--sub); font-size:11px; }
+  .cfcard tr.suspect td { background:#fff8c5; }
+  .cfcard tr.hide { display:none; }
+  .cfcard td input[type=text] { padding:1px 4px; border:1px solid var(--line); border-radius:4px; width:130px; }
   #inputbar { display:flex; gap:6px; padding:8px; border-top:1px solid var(--line); align-items:center; }
   /* 输入框:上边拖拽条调高 3~10 行(取消原生 resize 柄),超高内部竖滚,自动换行无横滚 */
   #qbox { flex:1; display:flex; flex-direction:column; min-width:0; }
@@ -238,9 +251,13 @@ function renderEvent(ev, ts){
 /* ---- 结构化确认卡:通用 schema 驱动渲染器,全决策点复用(契约见 AGENT/main_agent.md) ---- */
 // 触发步→schema;hyperparam_choose 决策读 bayes_search 信封 trials
 const CONFIRM_SCHEMAS = {
-  column_role_infer: { decision:"column_role_infer", title:"列角色推断确认(column_role_infer)",
+  // column_role_infer 两阶段两卡:按信封 results.phase 选键(mapping_pending/roles_pending/confirmed)
+  "column_role_infer:mapping": { decision:"column_role_infer", title:"列名规范化确认(column_role_infer 阶段A)" },
+  "column_role_infer:roles": { decision:"column_role_infer", title:"列角色推断确认(column_role_infer 阶段B)",
+    toolbar:true, highlightSuspect:true,
     rows: env => env.results.column_roles || [],
     cols: [
+      {key:"_sel", label:"选", type:"rowcheck"},
       {key:"file_key", label:"所属文件", type:"text"},
       {key:"column", label:"列名", type:"text"},
       {key:"role", label:"角色", type:"select", options:["id","target","month","date","feature","exclude"], editable:true},
@@ -278,40 +295,117 @@ function confirmCard(step, env, ts){
   const sc=CONFIRM_SCHEMAS[step], rows=sc.rows(env);
   const d=document.createElement("div"); d.className="cfcard";
   const thead="<tr>"+sc.cols.map(c=>`<th>${esc(c.label)}</th>`).join("")+"</tr>";
-  const tbody=rows.map((r,ri)=>"<tr>"+sc.cols.map(c=>{
+  const tbody=rows.map((r,ri)=>`<tr data-row="${ri}"${r.suspect&&sc.highlightSuspect?' class="suspect"':""}>`+sc.cols.map(c=>{
     const v=cfVal(r,c);
-    if(c.type==="select") return `<td><select data-ri="${ri}" data-key="${c.key}">${c.options.map(o=>`<option${o===v?" selected":""}>${esc(o)}</option>`).join("")}</select></td>`;
+    if(c.type==="rowcheck") return `<td><input type="checkbox" class="rowsel" data-ri="${ri}" data-key="_sel"></td>`;
+    if(c.type==="select") return `<td><select data-ri="${ri}" data-key="${c.key}">${v==null?'<option value="" selected>(待填)</option>':""}${c.options.map(o=>`<option${o===v?" selected":""}>${esc(o)}</option>`).join("")}</select></td>`;
     if(c.type==="check") return `<td><input type="checkbox" data-ri="${ri}" data-key="${c.key}"${v?" checked":""}${c.editable?"":" disabled"}></td>`;
     if(c.type==="radio") return `<td><input type="radio" name="cf_${step}" data-ri="${ri}" data-key="_picked"></td>`;
     if(c.type==="json") return `<td>${esc(JSON.stringify(v))}</td>`;
     return `<td>${esc(v ?? "")}</td>`;
   }).join("")+"</tr>").join("");
+  // 工具栏:搜索过滤 + 前缀/包含规则批量命中勾选 + 勾选行批量归入角色(通路2)
+  const toolbar=sc.toolbar?`<div class="tb">
+    <input type="text" class="f-search" placeholder="搜索列名">
+    <select class="f-rmode"><option value="prefix">前缀</option><option value="contains">包含</option></select>
+    <input type="text" class="f-rule" placeholder="规则子串">
+    <button class="f-hit">命中勾选</button>
+    <select class="f-brole">${["feature","exclude","id","date","target","month"].map(o=>`<option>${o}</option>`).join("")}</select>
+    <button class="f-apply">批量归入角色</button></div>`:"";
   d.innerHTML=`<div class="hd"><span class="tag t-call">决策点</span><b>${esc(sc.title)}</b><span class="ts">${ts||now()}</span></div>`
+    +toolbar
     +`<div class="tw"><table><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>`
     +`<div class="ft"><button>确认</button><span class="hint">不同意可在输入框直接回复</span></div>`;
   const btn=d.querySelector(".ft button");
   const needRadio=sc.cols.some(c=>c.type==="radio");
   const sync=()=>{ if(needRadio) btn.disabled=!rows.some(r=>r._picked); };
-  d.querySelectorAll("select,input").forEach(el=>{
+  d.querySelectorAll("table select,table input").forEach(el=>{
     el.onchange=()=>{ const r=rows[+el.dataset.ri], k=el.dataset.key;
       r[k]= el.type==="checkbox" ? el.checked : el.value;
+      if(k==="_sel") return;  // 行勾选不算改标
       if(k==="_picked"){ rows.forEach(x=>x._picked=false); r._picked=true; }
       r._edited=true; sync(); };
   });
+  if(sc.toolbar){
+    const tb=d.querySelector(".tb"), trs=[...d.querySelectorAll("tbody tr")];
+    const search=tb.querySelector(".f-search"), rule=tb.querySelector(".f-rule"),
+          rmode=tb.querySelector(".f-rmode"), brole=tb.querySelector(".f-brole");
+    search.oninput=()=>{ const q=search.value.trim().toLowerCase();
+      trs.forEach((tr,ri)=>tr.classList.toggle("hide", !!q && !String(rows[ri].column??"").toLowerCase().includes(q))); };
+    tb.querySelector(".f-hit").onclick=()=>{ const q=rule.value.trim().toLowerCase(); if(!q) return;
+      trs.forEach((tr,ri)=>{ if(tr.classList.contains("hide")) return;
+        const name=String(rows[ri].column??"").toLowerCase();
+        if(rmode.value==="prefix"?name.startsWith(q):name.includes(q)){
+          rows[ri]._sel=true; tr.querySelector(".rowsel").checked=true; } }); };
+    tb.querySelector(".f-apply").onclick=()=>{ const role=brole.value;
+      rows.forEach((r,ri)=>{ if(!r._sel) return; r.role=role; r._edited=true;
+        const sel=d.querySelector(`table select[data-ri="${ri}"][data-key="role"]`); if(sel) sel.value=role; }); };
+  }
   sync();
   btn.onclick=async()=>{
     btn.disabled=true;
     const ok=await postChat("[CONFIRM] "+JSON.stringify({step:sc.decision, decisions:sc.payload(rows)}));
-    if(ok){ CONFIRMED[sc.decision]=true; cfDone(d, sc); } else btn.disabled=false;
+    if(ok){ CONFIRMED[step]=true; cfDone(d, sc); } else btn.disabled=false;
   };
   $("chat").appendChild(d); $("chat").scrollTop=$("chat").scrollHeight; return d;
 }
+// 阶段A 映射卡:全列清单直读 data_peek 信封,新名列可编辑(默认原名,datalist 5 规范名),payload 只含改名列
+function mappingCard(env, ts){
+  const key="column_role_infer:mapping", sc=CONFIRM_SCHEMAS[key];
+  fetch("/api/artifact?path="+encodeURIComponent(`artifacts/${RUN_ID}_data_peek.json`))
+    .then(r=>r.ok?r.json():null).then(pk=>{
+    if(!pk || CF_CARDS[key]) return;
+    const rows=[];
+    Object.entries(pk.results||{}).forEach(([fk,r])=>{
+      const sample=(r.preview||[{}])[0];
+      (r.columns||[]).forEach(c=>rows.push({file_key:fk, column:c.name, dtype:c.dtype, sample:sample[c.name], new_name:c.name}));
+    });
+    const d=document.createElement("div"); d.className="cfcard";
+    const canon=["date","id_number","mobile","user_name","month"];
+    d.innerHTML=`<div class="hd"><span class="tag t-call">决策点</span><b>${esc(sc.title)}</b><span class="ts">${ts||now()}</span></div>`
+      +`<div class="tb"><input type="text" class="f-search" placeholder="搜索列名"><span class="hint">新名仅限 5 规范名或原列名前缀(冲突后缀);身份/日期/月份列改规范名,指标/标签列不改名</span></div>`
+      +`<datalist id="canonlist">${canon.map(c=>`<option value="${c}">`).join("")}</datalist>`
+      +`<div class="tw"><table><thead><tr><th>所属文件</th><th>原始列名</th><th>dtype</th><th>样本</th><th>新列名</th></tr></thead><tbody>`
+      + rows.map((r,ri)=>`<tr data-row="${ri}"><td>${esc(r.file_key)}</td><td>${esc(r.column)}</td><td>${esc(r.dtype)}</td><td>${esc(r.sample ?? "")}</td><td><input type="text" list="canonlist" data-ri="${ri}" value="${esc(r.new_name)}"></td></tr>`).join("")
+      +`</tbody></table></div>`
+      +`<div class="ft"><button>确认映射</button><span class="hint">不同意可在输入框直接回复</span></div>`;
+    const trs=[...d.querySelectorAll("tbody tr")];
+    d.querySelector(".f-search").oninput=e=>{ const q=e.target.value.trim().toLowerCase();
+      trs.forEach((tr,ri)=>tr.classList.toggle("hide", !!q && !String(rows[ri].column).toLowerCase().includes(q))); };
+    d.querySelectorAll("tbody input").forEach(el=>{ el.onchange=()=>{ rows[+el.dataset.ri].new_name=el.value.trim(); }; });
+    const btn=d.querySelector(".ft button");
+    btn.onclick=async()=>{
+      btn.disabled=true;
+      const cm={};
+      rows.forEach(r=>{ if(r.new_name && r.new_name!==r.column){ (cm[r.file_key]=cm[r.file_key]||{})[r.column]=r.new_name; } });
+      const ok=await postChat("[CONFIRM] "+JSON.stringify({step:"column_role_infer", decisions:{column_mapping:cm}}));
+      if(ok){ CONFIRMED[key]=true; cfDone(d, sc); } else btn.disabled=false;
+    };
+    $("chat").appendChild(d); $("chat").scrollTop=$("chat").scrollHeight;
+    CF_CARDS[key]=d;
+  });
+}
 function ensureConfirm(step, path, ts){
-  const sc=CONFIRM_SCHEMAS[step]; if(!sc || CF_CARDS[step]) return;
-  if(CONFIRMED[sc.decision]){ CF_CARDS[step]=cfCollapsed(sc); return; }
+  if(step!=="column_role_infer"){
+    const sc=CONFIRM_SCHEMAS[step]; if(!sc || CF_CARDS[step]) return;
+    if(CONFIRMED[step]){ CF_CARDS[step]=cfCollapsed(sc); return; }
+  }
   fetch("/api/artifact?path="+encodeURIComponent(path)).then(r=>r.ok?r.json():null).then(env=>{
-    if(!env || CF_CARDS[step]) return;
-    if(step==="var_select" && env.results.user_confirmed){ CONFIRMED[sc.decision]=true; CF_CARDS[step]=cfCollapsed(sc); return; }
+    if(!env) return;
+    if(step==="column_role_infer"){
+      // 按信封 phase 选卡:confirmed 收起;mapping_pending 映射卡;roles_pending 可编辑角色卡
+      const ph=(env.results||{}).phase;
+      if(ph==="confirmed"){ const k="column_role_infer:roles";
+        if(!CF_CARDS[k]){ CONFIRMED[k]=true; CF_CARDS[k]=cfCollapsed(CONFIRM_SCHEMAS[k]); } return; }
+      const key= ph==="mapping_pending" ? "column_role_infer:mapping" : "column_role_infer:roles";
+      if(CF_CARDS[key]) return;
+      if(CONFIRMED[key]){ CF_CARDS[key]=cfCollapsed(CONFIRM_SCHEMAS[key]); return; }
+      if(ph==="mapping_pending"){ mappingCard(env, ts); return; }
+      CF_CARDS[key]=confirmCard(key, env, ts);
+      return;
+    }
+    const sc=CONFIRM_SCHEMAS[step]; if(!sc || CF_CARDS[step]) return;
+    if(step==="var_select" && env.results.user_confirmed){ CONFIRMED[step]=true; CF_CARDS[step]=cfCollapsed(sc); return; }
     CF_CARDS[step]=confirmCard(step, env, ts);
   });
 }
@@ -489,9 +583,8 @@ async function loadPeekKeys(items){
   const h=await (await fetch("/api/history")).json();
   h.messages.forEach(m=>{
     if(m.role==="user"){
-      const t=userText(m.content);
-      if(t.startsWith("结构化确认:")){ try{ CONFIRMED[JSON.parse(m.content.replace(/^\[run_id=\d{8}_\d{6}\]\s*/,"").slice(10)).step]=true; }catch(e){} }
-      addBubble("user", t);
+      // 确认态恢复统一走信封(loadSteps→ensureConfirm 按 phase/user_confirmed),不从消息文本推断
+      addBubble("user", userText(m.content));
     }
     else if(m.role==="assistant" && m.content && !m.function_call) addBubble("assistant", m.content);
   });
