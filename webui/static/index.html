@@ -56,8 +56,9 @@
   .msg { margin-bottom:10px; max-width:92%; }
   .msg.right { margin-left:auto; width:fit-content; }
   .msg .bubble { margin-bottom:0; max-width:100%; }
-  .msg .acts { display:none; justify-content:flex-end; align-items:center; gap:6px; padding-top:2px; }
-  .msg:hover .acts { display:flex; }
+  /* 操作栏常驻占位(visibility 切换),hover 只变可见性,气泡间预留按钮高度,布局零位移 */
+  .msg .acts { display:flex; visibility:hidden; justify-content:flex-end; align-items:center; gap:6px; padding-top:2px; }
+  .msg:hover .acts { visibility:visible; }
   .acts button { border:1px solid var(--line); background:#fff; border-radius:4px; padding:2px 4px;
                  cursor:pointer; color:var(--sub); display:flex; align-items:center; }
   .acts button:hover { color:var(--txt); background:#f0f2f5; }
