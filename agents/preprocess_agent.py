@@ -56,14 +56,14 @@ def _status_line(out, status, summary, exit_code):
 
 @register_tool("preprocess_agent")
 class PreprocessAgent(BaseTool):
-    description = "预处理 Agent:阶段一数据接入。step=data_peek 数据窥探(必传 input=文件实际路径,一次一文件,多文件分别调用);step=column_role_infer 列角色推断(两阶段:phase=mapping 列名规范化确认卡(默认)/phase=roles 角色推断表,mode=infer 内部 LLM 推断(默认)/mode=manual 用户人工指定空表;均需用户确认,返回 pending 信封后停止调度等确认卡,禁止自行填写映射/角色或抢跑下游);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,不落artifact);step=data_join 宽表连接"
+    description = "预处理 Agent:阶段一数据接入。step=list_files 文件清单(必传 input=目录实际路径,递归列出全部文件,返回 Markdown 表:文件名/层级/绝对路径;不落库,将 results.markdown 渲染给用户;辅助步骤,不入 WORKFLOW);step=data_peek 数据窥探(必传 input=文件实际路径,一次一文件,多文件分别调用);step=column_role_infer 列角色推断(两阶段:phase=mapping 列名规范化确认卡(默认)/phase=roles 角色推断表,mode=infer 内部 LLM 推断(默认)/mode=manual 用户人工指定空表;均需用户确认,返回 pending 信封后停止调度等确认卡,禁止自行填写映射/角色或抢跑下游);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,不落artifact);step=data_join 宽表连接"
     parameters = {
         "type": "object",
         "properties": {
-            "step": {"type": "string", "enum": ["data_peek", "column_role_infer", "pre_join_clean", "data_join"], "description": "执行步骤"},
+            "step": {"type": "string", "enum": ["list_files", "data_peek", "column_role_infer", "pre_join_clean", "data_join"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
             "config": {"type": "string", "description": "配置文件路径,默认 run 级 config/runs/{run_id}.json"},
-            "input": {"type": "string", "description": "data_peek 专用:待窥探文件的实际路径(CSV/Parquet),一次一文件,路径由用户在对话中提供"},
+            "input": {"type": "string", "description": "data_peek:待窥探文件实际路径(CSV/Parquet),一次一文件;list_files:待列出文件的目录实际路径;均由用户在对话中提供"},
             "phase": {"type": "string", "enum": ["mapping", "roles"], "description": "column_role_infer 专用:mapping=阶段A 列名规范化(默认);roles=阶段B 角色推断(阶段A 确认后由 server 固定续接,主 Agent 无需自行调用)"},
             "mode": {"type": "string", "enum": ["infer", "manual"], "description": "column_role_infer 专用:infer=通路1 内部 LLM 语义推断(默认);manual=通路2 用户人工指定(用户明确「我自己填」时传)"},
         },
@@ -74,6 +74,13 @@ class PreprocessAgent(BaseTool):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
         cfg = p.get("config")
+        if step == "list_files":
+            if not p.get("input"):
+                return json.dumps({"status": "error", "error": {
+                    "code": 2, "message": "list_files 缺少 input 参数",
+                    "hint": "传 input=目录实际路径;路径未知时向用户询问"}},
+                    ensure_ascii=False)
+            return run_tool("tools/common/list_files.py", run_id, cfg, input_path=p["input"])
         if step == "data_peek":
             if not p.get("input"):
                 return json.dumps({"status": "error", "error": {

@@ -2,6 +2,7 @@
 
 【职责边界】
 
+- 文件清单(list_files):调用 tools/common/list_files.py(通用工具,当前仅授权本 Agent);输入=目录实际路径,递归列出全部文件(含子目录),输出三列 Markdown 表(文件名/层级/绝对路径);不落库,仅文字输出;辅助步骤,不入 WORKFLOW、不作任何步骤上游依赖
 - 数据窥探(data_peek):调用 tools/csv_peek.py;对每个输入文件单独执行,结果按 file_key 合并进同一信封
 - 列角色推断(column_role_infer):必须环节,不提供跳过选项;两阶段决策点——阶段A 列名规范化(用户逐文件将原始列名映射为规范名,独立映射确认卡),阶段B 逐文件推断每列角色(6 值封闭枚举:身份 id / 标签 target / 月份 month / 日期 date / 指标 feature / 无关 exclude);双通路——通路1 预处理 Agent 内部 LLM 语义推断(默认,预填进可编辑确认卡),通路2 用户人工指定(mode=manual 空表,搜索/规则筛选批量归入角色),两通路可组合;data_X 中字典不存在的列标记「疑似无关列」;用户确认后写入 run 级 config 并落库。本步骤无计算(LLM 仅做语义归属,禁止数值计算)
 - 拼表前清洗(pre_join_clean):调用 tools/data_clean.py;先执行列名映射(config data.column_mapping);仅对【指标】列按 clean_rules 将特殊值转 np.nan(规则由客户输入,输入后沉淀进 config,后续流程直接调用无需重复输入);date 日期列转 %Y%m%d;月份不派生,month_col 以 data_Y 自带列为唯一来源。成功不产 artifact,清洗结果写 cache/{run_id}_x_clean.parquet(X 多文件时逐文件产出)与 _y_clean.parquet;失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
@@ -130,3 +131,10 @@
 - 派生划分:按 config「split_col」整型切分点与 month_col 比较,month <= 切分点 → base_data,month > 切分点 → test_data,写入宽表 split 列
 - 产物:{run_id}_data_join.json(行数、逐文件匹配明细、target 分布、清洗摘要,及数据体检摘要:base_data/test_data 样本量、各月样本量、坏率)
 - 此后全部步骤只读宽表,不再触碰原始文件
+
+5. 文件清单(list_files,tools/common/list_files.py,预处理 Agent,辅助步骤)
+- 输入:--input 目录实际路径(用户在对话中提供);路径不存在或非目录 → status=「error」(退出码 2),仅输出错误文字
+- 行为:递归全部子目录,列出所有文件(含隐藏文件,不含目录本身),按(层级,相对路径)排序;层级列:当前目录/一级子目录/二级子目录……
+- 输出:三列 Markdown 表(文件名/层级/绝对路径),经 stdout 单行 JSON 的 results.markdown 返回,Agent 渲染给用户
+- 不落库:成功/失败均不产 artifact、不落 errors/;不入 WORKFLOW、不作任何步骤上游依赖;--config/--run-id 仅为协议兼容,本工具不使用
+- 通用工具:位于 tools/common/,当前仅授权预处理 Agent 调用,未来可授权其他 Agent
