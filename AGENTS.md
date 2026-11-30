@@ -48,9 +48,14 @@
   | 正式建模评估 | model_train_eval | 建模 | artifact |
   | 模型保存 | model_save | 建模 | artifact + models/{run_id}_model.txt |
   | 最终报告 | final_report | 分析 | artifact(占位:schema 细节待定义,见 todo_list.md) |
-  | 文件清单 | list_files | 预处理 | 不落库,仅文字输出(Markdown 表:文件名/层级/绝对路径) |
 
-  注:文件清单(list_files)为辅助步骤,不入 WORKFLOW、不作任何步骤的上游依赖;脚本位于 tools/common/list_files.py(通用工具目录,当前仅授权预处理 Agent 调用,未来可授权其他 Agent)。
+2.5 通用工具事实源(不入 WORKFLOW)
+
+- 所有 Agent 可根据语义理解调用,不固定于某 WORKFLOW、不作任何步骤的上游依赖;脚本位于 tools/common/**.py(通用工具目录)
+
+  | 中文名 | 英文名 | 脚本 | 产物形态 |
+  |---|---|---|---|
+  | 文件清单 | list_files | tools/common/list_files.py | 不落库,仅文字输出(Markdown 表:文件名/层级/绝对路径) |
 
 3. 绝对不可违反的规则
 
