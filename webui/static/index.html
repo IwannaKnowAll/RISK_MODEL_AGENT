@@ -67,14 +67,18 @@
   /* 结构化确认卡:对话列嵌入,schema 驱动通用渲染器,全决策点复用 */
   .cfcard { border:1px solid var(--blue); border-radius:8px; margin-bottom:10px; background:#f8fafc; }
   .cfcard .hd { padding:6px 10px; display:flex; gap:8px; align-items:center; font-size:12px; }
-  .cfcard .tw { max-height:260px; overflow:auto; border-top:1px solid var(--line); }
+  .cfcard .tw { min-height:160px; overflow:auto; border-top:1px solid var(--line); }
+  /* 拖拽柄:调节表格区高度,上限 2/3 对话区(JS clamp) */
+  .cfcard .rsz { height:6px; cursor:ns-resize; background:#f0f2f5; border-top:1px solid var(--line); position:relative; }
+  .cfcard .rsz::after { content:""; position:absolute; left:50%; top:2px; width:28px; height:2px;
+                        margin-left:-14px; background:var(--sub); border-radius:1px; }
   .cfcard table { width:100%; }
   .cfcard td select,.cfcard td input { font:inherit; font-size:12px; }
   .cfcard .ft { padding:6px 10px; display:flex; gap:8px; align-items:center; border-top:1px solid var(--line); }
   .cfcard .ft button { padding:2px 14px; border:0; border-radius:6px; background:var(--blue); color:#fff; cursor:pointer; font:inherit; font-size:12px; }
   .cfcard .ft button:disabled { background:#b6c4d4; cursor:not-allowed; }
   .cfcard .ft .hint { color:var(--sub); font-size:11px; }
-  .cfcard.done .tw,.cfcard.done .ft { display:none; }
+  .cfcard.done .tw,.cfcard.done .rsz,.cfcard.done .ft { display:none; }
   .cfcard .sum { padding:4px 10px 6px; color:var(--green); font-size:12px; }
   /* 确认卡工具栏:搜索/规则筛选/批量归入角色(列角色卡) */
   .cfcard .tb { padding:6px 10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;
@@ -442,9 +446,18 @@ function rolesCard(key, env, sc, ts){
   d.innerHTML=`<div class="hd"><span class="tag t-call">决策点</span><b>${esc(sc.title)}</b><span class="ts">${ts||now()}</span></div>`
     +`<div class="tb"><select class="f-brole">${roleOptHTML("feature")}</select><button class="f-apply">批量归入角色</button></div>`
     +`<div class="tw"><table><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>`
+    +`<div class="rsz" title="拖动调节表格区高度"></div>`
     +`<div class="pv"></div>`
     +`<div class="ft"><button>确认</button><span class="hint">不同意可在输入框直接回复</span></div>`;
   const trs=[...d.querySelectorAll("tbody tr")];
+  // 表格区高度:初始 clamp(内容高,160,2/3 对话区-卡其余);拖拽柄拉长/缩短同口径 clamp
+  const tw=d.querySelector(".tw"), rsz=d.querySelector(".rsz"), chatEl=document.getElementById("chat");
+  const maxTw=()=>Math.max(160, Math.floor(chatEl.clientHeight*2/3)-(d.offsetHeight-tw.offsetHeight));
+  rsz.onmousedown=e=>{ e.preventDefault();
+    const y0=e.clientY, h0=tw.offsetHeight;
+    const move=ev=>{ tw.style.height=Math.min(Math.max(h0+ev.clientY-y0,160), maxTw())+"px"; };
+    const up=()=>{ document.removeEventListener("mousemove",move); document.removeEventListener("mouseup",up); };
+    document.addEventListener("mousemove",move); document.addEventListener("mouseup",up); };
   // 连接键 UI 同步:按 r.join_key 刷新勾选/按钮文案;非键角色禁用下拉
   function syncJk(ri){
     const r=rows[ri], box=trs[ri].querySelector(".jk"), panel=box.querySelector(".jkpanel");
@@ -550,7 +563,10 @@ function rolesCard(key, env, sc, ts){
     const ok=await postChat("[CONFIRM] "+JSON.stringify({step:sc.decision, decisions:payload}));
     if(ok){ CONFIRMED[key]=true; cfDone(d, sc); } else btn.disabled=false;
   };
-  $("chat").appendChild(d); $("chat").scrollTop=$("chat").scrollHeight;
+  $("chat").appendChild(d);
+  // 初始高度须在入 DOM 后算:clamp(内容高,160,2/3 对话区-卡其余)
+  tw.style.height=Math.min(Math.max(tw.scrollHeight,160), maxTw())+"px";
+  $("chat").scrollTop=$("chat").scrollHeight;
   CF_CARDS[key]=d; return d;
 }
 // 决策步判定与选卡唯一入口:信封 step → {去重键, schema};variants 按 results.phase 选变体,无对应卡返回 null

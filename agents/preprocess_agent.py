@@ -261,16 +261,31 @@ class PreprocessAgent(BaseTool):
             f"id_cols={dd.get('id_cols')},x_join_x_keys={dd.get('x_join_x_keys')},"
             f"y_join_x_keys={dd.get('y_join_x_keys')},target_col={dd.get('target_col')},month_col={dd.get('month_col')}。"
             "禁止任何数值计算,只凭列名语义/样本形态/字典含义/历史记录判断。\n"
+            "契约:column 必须逐字复制清单中的原始列名(禁止改写/规范化/翻译);role 必须逐字使用枚举英文值(禁止中文/旧枚举);"
+            "清单每列都必须输出归属,不得遗漏;判不出角色的列必须显式填 feature(data_X)/target(data_Y)。\n"
             '只输出 JSON:{"naming_rules":["..."],"columns":[{"file_key":"...","column":"...","role":"...","basis":"..."}]}\n'
             "列清单:\n" + "\n".join(lines))
-        resp = None
-        for chunk in get_chat_model(LLM_config).chat(messages=[{"role": "user", "content": prompt}]):
-            resp = chunk  # use_raw_api 仅支持全量流式,取末帧完整响应
-        text = resp[-1]["content"]
-        if isinstance(text, list):
-            text = "".join(x.get("text", "") if isinstance(x, dict) else str(x) for x in text)
-        parsed = json.loads(text[text.index("{"):text.rindex("}") + 1])
-        llm_rows = {(r["file_key"], r["column"]): r for r in parsed.get("columns", [])}
+        expected = {(k, orig) for k, cols in files.items() for orig, _, _ in cols}
+        for attempt in range(2):
+            resp = None
+            for chunk in get_chat_model(LLM_config).chat(messages=[{"role": "user", "content": prompt}]):
+                resp = chunk  # use_raw_api 仅支持全量流式,取末帧完整响应
+            text = resp[-1]["content"]
+            if isinstance(text, list):
+                text = "".join(x.get("text", "") if isinstance(x, dict) else str(x) for x in text)
+            parsed = json.loads(text[text.index("{"):text.rindex("}") + 1])
+            llm_rows = {(r["file_key"], r["column"]): r for r in parsed.get("columns", [])}
+            # 覆盖校验:缺列=契约违反(改名/漏列/空表),纠正重试一次;仍缺 → 报错落库,不静默全量兜底
+            missing = sorted(expected - set(llm_rows))
+            if not missing:
+                break
+            if attempt == 0:
+                prompt += ("\n纠正:上次响应遗漏或改写了列名。本次必须逐字输出以下每列的归属,column 逐字等于原始列名: "
+                           + ", ".join(f"{k}.{c}" for k, c in missing))
+            else:
+                raise BusinessError(f"LLM 角色归属缺列(重试后仍缺): {missing[:10]}",
+                                    "重跑 column_role_infer;或 mode=manual 走人工指定通路",
+                                    code="llm_coverage")
         rows = []
         for k, cols in files.items():
             is_y = k == y_key
