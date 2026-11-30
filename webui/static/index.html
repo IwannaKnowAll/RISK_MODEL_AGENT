@@ -52,6 +52,18 @@
                           color:var(--sub); margin:0 0 6px; }
   .assistant a { color:var(--blue); }
   .errbubble { background:#ffebe9; color:var(--red); }
+  /* 结构化确认卡:对话列嵌入,schema 驱动通用渲染器,全决策点复用 */
+  .cfcard { border:1px solid var(--blue); border-radius:8px; margin-bottom:10px; background:#f8fafc; }
+  .cfcard .hd { padding:6px 10px; display:flex; gap:8px; align-items:center; font-size:12px; }
+  .cfcard .tw { max-height:260px; overflow:auto; border-top:1px solid var(--line); }
+  .cfcard table { width:100%; }
+  .cfcard td select,.cfcard td input { font:inherit; font-size:12px; }
+  .cfcard .ft { padding:6px 10px; display:flex; gap:8px; align-items:center; border-top:1px solid var(--line); }
+  .cfcard .ft button { padding:2px 14px; border:0; border-radius:6px; background:var(--blue); color:#fff; cursor:pointer; font:inherit; font-size:12px; }
+  .cfcard .ft button:disabled { background:#b6c4d4; cursor:not-allowed; }
+  .cfcard .ft .hint { color:var(--sub); font-size:11px; }
+  .cfcard.done .tw,.cfcard.done .ft { display:none; }
+  .cfcard .sum { padding:4px 10px 6px; color:var(--green); font-size:12px; }
   #inputbar { display:flex; gap:6px; padding:8px; border-top:1px solid var(--line); align-items:center; }
   /* 输入框:上边拖拽条调高 3~10 行(取消原生 resize 柄),超高内部竖滚,自动换行无横滚 */
   #qbox { flex:1; display:flex; flex-direction:column; min-width:0; }
@@ -208,18 +220,114 @@ function toolBody(content){
 }
 function renderEvent(ev, ts){
   const m=ev.message||{};
-  if(ev.kind==="user"){ evCard({cls:"user",label:"用户",act:"提问"}, "", esc(m.content||""), ""); return; }
+  if(ev.kind==="user"){ evCard({cls:"user",label:"用户",act:"提问"}, "", esc(userText(m.content||"")), ""); return; }
   if(ev.kind==="error"){ evCard({cls:"error",label:"错误",act:"错误"}, "", esc(ev.message||"")); addBubble("errbubble", ev.message||"运行出错"); return; }
   if(ev.kind==="function_call"){
     const fc=m.function_call||{};
     evCard({cls:"call",label:"调度",act:"tools calling"}, "主 Agent → "+(fc.name||m.name||""), esc(fc.arguments||""), ts); return;
   }
   if(ev.kind==="tool_result"){
-    evCard({cls:"tool",label:"工具结果",act:"工具结果"}, m.name||"", toolBody(m.content||""), ts); return;
+    evCard({cls:"tool",label:"工具结果",act:"工具结果"}, m.name||"", toolBody(m.content||""), ts);
+    maybeConfirm(m, ts); return;
   }
   if(ev.kind==="assistant" && m.content){
     evCard({cls:"assistant",label:"主 Agent",act:"回答"}, "", esc(m.content), ts);
   }
+}
+
+/* ---- 结构化确认卡:通用 schema 驱动渲染器,全决策点复用(契约见 AGENT/main_agent.md) ---- */
+// 触发步→schema;hyperparam_choose 决策读 bayes_search 信封 trials
+const CONFIRM_SCHEMAS = {
+  column_role_infer: { decision:"column_role_infer", title:"列角色推断确认(column_role_infer)",
+    rows: env => env.results.column_roles || [],
+    cols: [
+      {key:"file_key", label:"所属文件", type:"text"},
+      {key:"column", label:"列名", type:"text"},
+      {key:"role", label:"角色", type:"select", options:["id","target","month","date","feature","exclude"], editable:true},
+      {key:"is_join_key", label:"关联键", type:"check", editable:true},
+      {key:"suspect", label:"疑似无关", type:"check"},
+      {key:"basis", label:"依据", type:"text"} ],
+    payload: rows => ({column_roles: rows.map(r=>({file_key:r.file_key, column:r.column, role:r.role,
+      is_join_key:!!r.is_join_key, source:r._edited?"user_modified":(r.source||"inferred")}))}) },
+  var_select: { decision:"var_select", title:"指标终筛确认(var_select)",
+    rows: env => (env.results.selected||[]).map(f=>({feature:f, kept:true, reason:""}))
+      .concat((env.results.dropped||[]).map(d=>({feature:d.feature, kept:false, reason:d.reason||""}))),
+    cols: [ {key:"feature", label:"指标", type:"text"},
+      {key:"kept", label:"保留", type:"check", editable:true},
+      {key:"reason", label:"理由", type:"text"} ],
+    payload: rows => ({selected: rows.filter(r=>r.kept).map(r=>r.feature),
+      dropped: rows.filter(r=>!r.kept).map(r=>({feature:r.feature, reason:r.reason}))}) },
+  bayes_search: { decision:"hyperparam_choose", title:"超参挑选确认(hyperparam_choose)",
+    rows: env => env.results.trials || [],
+    cols: [ {key:"trial_id", label:"选定", type:"radio"},
+      {key:"params", label:"参数组", type:"json"},
+      {key:"test_auc", label:"test AUC", type:"text", path:"metrics"},
+      {key:"test_ks", label:"test KS", type:"text", path:"metrics"},
+      {key:"gap", label:"train-test gap", type:"text", path:"metrics"} ],
+    payload: rows => { const r=rows.find(x=>x._picked); return {trial_id:r.trial_id, chosen_params:r.params}; } }
+};
+let CF_CARDS={}, CONFIRMED={};
+function cfVal(r,c){ return c.path ? (r[c.path]||{})[c.key] : r[c.key]; }
+function cfDone(d, sc){ d.classList.add("done");
+  const s=document.createElement("div"); s.className="sum"; s.textContent=`已确认:${sc.title} ${now()}`;
+  d.appendChild(s); }
+function cfCollapsed(sc){ const d=document.createElement("div"); d.className="cfcard done";
+  d.innerHTML=`<div class="hd"><span class="tag t-call">决策点</span><b>${esc(sc.title)}</b></div>`;
+  cfDone(d, sc); $("chat").appendChild(d); return d; }
+function confirmCard(step, env, ts){
+  const sc=CONFIRM_SCHEMAS[step], rows=sc.rows(env);
+  const d=document.createElement("div"); d.className="cfcard";
+  const thead="<tr>"+sc.cols.map(c=>`<th>${esc(c.label)}</th>`).join("")+"</tr>";
+  const tbody=rows.map((r,ri)=>"<tr>"+sc.cols.map(c=>{
+    const v=cfVal(r,c);
+    if(c.type==="select") return `<td><select data-ri="${ri}" data-key="${c.key}">${c.options.map(o=>`<option${o===v?" selected":""}>${esc(o)}</option>`).join("")}</select></td>`;
+    if(c.type==="check") return `<td><input type="checkbox" data-ri="${ri}" data-key="${c.key}"${v?" checked":""}${c.editable?"":" disabled"}></td>`;
+    if(c.type==="radio") return `<td><input type="radio" name="cf_${step}" data-ri="${ri}" data-key="_picked"></td>`;
+    if(c.type==="json") return `<td>${esc(JSON.stringify(v))}</td>`;
+    return `<td>${esc(v ?? "")}</td>`;
+  }).join("")+"</tr>").join("");
+  d.innerHTML=`<div class="hd"><span class="tag t-call">决策点</span><b>${esc(sc.title)}</b><span class="ts">${ts||now()}</span></div>`
+    +`<div class="tw"><table><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>`
+    +`<div class="ft"><button>确认</button><span class="hint">不同意可在输入框直接回复</span></div>`;
+  const btn=d.querySelector(".ft button");
+  const needRadio=sc.cols.some(c=>c.type==="radio");
+  const sync=()=>{ if(needRadio) btn.disabled=!rows.some(r=>r._picked); };
+  d.querySelectorAll("select,input").forEach(el=>{
+    el.onchange=()=>{ const r=rows[+el.dataset.ri], k=el.dataset.key;
+      r[k]= el.type==="checkbox" ? el.checked : el.value;
+      if(k==="_picked"){ rows.forEach(x=>x._picked=false); r._picked=true; }
+      r._edited=true; sync(); };
+  });
+  sync();
+  btn.onclick=async()=>{
+    btn.disabled=true;
+    const ok=await postChat("[CONFIRM] "+JSON.stringify({step:sc.decision, decisions:sc.payload(rows)}));
+    if(ok){ CONFIRMED[sc.decision]=true; cfDone(d, sc); } else btn.disabled=false;
+  };
+  $("chat").appendChild(d); $("chat").scrollTop=$("chat").scrollHeight; return d;
+}
+function ensureConfirm(step, path, ts){
+  const sc=CONFIRM_SCHEMAS[step]; if(!sc || CF_CARDS[step]) return;
+  if(CONFIRMED[sc.decision]){ CF_CARDS[step]=cfCollapsed(sc); return; }
+  fetch("/api/artifact?path="+encodeURIComponent(path)).then(r=>r.ok?r.json():null).then(env=>{
+    if(!env || CF_CARDS[step]) return;
+    if(step==="var_select" && env.results.user_confirmed){ CONFIRMED[sc.decision]=true; CF_CARDS[step]=cfCollapsed(sc); return; }
+    CF_CARDS[step]=confirmCard(step, env, ts);
+  });
+}
+// 工具结果状态行 out 路径解析步骤英文名,命中 schema 即挂确认卡
+function maybeConfirm(m, ts){
+  try{
+    const j=JSON.parse(m.content||""); if(j.status!=="success" || !j.out) return;
+    const step=j.out.split("/").pop().replace(/\.json$/,"").replace(/^\d{8}_\d{6}_/,"");
+    if(CONFIRM_SCHEMAS[step]) ensureConfirm(step, j.out, ts);
+  }catch(e){}
+}
+// 用户消息展示:[CONFIRM] 结构化回传显示摘要,其余剥 run_id 前缀
+function userText(c){
+  c=String(c ?? "").replace(/^\[run_id=\d{8}_\d{6}\]\s*/,"");
+  if(c.startsWith("[CONFIRM] ")){ try{ return `结构化确认:${JSON.parse(c.slice(10)).step} 已提交`; }catch(e){} }
+  return c;
 }
 
 /* ---- SSE ---- */
@@ -230,7 +338,7 @@ function connect(){
     if(ev.kind==="hello"){ return; }
     if(ev.kind==="user"){ TURN={};
       document.querySelectorAll("#chat [data-ti]").forEach(el=>el.removeAttribute("data-ti"));
-      renderEvent(ev); addBubble("user", ev.message.content); return; }
+      renderEvent(ev); addBubble("user", userText(ev.message.content)); return; }
     if(ev.kind==="partial" || ev.kind==="message"){
       TURN[ev.index]=ev.message; renderTurn();
       if(ev.kind==="message"){
@@ -246,11 +354,15 @@ function connect(){
 }
 
 /* ---- 发送 ---- */
+async function postChat(q){
+  setBusy(true);
+  const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:q})});
+  if(!r.ok){ const d=await r.json().catch(()=>({})); addBubble("errbubble", d.detail||"发送失败"); setBusy(false); return false; }
+  return true;
+}
 async function send(){
   const q=$("query").value.trim(); if(!q||BUSY) return;
-  setBusy(true); $("query").value="";
-  const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:q})});
-  if(!r.ok){ const d=await r.json().catch(()=>({})); addBubble("errbubble", d.detail||"发送失败"); setBusy(false); }
+  $("query").value=""; await postChat(q);
 }
 $("send").onclick=send;
 $("query").addEventListener("keydown",e=>{ if(e.key==="Enter"&&!e.shiftKey){ e.preventDefault(); send(); } });
@@ -322,6 +434,11 @@ async function loadSteps(){
   const target=rows.find(r=>r.it.path===SEL_PATH)
     || rows.slice().sort((a,b)=>(b.it.timestamp||"").localeCompare(a.it.timestamp||""))[0];
   if(target){ target.row.classList.add("active"); if(target.it.path!==CUR_ENV) showEnv(target.it); }
+  // 当前 run 的决策步信封 → 挂确认卡(刷新恢复同路)
+  if(rid===RUN_ID) g.items.forEach(it=>{
+    if(it.dir==="artifacts" && it.status==="success" && CONFIRM_SCHEMAS[it.step])
+      ensureConfirm(it.step, it.path, (it.timestamp||"").slice(11,19));
+  });
   loadPeekKeys(g.items);
 }
 async function showEnv(it){
@@ -371,7 +488,11 @@ async function loadPeekKeys(items){
   if(!s.api_key_present) $("keywarn").textContent="缺少 DEEPSEEK_API_KEY,无法对话";
   const h=await (await fetch("/api/history")).json();
   h.messages.forEach(m=>{
-    if(m.role==="user") addBubble("user", m.content.replace(/^\[run_id=\d{8}_\d{6}\]\s*/,""));
+    if(m.role==="user"){
+      const t=userText(m.content);
+      if(t.startsWith("结构化确认:")){ try{ CONFIRMED[JSON.parse(m.content.replace(/^\[run_id=\d{8}_\d{6}\]\s*/,"").slice(10)).step]=true; }catch(e){} }
+      addBubble("user", t);
+    }
     else if(m.role==="assistant" && m.content && !m.function_call) addBubble("assistant", m.content);
   });
   h.trace.forEach(ev=>renderEvent(ev, (ev.timestamp||"").slice(11,19)));

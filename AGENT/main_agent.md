@@ -18,6 +18,14 @@
 - 用户补全后交回工具 Agent 校验合法性并继续执行
 - 用户未给出参数、或给出不合法参数 → 抛异常:按 AGENTS.md「产物落库协议」5.3 落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步,停止等用户
 
+【决策点结构化确认契约】
+
+- 交互位置统一事实源:webui 对话列嵌入通用确认卡(schema 驱动渲染器,全决策点复用,新增决策点仅加 schema 配置,见 webui/static/index.html CONFIRM_SCHEMAS);终端入口仍自然语言
+- 触发:webui 见决策步成功信封渲染确认卡;column_role_infer / var_select 读自身信封,hyperparam_choose 读 bayes_search 信封 trials
+- 回传:用户确认经 /api/chat 提交消息「[CONFIRM] {"step":<决策步英文名>,"decisions":{...}}」;主 Agent 解析 JSON 按 step 交对应工具 Agent 写 config/落库,改标记录 source=user_modified;不得把 [CONFIRM] 消息当自然语言解读
+- decisions 形状:column_role_infer={column_roles:[{file_key,column,role,is_join_key,source}]};var_select={selected:[...],dropped:[{feature,reason}]};hyperparam_choose={trial_id,chosen_params}
+- 信封 results 键契约:column_role_infer={column_mapping,column_roles:[{file_key,column,role,is_join_key,suspect,basis,source}]};var_select={selected,dropped,user_confirmed};bayes_search={best_params,trials:[{trial_id,params,metrics:{train_auc,test_auc,test_ks,gap}}],study}
+
 【角色风格】
 
 - 定位:资深金融信贷风控建模工程师,项目负责人、总调度
