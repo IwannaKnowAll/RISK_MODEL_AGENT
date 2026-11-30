@@ -86,6 +86,32 @@
                        background:#fff; cursor:pointer; font:inherit; font-size:12px; }
   .cfcard .tb button:hover { background:#f0f2f5; }
   .cfcard .tb .hint { color:var(--sub); font-size:11px; }
+  /* 确认卡表格:separate+单边边框,sticky 表头边框随头粘滞,滚动缝隙不透字 */
+  .cfcard table { border-collapse:separate; border-spacing:0; }
+  .cfcard th,.cfcard td { border:0; border-right:1px solid var(--line); border-bottom:1px solid var(--line); }
+  .cfcard th { border-top:1px solid var(--line); z-index:3; }
+  .cfcard th:first-child,.cfcard td:first-child { border-left:1px solid var(--line); }
+  /* 表头全选按钮与筛选箭头/下拉面板 */
+  .cfcard th .f-all { border:1px solid var(--line); background:#fff; border-radius:4px; padding:1px 6px;
+                      cursor:pointer; font:inherit; font-size:11px; }
+  .cfcard th .f-all:hover { background:#e8eaee; }
+  .cfcard th .farrow { border:0; background:none; cursor:pointer; color:var(--sub); padding:0 0 0 4px; font-size:10px; }
+  .cfcard th .farrow.on { color:var(--blue); }
+  .cfcard .fpanel { display:none; position:absolute; left:0; top:100%; z-index:40; background:#fff;
+                    border:1px solid var(--line); border-radius:6px; box-shadow:0 2px 8px rgba(0,0,0,.12);
+                    padding:6px 8px; min-width:130px; white-space:normal; }
+  .cfcard .fpanel.open { display:block; }
+  .cfcard .fpanel label { display:flex; gap:4px; align-items:center; font-size:11px; cursor:pointer; }
+  .cfcard .fpanel input[type=text] { width:130px; padding:2px 6px; border:1px solid var(--line); border-radius:4px;
+                                     font:inherit; font-size:11px; }
+  .cfcard .fpanel select { font:inherit; font-size:11px; }
+  .cfcard .fpanel button { padding:2px 8px; border:1px solid var(--line); border-radius:4px; background:#fff;
+                           cursor:pointer; font:inherit; font-size:11px; }
+  .cfcard .fpanel .f-mode,.cfcard .fpanel .f-hit { display:block; margin-top:4px; }
+  /* 底部预览框:规则子串命中个数+清单 */
+  .cfcard .pv { display:none; padding:6px 10px; border-top:1px solid var(--line); font-size:11px; color:var(--sub); }
+  .cfcard .pv .pvlist { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; }
+  .cfcard .pv .pvlist span { border:1px solid var(--line); border-radius:4px; padding:1px 6px; background:#fff; color:var(--txt); }
   .cfcard tr.suspect td { background:#fff8c5; }
   .cfcard tr.hide { display:none; }
   .cfcard td input[type=text] { padding:1px 4px; border:1px solid var(--line); border-radius:4px; width:130px; }
@@ -384,8 +410,8 @@ const ROLE_LABELS={test_id:"索引",id_number:"身份证",ds:"日期",mobile:"�
 const KEY_ROLES=["test_id","id_number","mobile","ds"];  // 可标连接键角色,新列名锁定为角色值
 const roleOptHTML=v=>Object.entries(ROLE_LABELS).map(([k,zh])=>`<option value="${k}"${k===v?" selected":""}>${zh}(${k})</option>`).join("");
 function jkLabel(v){ return v==="x_join_x+y_join_x"?"X join X + Y join X":v==="x_join_x"?"X join X":v==="y_join_x"?"Y join X":"Not Key"; }
-// 点击空白处收起所有连接键下拉
-document.addEventListener("click",()=>document.querySelectorAll(".jkpanel.open").forEach(p=>p.classList.remove("open")));
+// 点击空白处收起所有连接键/筛选下拉
+document.addEventListener("click",()=>document.querySelectorAll(".jkpanel.open,.fpanel.open").forEach(p=>p.classList.remove("open")));
 function rolesCard(key, env, sc, ts){
   const rows=(env.results.column_roles||[]).map(r=>({...r}));
   const d=document.createElement("div"); d.className="cfcard";
@@ -401,12 +427,22 @@ function rolesCard(key, env, sc, ts){
       +`</div></div></td>`
       +`<td><input type="text" data-ri="${ri}" data-key="new_name" value="${esc(r.new_name ?? r.column)}"${locked?" disabled":""}></td></tr>`;
   }).join("");
+  const files=[...new Set(rows.map(r=>r.file_key))];
+  const roleItems=Object.entries(ROLE_LABELS).map(([k,zh])=>[k,zh+"("+k+")"]);
+  const cbList=(items,cls)=>items.map(([v,zh])=>`<label><input type="checkbox" class="${cls}" value="${esc(v)}">${esc(zh)}</label>`).join("");
+  const arrow=f=>`<button type="button" class="farrow" data-f="${f}">▾</button>`;
+  const thead=`<tr><th><button type="button" class="f-all">全选</button></th>`
+    +`<th>所属文件${arrow("file")}<div class="fpanel">${cbList(files.map(f=>[f,f]),"ffile")}</div></th>`
+    +`<th>原始列名${arrow("col")}<div class="fpanel"><input type="text" class="f-col" placeholder="子串过滤">`
+    +`<select class="f-mode"><option value="prefix">前缀</option><option value="contains">包含</option></select>`
+    +`<button type="button" class="f-hit">命中勾选</button></div></th>`
+    +`<th>角色${arrow("role")}<div class="fpanel">${cbList(roleItems,"frole")}</div></th>`
+    +`<th>连接键${arrow("jk")}<div class="fpanel">${cbList([["not_key","Not Key"],["x_join_x","X join X"],["y_join_x","Y join X"],["x_join_x+y_join_x","X join X + Y join X"]],"fjk")}</div></th>`
+    +`<th>新列名${arrow("nn")}<div class="fpanel"><input type="text" class="f-nn" placeholder="子串过滤"></div></th></tr>`;
   d.innerHTML=`<div class="hd"><span class="tag t-call">决策点</span><b>${esc(sc.title)}</b><span class="ts">${ts||now()}</span></div>`
-    +`<div class="tb"><input type="text" class="f-search" placeholder="搜索列名">`
-    +`<select class="f-rmode"><option value="prefix">前缀</option><option value="contains">包含</option></select>`
-    +`<input type="text" class="f-rule" placeholder="规则子串"><button class="f-hit">命中勾选</button>`
-    +`<select class="f-brole">${roleOptHTML("feature")}</select><button class="f-apply">批量归入角色</button></div>`
-    +`<div class="tw"><table><thead><tr><th>选</th><th>所属文件</th><th>原始列名</th><th>角色</th><th>连接键</th><th>新列名</th></tr></thead><tbody>${tbody}</tbody></table></div>`
+    +`<div class="tb"><select class="f-brole">${roleOptHTML("feature")}</select><button class="f-apply">批量归入角色</button></div>`
+    +`<div class="tw"><table><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>`
+    +`<div class="pv"></div>`
     +`<div class="ft"><button>确认</button><span class="hint">不同意可在输入框直接回复</span></div>`;
   const trs=[...d.querySelectorAll("tbody tr")];
   // 连接键 UI 同步:按 r.join_key 刷新勾选/按钮文案;非键角色禁用下拉
@@ -417,6 +453,7 @@ function rolesCard(key, env, sc, ts){
     panel.querySelector('[data-jk="not_key"]').checked=r.join_key==="not_key";
     const btn=box.querySelector(".jkbtn");
     btn.textContent=jkLabel(r.join_key); btn.disabled=!KEY_ROLES.includes(r.role);
+    applyFilter();
   }
   // 角色变更联动:身份/日期锁新列名=角色值;其他角色默认原始列名且强制 Not Key
   function applyRole(ri, role){
@@ -430,7 +467,7 @@ function rolesCard(key, env, sc, ts){
     syncJk(ri);
   }
   d.querySelectorAll("table select[data-key=role]").forEach(sel=>{ sel.onchange=()=>applyRole(+sel.dataset.ri, sel.value); });
-  d.querySelectorAll("table input[data-key=new_name]").forEach(inp=>{ inp.onchange=()=>{ rows[+inp.dataset.ri].new_name=inp.value.trim(); rows[+inp.dataset.ri]._edited=true; }; });
+  d.querySelectorAll("table input[data-key=new_name]").forEach(inp=>{ inp.onchange=()=>{ rows[+inp.dataset.ri].new_name=inp.value.trim(); rows[+inp.dataset.ri]._edited=true; applyFilter(); }; });
   d.querySelectorAll(".jk").forEach(box=>{
     const ri=+box.dataset.ri, btn=box.querySelector(".jkbtn"), panel=box.querySelector(".jkpanel");
     btn.onclick=e=>{ e.stopPropagation();
@@ -451,17 +488,57 @@ function rolesCard(key, env, sc, ts){
       };
     });
   });
-  // 工具栏:搜索过滤 + 前缀/包含规则批量命中勾选 + 勾选行批量归入角色
-  const tb=d.querySelector(".tb"), search=tb.querySelector(".f-search"), rule=tb.querySelector(".f-rule"),
-        rmode=tb.querySelector(".f-rmode"), brole=tb.querySelector(".f-brole");
-  search.oninput=()=>{ const q=search.value.trim().toLowerCase();
-    trs.forEach((tr,ri)=>tr.classList.toggle("hide", !!q && !String(rows[ri].column??"").toLowerCase().includes(q))); };
-  tb.querySelector(".f-hit").onclick=()=>{ const q=rule.value.trim().toLowerCase(); if(!q) return;
+  // 行勾选同步 _sel(全选/批量归入依赖)
+  d.querySelectorAll(".rowsel").forEach(cb=>{ cb.onchange=()=>{ rows[+cb.dataset.ri]._sel=cb.checked; }; });
+  // 表头筛选:多列 AND 组合;原始列名子串兼作命中勾选与底部预览的规则
+  const F={file:new Set(), role:new Set(), jk:new Set(), col:"", colmode:"prefix", nn:""};
+  const pv=d.querySelector(".pv");
+  function preview(){ const q=F.col.trim().toLowerCase();
+    if(!q){ pv.style.display="none"; return; }
+    const hits=rows.filter(r=>{ const n=String(r.column??"").toLowerCase();
+      return F.colmode==="prefix"?n.startsWith(q):n.includes(q); });
+    pv.style.display="block";
+    const list=hits.map(r=>"<span>"+esc(r.file_key)+"."+esc(r.column)+"</span>").join("");
+    pv.innerHTML=`<div>命中 ${hits.length} 个</div><div class="pvlist">${list}</div>`; }
+  function applyFilter(){ trs.forEach((tr,ri)=>{ const r=rows[ri];
+      let ok=true;
+      if(F.file.size && !F.file.has(r.file_key)) ok=false;
+      if(ok && F.role.size && !F.role.has(r.role)) ok=false;
+      if(ok && F.jk.size && !F.jk.has(r.join_key||"not_key")) ok=false;
+      const q=F.col.trim().toLowerCase();
+      if(ok && q){ const n=String(r.column??"").toLowerCase();
+        ok=F.colmode==="prefix"?n.startsWith(q):n.includes(q); }
+      const q2=F.nn.trim().toLowerCase();
+      if(ok && q2) ok=String(r.new_name??r.column??"").toLowerCase().includes(q2);
+      tr.classList.toggle("hide", !ok); });
+    d.querySelectorAll(".farrow").forEach(a=>{ const f=a.dataset.f;
+      a.classList.toggle("on", f==="col"?!!F.col.trim():f==="nn"?!!F.nn.trim():F[f].size>0); });
+    preview(); }
+  d.querySelectorAll(".farrow").forEach(a=>{
+    const panel=a.parentElement.querySelector(".fpanel");
+    a.onclick=e=>{ e.stopPropagation();
+      d.querySelectorAll(".fpanel.open,.jkpanel.open").forEach(p=>{ if(p!==panel) p.classList.remove("open"); });
+      panel.classList.toggle("open"); };
+    panel.onclick=e=>e.stopPropagation(); });
+  d.querySelectorAll(".ffile,.frole,.fjk").forEach(cb=>{
+    const set=F[cb.classList.contains("ffile")?"file":cb.classList.contains("frole")?"role":"jk"];
+    cb.onchange=()=>{ cb.checked?set.add(cb.value):set.delete(cb.value); applyFilter(); }; });
+  const colInp=d.querySelector(".f-col"), modeSel=d.querySelector(".f-mode");
+  colInp.oninput=()=>{ F.col=colInp.value; applyFilter(); };
+  modeSel.onchange=()=>{ F.colmode=modeSel.value; applyFilter(); };
+  d.querySelector(".f-nn").oninput=e=>{ F.nn=e.target.value; applyFilter(); };
+  // 命中勾选:勾选当前可见行(可见行已满足子串规则)
+  d.querySelector(".f-hit").onclick=()=>{ if(!F.col.trim()) return;
     trs.forEach((tr,ri)=>{ if(tr.classList.contains("hide")) return;
-      const name=String(rows[ri].column??"").toLowerCase();
-      if(rmode.value==="prefix"?name.startsWith(q):name.includes(q)){
-        rows[ri]._sel=true; tr.querySelector(".rowsel").checked=true; } }); };
-  tb.querySelector(".f-apply").onclick=()=>{ const role=brole.value;
+      rows[ri]._sel=true; tr.querySelector(".rowsel").checked=true; }); };
+  // 全选 toggle:可见行存在未选→全选;已全选→全不选
+  d.querySelector(".f-all").onclick=()=>{
+    const vis=trs.map((tr,ri)=>ri).filter(ri=>!trs[ri].classList.contains("hide"));
+    const allSel=vis.length>0 && vis.every(ri=>rows[ri]._sel);
+    vis.forEach(ri=>{ rows[ri]._sel=!allSel; trs[ri].querySelector(".rowsel").checked=!allSel; }); };
+  // 勾选行批量归入角色
+  const brole=d.querySelector(".f-brole");
+  d.querySelector(".f-apply").onclick=()=>{ const role=brole.value;
     rows.forEach((r,ri)=>{ if(!r._sel) return;
       trs[ri].querySelector('select[data-key="role"]').value=role; applyRole(ri, role); }); };
   const btn=d.querySelector(".ft button");
@@ -481,8 +558,9 @@ function resolveSchema(step, env){
   const entry=CONFIRM_SCHEMAS[step];
   if(!entry) return null;
   if(!entry.variants) return {key:step, sc:entry};
-  const ph=(env.results||{}).phase, sc=entry.variants[ph];
-  return sc ? {key:`${step}:${ph}`, sc} : null;
+  const ph=(env.results||{}).phase, v=entry.variants[ph];
+  // 变体与父级合并继承 decision 等公共字段,否则确认回传丢失 step → 服务端 KeyError
+  return v ? {key:`${step}:${ph}`, sc:{...entry, ...v}} : null;
 }
 function ensureConfirm(step, path, ts){
   if(!CONFIRM_SCHEMAS[step]) return  // 触发点共用同一判空口径
