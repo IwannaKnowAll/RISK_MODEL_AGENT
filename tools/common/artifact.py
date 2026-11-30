@@ -110,7 +110,8 @@ def cli_main(step, tool, func, param_keys=None, artifact=True, input_arg=False, 
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     params = _extract_params(cfg, param_keys)
-    if input_arg:
+    
+    if input_arg: 
         params["input"] = args.input
     if fail_dir is None:
         fail_dir = "artifacts" if artifact else "errors"
