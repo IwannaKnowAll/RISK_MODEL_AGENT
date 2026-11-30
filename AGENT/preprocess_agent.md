@@ -61,12 +61,12 @@
 - 每列记录字段:file_key(所属文件)、column(原始列名)、role(枚举值,单值字符串)、join_key(连接键枚举组合)、new_name(新列名,身份/日期角色锁定为角色值)、suspect(疑似无关标记)、basis(推断依据)、source(inferred / user_modified);suspect/basis 落信封供追溯,前端不展示
 - LLM 推断参考:字段名 + 跨 run 历史确认记录(扫 artifacts/*_column_role_infer.json 取 user_confirmed=true,run_id 倒序,原始列名→role/新列名,仅取新 8 值行);确定性覆盖优先级:列名命中规范名→角色 > config target_col/month_col 命中 > data_X 字典成员→feature > LLM;LLM 输出非法/缺失/data_X 判不出 → feature,data_Y 判不出 → target;LLM 禁止输出 exclude
 - 疑似无关列:data_X 中字典不存在的列 → feature + suspect=true,确认表置顶重点提示,用户可下拉改 exclude;未配置字典时不做疑似无关标记(suspect 恒 false)
-- 确认时校验:target、month 在 data_Y 中各恰好 1 列;每文件 test_id/id_number/mobile/ds 至少其一;y_join_x 键 ≥1 且在 Y 与 X 两侧同名存在;x_join_x 键须存在于全部 data_X;feature 仅 data_X;映射后列名重复/跨 data_X 同名指标冲突校验沿用「数据规范」3
+- 确认时校验:target 在 data_Y 中恰好 1 列;month 在 data_Y 中至多 1 列,为 0 时须日期(ds)恰好 1 列(供派生月份,多余日期列改标 exclude)且无列映射为 month(防派生列撞名);每文件 test_id/id_number/mobile/ds 至少其一;y_join_x 键 ≥1 且在 Y 与 X 两侧同名存在;x_join_x 键须存在于全部 data_X;feature 仅 data_X;映射后列名重复/跨 data_X 同名指标冲突校验沿用「数据规范」3
 - 决策点:用户逐一确认或改标(角色/连接键/新列名同卡编辑),确认后生成 column_mapping 写入 config 并落库
 
 5. data_Y 必含列与划分口径(实际列名由用户指定,规范名写入 config):
 - 标签列 target:「0=好客户, 1=坏客户」
-- 月份列 month_col:格式「%Y%m」,以 data_Y 中的 month_col 列为唯一月份来源,用于划分与 PSI 月度监控
+- 月份列 month_col:格式「%Y%m」整型;data_Y 自带 month 列时以其为来源;无 month 列时由拼表前清洗(pre_join_clean)从 Y 唯一日期(ds)列派生 month 列(%Y%m 整型,如 202403),config 记 month_col="month"、month_derive_from="ds";用于划分与 PSI 月度监控
 - 划分:config「split_col」固定只能输入一个整型切分点(如 202601);month <= 切分点的样本为 base_data(基准 data),month > 切分点的样本为 test_data(对比 data);划分由宽表连接(data_join)派生写入宽表 split 列;train/test/oot 与 base_data/test_data 的派生映射待定义(见 todo_list.md)
 
 6. 连接:先各 data_X 之间按 x_join_x_keys 相互 inner join,再以 data_Y 为基表按 y_join_x_keys 连接为一张建模宽表;复合键(多列)按列列表 merge,不做字符串拼接。连接必须在所有统计量计算之前完成;此后全部工具只读宽表,不再触碰原始文件。连接键来自用户确认的连接键标记:x_join_x 键须存在于全部 data_X,y_join_x 键须存在于 data_Y 与 X 侧且 ≥1;target/month/feature/exclude 角色列作键 → 报错信封(含列名与角色)。快速预检(--precheck)先于正式连接:各 data_X 间 x_join_x 键两两匹配率,任一 <100% → 落信封 phase=precheck_pending 提示用户,不进入正式连接(决策点,不设硬阈值;用户回角色卡改标重跑,或对话明确继续后 force 跳过预检正式连接);无 x_join_x 键或仅 1 个 data_X 跳过预检。键缺失或重复匹配 → status=「invalid_data」,展示异常详情,提示用户回角色卡改标后重跑,禁止 Agent 推理 join key 候选。正式连接逐文件展示行数、未匹配行数、匹配率;匹配率<100% → 展示行数差与缺失行数占比,提示「请检查关联键」,转交用户判断是否继续(决策点,不设硬阈值、不写 config)
@@ -127,7 +127,7 @@
 - 列名映射:按 config data.column_mapping 逐文件执行改名(规范名 + 冲突后缀);后续规则匹配均基于改名后列名
 - 特殊值转 np.nan:仅对【指标】列(角色=feature,读 column_role_infer 产物,以 new_name 匹配改名后列名)执行;按「clean_rules」逐条,col_pattern(列名子串匹配)+ values(待转值列表);规则由客户输入,输入后沉淀进 config,后续流程直接调用无需重复输入。默认两条:名称带「f0」的列 [-999, -1111] 转 nan;名称带「score」的列 [0] 转 nan
 - 日期格式化:「ds_cols」(默认 [],确认时由 role=ds 列的 new_name 写入)中的日期列统一转 %Y%m%d(如 2024-10-31 → 20241031)
-- 月份不派生:month_col 以 data_Y 自带列为唯一来源(见本文件「数据规范」)
+- 月份派生:config「month_derive_from」非空(data_Y 无 month 列,确认时写入,值=ds)时,日期格式化后从该列派生 month 列(%Y%m 整型)写入 _y_clean.parquet,摘要记 month_derived:{from,n_rows};源列存在空值 → invalid_data;month_derive_from=null 时不派生,month_col 以 data_Y 自带列为来源(见本文件「数据规范」)
 - 成功不产 artifact:清洗结果写 cache/{run_id}_x_clean.parquet(X 多文件时逐文件产出,文件名含 file_key)与 cache/{run_id}_y_clean.parquet,供宽表连接(data_join)读取;清洗摘要随宽表连接(data_join)产物落库;失败信封落 errors/{run_id}_pre_join_clean.json
 
 4. 宽表连接(data_join,tools/data_join.py,预处理 Agent)

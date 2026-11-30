@@ -369,10 +369,19 @@ def confirm_roles(run_id, decisions):
         if dup:
             problems.append(f"{k}:映射后列名重复 {dup}")
     y_roles = by_file[y_key]
-    for role in ("target", "month"):
-        n = sum(r["role"] == role for r in y_roles)
-        if n != 1:
-            problems.append(f"data_Y 中 {role} 须恰好 1 列,当前 {n}")
+    n_target = sum(r["role"] == "target" for r in y_roles)
+    if n_target != 1:
+        problems.append(f"data_Y 中 target 须恰好 1 列,当前 {n_target}")
+    n_month = sum(r["role"] == "month" for r in y_roles)
+    if n_month > 1:
+        problems.append(f"data_Y 中 month 至多 1 列,当前 {n_month}")
+    if n_month == 0:
+        # month 缺省:拼表前清洗(pre_join_clean)从 Y 唯一日期(ds)列派生 month(%Y%m 整型)
+        n_ds = sum(r["role"] == "ds" for r in y_roles)
+        if n_ds != 1:
+            problems.append(f"data_Y 无 month 列时日期(ds)须恰好 1 列以派生月份,当前 {n_ds};多余日期列请改标 exclude")
+        if any(r["new_name"] == "month" for r in y_roles):
+            problems.append("data_Y 无 month 列但已有列映射为 month,与派生月份列撞名,请改新列名")
     problems += [f"{r['column']}:feature 仅 data_X 适用" for r in y_roles if r["role"] == "feature"]
     for k in x_keys:
         problems += [f"{k}.{r['column']}:{r['role']} 仅 data_Y 适用"
@@ -414,7 +423,9 @@ def confirm_roles(run_id, decisions):
     dd["x_join_x_keys"] = xk
     dd["y_join_x_keys"] = yk
     dd["target_col"] = next(r["new_name"] for r in y_roles if r["role"] == "target")
-    dd["month_col"] = next(r["new_name"] for r in y_roles if r["role"] == "month")
+    month_row = next((r for r in y_roles if r["role"] == "month"), None)
+    dd["month_col"] = month_row["new_name"] if month_row else "month"
+    dd["month_derive_from"] = None if month_row else "ds"  # 非空=拼表前清洗从该列派生 month(%Y%m 整型)
     dd["ds_cols"] = sorted({r["new_name"] for r in rows if r["role"] == "ds"})
     dd["exclude_cols"] = sorted({r["new_name"] for r in rows if r["role"] == "exclude"})
     dd["feature_cols"] = None  # null=剩余全量
