@@ -17,7 +17,7 @@ class PreprocessAgent(BaseTool):
         "properties": {
             "step": {"type": "string", "enum": ["data_peek", "column_role_infer", "pre_join_clean", "data_join"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "config": {"type": "string", "description": "配置文件路径,默认 config/default_config.json"},
+            "config": {"type": "string", "description": "配置文件路径,默认 run 级 config/runs/{run_id}.json"},
             "input": {"type": "string", "description": "data_peek 专用:待窥探文件的实际路径(CSV/Parquet),一次一文件,路径由用户在对话中提供"},
         },
         "required": ["step", "run_id"],
@@ -26,7 +26,7 @@ class PreprocessAgent(BaseTool):
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
-        cfg = p.get("config", "config/default_config.json")
+        cfg = p.get("config")
         if step == "data_peek":
             if not p.get("input"):
                 return json.dumps({"status": "error", "error": {

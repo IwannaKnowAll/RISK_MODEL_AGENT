@@ -5,6 +5,7 @@
     "dict_desc_col": null,
     "data_x": "data/data_x.parquet",
     "data_y": "data/data_y.parquet",
+    "column_mapping": {},
     "join_keys": [
       "cust_no"
     ],

@@ -17,7 +17,7 @@ class ModelingAgent(BaseTool):
         "properties": {
             "step": {"type": "string", "enum": ["bayes_search", "hyperparam_choose", "model_train_eval"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "config": {"type": "string", "description": "配置文件路径,默认 config/default_config.json"},
+            "config": {"type": "string", "description": "配置文件路径,默认 run 级 config/runs/{run_id}.json"},
         },
         "required": ["step", "run_id"],
     }
@@ -25,7 +25,7 @@ class ModelingAgent(BaseTool):
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
-        cfg = p.get("config", "config/default_config.json")
+        cfg = p.get("config")
         if step == "bayes_search":
             return run_tool("tools/bayes_search.py", run_id, cfg)
         if step == "hyperparam_choose":

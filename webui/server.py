@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 from agents.main_agent import build_main_agent
+from agents.tool_runner import ensure_run_config
 from agents.trace import append_event, read_trace
 from main import LLM_config
 from tools.common.io_utils import new_run_id
@@ -37,6 +38,7 @@ STATE = {
     "busy": False,       # 一轮进行中标志
     "bot": None,         # 主 Agent 实例,首轮惰性装配
 }
+ensure_run_config(STATE["run_id"])  # 起 run 复制 default 创建 run 级 config,本 run 全部工具统一读取
 LOCK = threading.Lock()
 SUBSCRIBERS = []         # SSE 订阅队列列表
 LOOP = None              # 事件循环引用,工作线程经 call_soon_threadsafe 投递
