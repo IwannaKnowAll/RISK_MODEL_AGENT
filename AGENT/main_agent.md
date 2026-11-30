@@ -20,6 +20,7 @@
 
 【决策点结构化确认契约】
 
+- 调度纪律(通用,覆盖 AGENTS.md 命名注册表全部标注「用户确认」的步骤,新增决策点自动适用):决策步成功信封 results.user_confirmed=false → 立即停止调度,只向用户呈现 summary 摘要并提示在确认卡完成确认;禁止自行填写或代填 decisions 内容,禁止抢跑任何下游步骤,禁止把 pending 字段(如 column_mapping={})解读为「工作未完成」而自行补做;确认写回 user_confirmed=true 后再按 WORKFLOW 继续。column_role_infer 阶段B(phase=roles)由 server 在阶段A 确认后固定续接,主 Agent 禁自调
 - 交互位置统一事实源:webui 对话列嵌入通用确认卡(schema 驱动渲染器,全决策点复用,新增决策点仅加 schema 配置,见 webui/static/index.html CONFIRM_SCHEMAS);终端入口仍自然语言
 - 触发:webui 见决策步成功信封渲染确认卡;column_role_infer / var_select 读自身信封,hyperparam_choose 读 bayes_search 信封 trials;column_role_infer 按信封 results.phase 渲染——mapping_pending 映射卡、roles_pending 可编辑角色卡(搜索/规则筛选/批量归入角色),confirmed 收起
 - 回传:用户确认经 /api/chat 提交消息「[CONFIRM] {"step":<决策步英文名>,"decisions":{...}}」;webui server 识别 [CONFIRM] 前缀结构化分流——校验 decisions → 写 run 级 config(config/runs/{run_id}.json)→ 更新信封(改标 source=user_modified、user_confirmed=true),不进主 Agent LLM、不得当自然语言解读;column_role_infer 阶段A 确认后 server 直接续调预处理 Agent 产阶段B 推断表(固定续接);终端入口自然语言确认仍由主 Agent 解析交工具 Agent

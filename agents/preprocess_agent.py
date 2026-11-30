@@ -56,7 +56,7 @@ def _status_line(out, status, summary, exit_code):
 
 @register_tool("preprocess_agent")
 class PreprocessAgent(BaseTool):
-    description = "预处理 Agent:阶段一数据接入。step=data_peek 数据窥探(必传 input=文件实际路径,一次一文件,多文件分别调用);step=column_role_infer 列角色推断(两阶段:phase=mapping 列名规范化确认卡(默认)/phase=roles 角色推断表,mode=infer 内部 LLM 推断(默认)/mode=manual 用户人工指定空表;均需用户确认);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,不落artifact);step=data_join 宽表连接"
+    description = "预处理 Agent:阶段一数据接入。step=data_peek 数据窥探(必传 input=文件实际路径,一次一文件,多文件分别调用);step=column_role_infer 列角色推断(两阶段:phase=mapping 列名规范化确认卡(默认)/phase=roles 角色推断表,mode=infer 内部 LLM 推断(默认)/mode=manual 用户人工指定空表;均需用户确认,返回 pending 信封后停止调度等确认卡,禁止自行填写映射/角色或抢跑下游);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,不落artifact);step=data_join 宽表连接"
     parameters = {
         "type": "object",
         "properties": {
