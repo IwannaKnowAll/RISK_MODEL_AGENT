@@ -73,10 +73,13 @@ def _history_ref(run_id):
     return ref
 
 
-def _status_line(out, status, summary, exit_code):
-    """单行 JSON 状态,与 run_tool 返回同口径(供主 Agent 与前端 maybeConfirm 解析)"""
-    return json.dumps({"out": out, "status": status, "summary": summary, "exit_code": exit_code},
-                      ensure_ascii=False)
+def _status_line(out, status, summary, exit_code, error=None):
+    """单行 JSON 状态,与 run_tool 返回同口径(供主 Agent 与前端 maybeConfirm 解析);
+    失败时附 error:{code,message,hint},主 Agent 无需另读信封即可定位错因"""
+    line = {"out": out, "status": status, "summary": summary, "exit_code": exit_code}
+    if error:
+        line["error"] = error
+    return json.dumps(line, ensure_ascii=False)
 
 #============== function 注册 ===============
 
@@ -149,7 +152,7 @@ class PreprocessAgent(BaseTool):
                    if isinstance(e, BusinessError)
                    else {"code": 2, "message": str(e), "hint": "检查数据窥探产物与 config 后重跑本步"})
             out = write_artifact(run_id, STEP, TOOL_NAME, params, "error", error=err)
-            return _status_line(out, "error", {}, 2)
+            return _status_line(out, "error", {}, 2, err)
         out = write_artifact(run_id, STEP, TOOL_NAME, params, "success", results=results, summary=summary)
         return _status_line(out, "success", summary, 0)
 
@@ -208,16 +211,25 @@ class PreprocessAgent(BaseTool):
         return results, summary
 
     def _load_dict(self, cfg):
-        """读指标字典 {指标名:中文含义};列名键缺失 → missing_param"""
+        """读指标字典 {指标名:中文含义};字典可选:dict_name_col/dict_desc_col 未配置 → 空字典,
+        data_X 列不作疑似无关标记。配置了列名则 dict_file 必须存在且含该两列"""
         d = cfg["data"]
         if not d.get("dict_name_col") or not d.get("dict_desc_col"):
-            raise BusinessError("config 缺少 dict_name_col/dict_desc_col",
-                                "指定指标字典的指标名列与中文含义列后重跑", code="missing_param")
+            return {}
         p = Path(d["dict_file"])
         if not p.exists():
-            raise BusinessError(f"指标字典不存在:{p}", "确认 config data.dict_file 路径")
+            raise BusinessError(f"指标字典不存在:{p}",
+                                "确认 config data.dict_file 路径;或清空 dict_name_col/dict_desc_col 跳过字典",
+                                code="missing_param")
+        name_col, desc_col = d["dict_name_col"], d["dict_desc_col"]
         with open(p, newline="", encoding="utf-8") as f:
-            return {r[d["dict_name_col"]]: r[d["dict_desc_col"]] for r in csv.DictReader(f)}
+            reader = csv.DictReader(f)
+            missing = [c for c in (name_col, desc_col) if c not in (reader.fieldnames or [])]
+            if missing:
+                raise BusinessError(f"指标字典缺少列:{missing}",
+                                    f"确认 dict_name_col/dict_desc_col;字典实际列:{reader.fieldnames}",
+                                    code="invalid_param")
+            return {r[name_col]: r[desc_col] for r in reader}
 
     def _infer_roles(self, cfg, files, y_key, dict_map, hist):
         """通路1:内部 LLM 总结列名规则 + 逐列语义归属(基于原始列名,参考跨 run 历史确认记录),
@@ -236,7 +248,7 @@ class PreprocessAgent(BaseTool):
                 desc = dict_map.get(orig)
                 h = hist.get(orig)
                 lines.append(f"{k}({side}) | 列名={orig} | dtype={dtype} | 样本={sample!r} | "
-                             + (f"字典含义={desc}" if desc else "字典缺失")
+                             + (f"字典含义={desc}" if desc else ("无字典" if not dict_map else "字典缺失"))
                              + (f" | 历史确认={h['role']}(新列名 {h['new_name']})" if h else ""))
         prompt = (
             "你是金融信贷风控数据管家。下面是各输入文件的列清单(原始列名/类型/首行样本/指标字典含义/跨 run 历史确认记录)。\n"
@@ -284,7 +296,7 @@ class PreprocessAgent(BaseTool):
                     role, basis = "feature", "target/month 仅 data_Y 适用,兜底指标"
                 elif is_y and role == "feature":
                     role, basis = "target", "feature 仅 data_X 适用,兜底标签"
-                suspect = (not is_y) and role == "feature" and not in_dict
+                suspect = (not is_y) and role == "feature" and not in_dict and bool(dict_map)
                 rows.append({"file_key": k, "column": orig, "role": role, "join_key": "not_key",
                              "new_name": _default_new_name(orig, role),
                              "suspect": suspect, "basis": basis, "source": "inferred"})

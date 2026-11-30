@@ -50,9 +50,13 @@ def write_artifact(run_id, step, tool, params, status, results=None, summary=Non
     return str(out)
 
 
-def print_status(out, status, summary):
-    """stdout 只打印一行 JSON 状态,供 AGENT 解析(工具调用协议 4.3)"""
-    print(json.dumps({"out": out, "status": status, "summary": summary}, ensure_ascii=False))
+def print_status(out, status, summary, error=None):
+    """stdout 只打印一行 JSON 状态,供 AGENT 解析(工具调用协议 4.3);
+    失败时附 error:{code,message,hint},主 Agent 无需另读信封即可定位错因"""
+    line = {"out": out, "status": status, "summary": summary}
+    if error:
+        line["error"] = error
+    print(json.dumps(line, ensure_ascii=False))
 
 
 def read_latest(run_id, step, out_dir="artifacts"):
@@ -126,16 +130,16 @@ def cli_main(step, tool, func, param_keys=None, artifact=True, input_arg=False, 
         results, summary = (func(cfg, args.run_id, args.input, **sw_kwargs) if input_arg
                             else func(cfg, args.run_id, **sw_kwargs))
     except (NotImplementedError, ImportError) as e:
+        err = {"code": 3, "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"}
         out = write_artifact(args.run_id, step, tool, params=params, status="tool_missing",
-                             error={"code": 3, "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},
-                             out_dir=fail_dir)
-        print_status(out, "tool_missing", {})
+                             error=err, out_dir=fail_dir)
+        print_status(out, "tool_missing", {}, err)
         sys.exit(3)
     except InvalidDataError as e:
+        err = {"code": e.code, "message": e.message, "hint": e.hint}
         out = write_artifact(args.run_id, step, tool, params=params, status="invalid_data",
-                             error={"code": e.code, "message": e.message, "hint": e.hint},
-                             out_dir=fail_dir)
-        print_status(out, "invalid_data", {})
+                             error=err, out_dir=fail_dir)
+        print_status(out, "invalid_data", {}, err)
         sys.exit(4)
     except Exception as e:
         err = ({"code": e.code, "message": e.message, "hint": e.hint}
@@ -143,7 +147,7 @@ def cli_main(step, tool, func, param_keys=None, artifact=True, input_arg=False, 
                else {"code": 2, "message": str(e), "hint": "检查输入数据与 config 后重跑本步"})
         out = write_artifact(args.run_id, step, tool, params=params, status="error",
                              error=err, out_dir=fail_dir)
-        print_status(out, "error", {})
+        print_status(out, "error", {}, err)
         sys.exit(2)
     if artifact:
         out = write_artifact(args.run_id, step, tool, params=params, status="success",

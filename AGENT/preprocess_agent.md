@@ -29,7 +29,7 @@
 【数据规范】
 
 1. 三类输入文件(路径与列名在 config 指定):
-- 指标字典 dict_file(CSV):含「指标名列」「中文含义列」两列,实际列名由用户指定。用途:全流程展示中文含义 + 校验——data_X 中未出现在字典的列自动标记「疑似无关列」,供列角色推断参考
+- 指标字典 dict_file(CSV,可选):含「指标名列」「中文含义列」两列,实际列名由用户指定。用途:全流程展示中文含义 + 校验——data_X 中未出现在字典的列自动标记「疑似无关列」,供列角色推断参考。dict_name_col/dict_desc_col 未配置(null)视为无字典,跳过字典校验与疑似无关标记;配置了列名则 dict_file 必须存在且含该两列
 - 指标文件 data_X(CSV/Parquet,支持多个):config data.data_x 为文件路径列表;每文件一行一个样本
 - 标签文件 data_Y(CSV/Parquet,仅一个):含关联键、标签列、月份列
 
@@ -60,7 +60,7 @@
 - 连接键标记 join_key:枚举 not_key(默认)/ x_join_x / y_join_x / x_join_x+y_join_x(组合);x_join_x=各 data_X 之间按该键相互连接,y_join_x=data_Y 与 data_X 按该键连接;仅 test_id/id_number/mobile/ds 角色可标连接键,target/month/feature/exclude 强制 not_key,传入连接键报错
 - 每列记录字段:file_key(所属文件)、column(原始列名)、role(枚举值,单值字符串)、join_key(连接键枚举组合)、new_name(新列名,身份/日期角色锁定为角色值)、suspect(疑似无关标记)、basis(推断依据)、source(inferred / user_modified);suspect/basis 落信封供追溯,前端不展示
 - LLM 推断参考:字段名 + 跨 run 历史确认记录(扫 artifacts/*_column_role_infer.json 取 user_confirmed=true,run_id 倒序,原始列名→role/新列名,仅取新 8 值行);确定性覆盖优先级:列名命中规范名→角色 > config target_col/month_col 命中 > data_X 字典成员→feature > LLM;LLM 输出非法/缺失/data_X 判不出 → feature,data_Y 判不出 → target;LLM 禁止输出 exclude
-- 疑似无关列:data_X 中字典不存在的列 → feature + suspect=true,确认表置顶重点提示,用户可下拉改 exclude
+- 疑似无关列:data_X 中字典不存在的列 → feature + suspect=true,确认表置顶重点提示,用户可下拉改 exclude;未配置字典时不做疑似无关标记(suspect 恒 false)
 - 确认时校验:target、month 在 data_Y 中各恰好 1 列;每文件 test_id/id_number/mobile/ds 至少其一;y_join_x 键 ≥1 且在 Y 与 X 两侧同名存在;x_join_x 键须存在于全部 data_X;feature 仅 data_X;映射后列名重复/跨 data_X 同名指标冲突校验沿用「数据规范」3
 - 决策点:用户逐一确认或改标(角色/连接键/新列名同卡编辑),确认后生成 column_mapping 写入 config 并落库
 
