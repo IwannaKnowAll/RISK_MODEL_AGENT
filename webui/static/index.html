@@ -122,7 +122,10 @@
   /* 连接键复选下拉:Not Key 与 X/Y join X 互斥 */
   .cfcard .jk { position:relative; display:inline-block; }
   .cfcard .jkbtn { font:inherit; font-size:12px; padding:1px 6px; border:1px solid var(--line);
-                   border-radius:4px; background:#fff; cursor:pointer; }
+                   border-radius:4px; background:#fff; cursor:pointer; max-width:130px; }
+  /* 文本内嵌 span 承载:单行不换行,超宽框内双向滚动,按钮外宽封顶 130 */
+  /* 高 27=19 文本行+8 横滚条:出滚与否两态等高,行高不跳变 */
+  .cfcard .jkbtn .jktext { display:block; overflow:auto; white-space:nowrap; line-height:19px; height:27px; }
   .cfcard .jkbtn:disabled { opacity:.5; cursor:not-allowed; }
   .cfcard .jkpanel { display:none; position:absolute; left:0; top:100%; z-index:5; background:#fff;
                      border:1px solid var(--line); border-radius:4px; padding:4px 8px; white-space:nowrap; }
@@ -425,7 +428,7 @@ function rolesCard(key, env, sc, ts){
       +`<td><input type="checkbox" class="rowsel" data-ri="${ri}"></td>`
       +`<td>${esc(r.file_key)}</td><td>${esc(r.column)}</td>`
       +`<td><select data-ri="${ri}" data-key="role">${r.role==null?'<option value="" selected>(待填)</option>':""}${roleOptHTML(r.role)}</select></td>`
-      +`<td><div class="jk" data-ri="${ri}"><button type="button" class="jkbtn"${locked?"":" disabled"}>${esc(jkLabel(jk))}</button>`
+      +`<td><div class="jk" data-ri="${ri}"><button type="button" class="jkbtn"${locked?"":" disabled"}><span class="jktext">${esc(jkLabel(jk))}</span></button>`
       +`<div class="jkpanel">`
       +[["x_join_x","X join X"],["y_join_x","Y join X"],["not_key","Not Key"]].map(([k,zh])=>`<label><input type="checkbox" class="jkopt" data-jk="${k}"${jk.includes(k)?" checked":""}>${zh}</label>`).join("")
       +`</div></div></td>`
@@ -465,7 +468,7 @@ function rolesCard(key, env, sc, ts){
     panel.querySelector('[data-jk="y_join_x"]').checked=r.join_key.includes("y_join_x");
     panel.querySelector('[data-jk="not_key"]').checked=r.join_key==="not_key";
     const btn=box.querySelector(".jkbtn");
-    btn.textContent=jkLabel(r.join_key); btn.disabled=!KEY_ROLES.includes(r.role);
+    btn.querySelector(".jktext").textContent=jkLabel(r.join_key); btn.disabled=!KEY_ROLES.includes(r.role);
     applyFilter();
   }
   // 角色变更联动:身份/日期锁新列名=角色值;其他角色默认原始列名且强制 Not Key
