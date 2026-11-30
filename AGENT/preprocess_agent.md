@@ -3,7 +3,7 @@
 【职责边界】
 
 - 数据窥探(data_peek):调用 tools/csv_peek.py;对每个输入文件单独执行,结果按 file_key 合并进同一信封
-- 列角色推断(column_role_infer):必须环节,不提供跳过选项;两阶段决策点——阶段A 列名规范化(用户逐文件将原始列名映射为规范名),阶段B 逐文件推断每列角色(6 值封闭枚举:身份 id / 标签 label / 月份 month / 日期 date / 指标 feature / 无关 exclude);data_X 中字典不存在的列标记「疑似无关列」;用户逐一确认后写入 config 并落库。本步骤无计算
+- 列角色推断(column_role_infer):必须环节,不提供跳过选项;两阶段决策点——阶段A 列名规范化(用户逐文件将原始列名映射为规范名,独立映射确认卡),阶段B 逐文件推断每列角色(6 值封闭枚举:身份 id / 标签 target / 月份 month / 日期 date / 指标 feature / 无关 exclude);双通路——通路1 预处理 Agent 内部 LLM 语义推断(默认,预填进可编辑确认卡),通路2 用户人工指定(mode=manual 空表,搜索/规则筛选批量归入角色),两通路可组合;data_X 中字典不存在的列标记「疑似无关列」;用户确认后写入 run 级 config 并落库。本步骤无计算(LLM 仅做语义归属,禁止数值计算)
 - 拼表前清洗(pre_join_clean):调用 tools/data_clean.py;先执行列名映射(config data.column_mapping);仅对【指标】列按 clean_rules 将特殊值转 np.nan(规则由客户输入,输入后沉淀进 config,后续流程直接调用无需重复输入);date 日期列转 %Y%m%d;月份不派生,month_col 以 data_Y 自带列为唯一来源。成功不产 artifact,清洗结果写 cache/{run_id}_x_clean.parquet(X 多文件时逐文件产出)与 _y_clean.parquet;失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
 - 宽表连接(data_join):调用 tools/data_join.py,读取拼表前清洗(pre_join_clean)后的 cache 文件;以 data_Y 为基表,各 data_X 按 config 列表顺序依次 inner join 为一张建模宽表;关联键来自列角色推断并经用户确认;键缺失或重复匹配 → 征得用户同意后推理 join key 候选,候选必须经用户确认后才能用于连接;按 config split_col 整型切分点与 month_col 派生划分(month <= 切分点 → base_data,month > 切分点 → test_data);清洗摘要随本步产物落库
 - 呈现数据体检摘要(行数、base_data/test_data 样本量、各月样本量、坏率)
@@ -33,9 +33,9 @@
 - 标签文件 data_Y(CSV/Parquet,仅一个):含关联键、标签列、月份列
 
 2. 列名规范化(column_role_infer 阶段A):
-- 规范名仅 5 个:date(日期)/ id_no(身份证)/ phone(手机号)/ name(姓名)/ month(月份);代码与 config 用英文名,回答用户用「中文名(英文名)」
+- 规范名仅 5 个:date(日期)/ id_number(身份证)/ mobile(手机号)/ user_name(姓名)/ month(月份);代码与 config 用英文名,回答用户用「中文名(英文名)」
 - 用户基于数据窥探(data_peek)结果,逐文件将原始列名映射为规范名;指标列与标签列不改名(同名冲突后缀除外)
-- 约束:每个文件(含 data_Y)的 date/id_no/phone 列均可缺失,但不可三者同时缺失;校验失败 → 提示用户补列或终止
+- 约束:每个文件(含 data_Y)的 date/id_number/mobile 列均可缺失,但不可三者同时缺失;校验失败 → 提示用户补列或终止
 - month 仅 data_Y 适用(月份唯一来源);data_X 中的月份类列推断为无关
 - 映射持久化:写入 config data.column_mapping,结构 {file_key: {原始列名: 新列名}};拼表前清洗(pre_join_clean)直接读取执行,无需重复输入
 
@@ -47,8 +47,8 @@
 
 | 枚举值 | 中文名 | 出现文件 | 确认后 config 落点 | 判定依据(无计算,仅 peek/字典/config 比对) |
 |---|---|---|---|---|
-| id | 身份（关联键） | X / Y | id_cols;is_join_key=true 者另写 join_keys | 命中 config join_keys/id_cols;规范名 id_no/phone/name;列名含 id/cust 等 |
-| label | 标签 | 仅 Y | target_col | 命中 config target_col;preview 取值仅 0/1 |
+| id | 身份（关联键） | X / Y | id_cols;is_join_key=true 者另写 join_keys | 命中 config join_keys/id_cols;规范名 id_number/mobile/user_name;列名含 id/cust 等 |
+| target | 标签 | 仅 Y | target_col | 命中 config target_col;preview 取值仅 0/1 |
 | month | 月份 | 仅 Y | month_col | 命中 config month_col;规范名 month;int 形如 %Y%m |
 | date | 日期 | X / Y | date_cols | 规范名 date;dtype 日期或列名含 date/日期/时间 |
 | feature | 指标 | 仅 X | feature_cols(null=剩余全量) | 列名存在于指标字典 |
@@ -56,7 +56,7 @@
 
 - 每列记录字段:file_key(所属文件)、column(列名)、role(枚举值)、is_join_key(仅 role=id 有意义,true 表示参与连接)、suspect(疑似无关标记)、basis(推断依据)、source(inferred / user_modified)
 - 疑似无关列:data_X 中字典不存在的列 → 候选 exclude + suspect=true,确认表置顶重点提示
-- 确认时校验:label、month 在 data_Y 中各恰好 1 列;is_join_key=true 的列在 X/Y 两侧同名存在且 ≥1;判不出的列候选 exclude+suspect,不默认入模,交用户裁决
+- 确认时校验:target、month 在 data_Y 中各恰好 1 列;is_join_key=true 的列在 X/Y 两侧同名存在且 ≥1;判不出的列候选 exclude+suspect,不默认入模,交用户裁决
 - 决策点:用户逐一确认或改标,确认后写入 config 并落库
 
 5. data_Y 必含列与划分口径(实际列名由用户指定,规范名写入 config):
@@ -78,7 +78,7 @@
     "data_y": "data/data_y.parquet",
     "column_mapping": {},
     "join_keys": ["cust_no"],
-    "target_col": "label",
+    "target_col": "target",
     "split_col": 202601,
     "month_col": "month",
     "id_cols": ["cust_no"],
@@ -107,10 +107,13 @@
 
 2. 列角色推断(column_role_infer,预处理 Agent,无计算)
 - 必须环节,不提供跳过选项;输入:数据窥探(data_peek)信封 + 指标字典 + config
-- 阶段A 列名规范化:逐文件呈现列清单 → 用户将原始列名映射为规范名(仅 date/id_no/phone/name/month 五个;指标列与标签列不改名)→ 校验每文件 date/id_no/phone 至少其一 → 映射写入 config data.column_mapping
+- 阶段A 列名规范化:逐文件呈现列清单 → 用户将原始列名映射为规范名(仅 date/id_number/mobile/user_name/month 五个;指标列与标签列不改名)→ 校验每文件 date/id_number/mobile 至少其一 → 映射写入 run 级 config data.column_mapping
 - 同名指标冲突:列出冲突列与所属文件 → 用户标注后缀或终止(invalid_data);后缀并入 column_mapping 持久化,产物记录处理依据
-- 阶段B 角色推断:逐文件推断 6 值枚举(见「数据规范」4),呈现「列角色推断表」(列名、所属文件、推断角色、依据);data_X 中字典不存在的列标「疑似无关列」(exclude+suspect)置顶
-- 决策点:阶段A 映射确认、冲突后缀标注、阶段B 角色逐一确认或改标;确认后写入 config 并落库,改标记录 source=user_modified
+- 阶段B 角色推断(双通路):通路1(默认)预处理 Agent 内部 LLM 先分析总结列名规则(前缀类/包含类/语义类),按字典语义 + peek 预览 + config 比对将每列归属 6 值枚举(见「数据规范」4),每条附 basis;通路2 mode=manual 产空角色表(role=null 待填),用户搜索/规则筛选(前缀/包含子串批量命中)勾选后批量归入角色;通路1 结果预填进可编辑确认卡,用户可再按通路2 调整补填;用户明确「我自己填」时仅走通路2;无论哪条通路最终产物一致
+- 疑似无关列:data_X 中字典不存在的列标 exclude+suspect=true,确认表置顶;判不出的列不默认入模
+- 决策点:阶段A 映射确认(独立映射卡)、冲突后缀标注、阶段B 角色逐一确认或改标(可编辑角色卡);确认后写入 run 级 config 并落库,改标记录 source=user_modified
+- 确认写入:run 级 config config/runs/{run_id}.json(起 run 时复制 default_config.json 创建,本 run 全部工具统一读取),不改 default_config.json;[CONFIRM] 回传由 webui server 结构化分流(校验+写 config+更新信封),不进主 Agent LLM;阶段A 确认后 server 直接续调预处理 Agent 产阶段B 推断表(固定续接,不经主 Agent)
+- 信封阶段:results.phase=mapping_pending(阶段A 待确认)/ roles_pending(阶段B 待确认)/ confirmed(全部确认);前端按 phase 渲染映射卡或角色卡
 - 产物:{run_id}_column_role_infer.json(列名映射 + 列角色表 + 依据)
 
 3. 拼表前清洗(pre_join_clean,tools/data_clean.py,预处理 Agent)

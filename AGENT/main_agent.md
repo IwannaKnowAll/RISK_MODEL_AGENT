@@ -21,10 +21,11 @@
 【决策点结构化确认契约】
 
 - 交互位置统一事实源:webui 对话列嵌入通用确认卡(schema 驱动渲染器,全决策点复用,新增决策点仅加 schema 配置,见 webui/static/index.html CONFIRM_SCHEMAS);终端入口仍自然语言
-- 触发:webui 见决策步成功信封渲染确认卡;column_role_infer / var_select 读自身信封,hyperparam_choose 读 bayes_search 信封 trials
-- 回传:用户确认经 /api/chat 提交消息「[CONFIRM] {"step":<决策步英文名>,"decisions":{...}}」;主 Agent 解析 JSON 按 step 交对应工具 Agent 写 config/落库,改标记录 source=user_modified;不得把 [CONFIRM] 消息当自然语言解读
-- decisions 形状:column_role_infer={column_roles:[{file_key,column,role,is_join_key,source}]};var_select={selected:[...],dropped:[{feature,reason}]};hyperparam_choose={trial_id,chosen_params}
-- 信封 results 键契约:column_role_infer={column_mapping,column_roles:[{file_key,column,role,is_join_key,suspect,basis,source}]};var_select={selected,dropped,user_confirmed};bayes_search={best_params,trials:[{trial_id,params,metrics:{train_auc,test_auc,test_ks,gap}}],study}
+- 触发:webui 见决策步成功信封渲染确认卡;column_role_infer / var_select 读自身信封,hyperparam_choose 读 bayes_search 信封 trials;column_role_infer 按信封 results.phase 渲染——mapping_pending 映射卡、roles_pending 可编辑角色卡(搜索/规则筛选/批量归入角色),confirmed 收起
+- 回传:用户确认经 /api/chat 提交消息「[CONFIRM] {"step":<决策步英文名>,"decisions":{...}}」;webui server 识别 [CONFIRM] 前缀结构化分流——校验 decisions → 写 run 级 config(config/runs/{run_id}.json)→ 更新信封(改标 source=user_modified、user_confirmed=true),不进主 Agent LLM、不得当自然语言解读;column_role_infer 阶段A 确认后 server 直接续调预处理 Agent 产阶段B 推断表(固定续接);终端入口自然语言确认仍由主 Agent 解析交工具 Agent
+- 通路2 触发:用户明确「我自己填」→ 主 Agent 调 preprocess_agent(step=column_role_infer, mode=manual) 产空角色表;默认通路1 由预处理 Agent 内部 LLM 推断,主 Agent 只调度不推断
+- decisions 形状:column_role_infer 阶段A={column_mapping:{file_key:{原始列名:新列名}}},阶段B={column_roles:[{file_key,column,role,is_join_key,source}]}(server 按 decisions 键区分阶段);var_select={selected:[...],dropped:[{feature,reason}]};hyperparam_choose={trial_id,chosen_params}
+- 信封 results 键契约:column_role_infer={phase,column_mapping,column_roles:[{file_key,column,role,is_join_key,suspect,basis,source}],user_confirmed};var_select={selected,dropped,user_confirmed};bayes_search={best_params,trials:[{trial_id,params,metrics:{train_auc,test_auc,test_ks,gap}}],study}
 
 【角色风格】
 
