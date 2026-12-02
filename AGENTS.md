@@ -32,7 +32,7 @@
   |---|---|---|---|
   | 数据窥探 | data_peek | 预处理 | artifact |
   | 列角色推断 | column_role_infer | 预处理(用户确认) | artifact |
-  | 拼表前清洗 | pre_join_clean | 预处理 | 成功不产 artifact:cache/{run_id}_x_clean.parquet、_y_clean.parquet,摘要随宽表连接落库;失败信封落 errors/ |
+  | 拼表前清洗 | pre_join_clean | 预处理 | 成功不产 artifact:cache/{run_id}_x_clean_<file_key>.parquet(逐 X 文件)、_y_clean.parquet,摘要随宽表连接落库;失败信封落 errors/ |
   | 宽表连接 | data_join | 预处理 | artifact + data/{run_id}_joined.parquet |
   | 缺失单一值统计 | missing_single_stats | 统计 | artifact |
   | IV衰减率统计 | iv_decay_stats | 统计 | artifact |
@@ -48,6 +48,14 @@
   | 正式建模评估 | model_train_eval | 建模 | artifact |
   | 模型保存 | model_save | 建模 | artifact + models/{run_id}_model.txt |
   | 最终报告 | final_report | 分析 | artifact(占位:schema 细节待定义,见 todo_list.md) |
+
+2.5 通用工具事实源(不入 WORKFLOW)
+
+- 所有 Agent 可根据语义理解调用,不固定于某 WORKFLOW、不作任何步骤的上游依赖;脚本位于 tools/common/**.py(通用工具目录)
+
+  | 中文名 | 英文名 | 脚本 | 产物形态 |
+  |---|---|---|---|
+  | 文件清单 | list_files | tools/common/list_files.py | 不落库,仅文字输出(Markdown 表:文件名/层级/绝对路径) |
 
 3. 绝对不可违反的规则
 
