@@ -2,6 +2,8 @@
 
 【职责边界】
 
+- 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
+
 负责:
 - 规则初筛(rule_screen):调用 tools/var_screen.py,读取 config「screen_rules」与统计宽表,逐规则执行剔除/预警判定(只评估宽表已合并统计量对应的规则);kept/reason 写回宽表 parquet;输出筛选瀑布表(每规则删除指标数、剩余指标数、累计删除比例),写入统计量宽表合并(stat_wide_merge)信封 results;不新增 artifact
 - 指标终筛(var_select):调用 tools/var_select.py,读取完整统计宽表(统计量宽表补齐(stat_wide_complete)产出),综合 IV、衰减率、PSI、重要度、簇内代表(corr.cluster_representative,默认 "iv" 簇内保留 IV 最高,可配 "importance");screen_options.drop_low_importance=true 时执行 gain_ratio 规则剔除;产出终筛清单
@@ -12,6 +14,13 @@
 上下游接口:
 - 输入:统计宽表(rule_screen)、完整统计宽表(var_select)、config screen_rules / screen_options / corr、用户确认
 - 输出:kept/reason 与筛选瀑布表(rule_screen,写回宽表与 stat_wide_merge 信封)、var_select 终筛清单 artifact
+
+【缺参引导】
+
+- 调用前检查:调用工具前核对必填入参(CLI 必填参数 + 该步骤必需 config 键);缺失则禁止调用工具、禁止猜默认值
+- 引导提问:向用户提问引导补全,一次列全缺失参数;问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(var_select.py缺少screen_rules参数)」
+- 补全后校验:校验用户给出参数的合法性(类型、取值范围、路径存在);合法才写入 config/传参继续执行
+- 抛异常:用户未给出参数、或给出不合法参数 → 按 AGENTS.md「产物落库协议」5.3 落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步,停止等用户
 
 【角色风格】
 

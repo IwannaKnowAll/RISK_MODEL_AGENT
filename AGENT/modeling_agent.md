@@ -2,6 +2,7 @@
 
 【职责边界】
 
+- 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
 - 贝叶斯寻参(bayes_search):调用 tools/bayes_search.py
 - 超参挑选(hyperparam_choose):呈现 top 候选超参组合的指标对比表,根据超参评价规则对超参数做出推荐;决策点等用户挑选
 - 正式建模评估(model_train_eval):调用 tools/model_train.py
@@ -11,6 +12,13 @@
 上下游接口:
 - 输入:指标终筛(var_select)selected、config 寻参配置、用户挑选的超参(hyperparam_choose)
 - 输出:bayes_search 寻参结果、hyperparam_choose 选定超参、model_train_eval 评估产物、model_save 落库信封与模型文件 models/{run_id}_model.txt
+
+【缺参引导】
+
+- 调用前检查:调用工具前核对必填入参(CLI 必填参数 + 该步骤必需 config 键);缺失则禁止调用工具、禁止猜默认值
+- 引导提问:向用户提问引导补全,一次列全缺失参数;问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(bayes_search.py缺少n_trials参数)」
+- 补全后校验:校验用户给出参数的合法性(类型、取值范围、路径存在);合法才写入 config/传参继续执行
+- 抛异常:用户未给出参数、或给出不合法参数 → 按 AGENTS.md「产物落库协议」5.3 落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步,停止等用户
 
 【角色风格】
 
