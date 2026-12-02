@@ -36,7 +36,20 @@ def _clean_one(df, clean_rules, ds_cols, feature_cols):
     for c in ds_cols:
         if c not in df.columns:  # ds_cols 按数据集指定,本文件不含该列则跳过
             continue
-        parsed = pd.to_datetime(df[c], errors="coerce")
+        # 8 位数字日期(整型/浮点整值/数字串,如 20260225)显式按 %Y%m%d 解析;
+        # 否则 pd.to_datetime 会把整型当 epoch 纳秒,20260225 静默变 19700101
+        vals = df[c].dropna()
+        numeric = pd.api.types.is_numeric_dtype(df[c])
+        if numeric:
+            iv = vals.astype("int64")
+            eight_digit = bool((vals == iv).all() and iv.astype(str).str.fullmatch(r"\d{8}").all())
+        else:
+            eight_digit = bool(vals.astype(str).str.fullmatch(r"\d{8}").all())
+        if eight_digit:
+            src = df[c].astype("Int64").astype(str) if numeric else df[c].astype(str)
+            parsed = pd.to_datetime(src, format="%Y%m%d", errors="coerce")
+        else:
+            parsed = pd.to_datetime(df[c], errors="coerce")
         bad = df[c].notna() & parsed.isna()
         if bad.any():
             examples = df.loc[bad, c].drop_duplicates().head(5).tolist()
