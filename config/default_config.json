@@ -142,6 +142,7 @@
       "min_data_in_leaf": 500,
       "n_jobs": 1,
       "num_leaves": 4,
+      "num_iterations": 200,
       "num_threads": 1,
       "objective": "binary",
       "seed": 42,
