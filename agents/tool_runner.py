@@ -7,14 +7,15 @@ import sys
 
 #============== CLI 调用 ===============
 
-def run_tool(script, run_id, config=None):
+def run_tool(script, run_id, config=None, extra_args=None):
     """执行「python tools/<tool>.py --config config/runs/<run_id>.json --run-id <run_id>」,返回单行 JSON 字符串。
+    extra_args:额外 CLI 参数字符串列表(如 ["--input", 路径]、["--force"]),原样追加到命令尾。
     退出码语义:0=成功、2=业务失败、3=工具或依赖缺失、4=数据校验失败(协议 4.4)"""
     config = config or f"config/runs/{run_id}.json"
-    proc = subprocess.run(
-        [sys.executable, script, "--config", config, "--run-id", run_id],
-        capture_output=True, text=True,
-    )
+    cmd = [sys.executable, script, "--config", config, "--run-id", run_id]
+    if extra_args:
+        cmd += extra_args
+    proc = subprocess.run(cmd, capture_output=True, text=True)
     line = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
     status = json.loads(line)
     status["exit_code"] = proc.returncode
