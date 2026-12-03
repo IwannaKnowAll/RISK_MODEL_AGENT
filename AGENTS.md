@@ -1,25 +1,29 @@
-# AGENTS.md — 风控建模 AGENT 指令文件
+# AGENTS.md — 风控建模 AGENT 指令文件(规则合同)
 
 【文件定位】
 
-本项目基于 Qwen-Agent 构建。本文件为风控建模 AGENT 项目的项目级约束,约束所有 Agent、工具与产物协议;各 Agent 角色定位与职责边界见 AGENT/ 目录。
+本项目基于 Qwen-Agent 构建。本文件是项目级规则合同,只收可判定、可失败检查的条目;系统目标/非目标、角色拓扑、调用链与 WORKFLOW 见 项目文档.md;各 Agent 岗位手册(职责边界、步骤详细口径、算法公式、config 片段)见 AGENT/ 目录。
 
-【设计原则】
+【单源矩阵】
 
-- 编排、计算、分析分离:主 Agent 只做流程性事务;数值计算由子 Agent 调用 tools/ 执行;数据分析与最终报告由分析 Agent 负责
-- 计算与编排分离:模型不参与计算,不造轮子;缺工具即提示用户
-- 全程可追溯:每一步产物落库,任意步骤可独立重跑、可审计
-- Human in the loop:决策点情形以主 Agent 职责文档与 WORKFLOW 标注为准,必须向用户确认;决策点交互位置待统一规定(见 todo_list.md)
-- 版本安全:迭代前检查 + 高危重构备份;main 历史一个迭代一条提交,里程碑打 tag
+任一主题只在「唯一事实源」一处定义,其余位置只引用、不复述;标注「同源,改则同改」的两处须同步修改。
 
-1. 执行架构(Qwen-Agent)
+| 主题 | 唯一事实源 | 其余位置 |
+|---|---|---|
+| 红线 3.1-3.7 | AGENTS | 只引用 |
+| 命名注册表(18 步中英文名) | AGENTS 2.4 | 项目文档禁止另起中文名 |
+| 信封 schema/status/退出码/run_id | AGENTS 4、5 | 只引用 |
+| 缺工具协议 | AGENTS 6 | 只引用 |
+| Git/测试/依赖 | AGENTS 7、8、9 | 只引用 |
+| 目标与非目标、角色拓扑、调用链 | 项目文档【2】1 | AGENTS 压成一行引用 |
+| WORKFLOW 顺序与每步输入/操作/输出 | 项目文档【2】2 | AGENTS 只留注册表 |
+| 目录结构、config 键归属 | 项目文档 | 不重复 |
+| 步骤详细口径、算法公式 | AGENT/*.md | 双方只引用 |
 
-- 1.1 主 Agent(建模调度器)为 Assistant;五个工具 Agent 为 FunctionAgent,以 function 形式注册供主 Agent 调用
-- 1.2 工具 Agent 分工:见项目文档「工具 Agent 分工」
+1. 执行架构与决策点
 
-- 各 Agent 的职责边界与角色风格详见 AGENT/ 目录
-- 1.3 调用链:主 Agent → 工具 Agent → 「python tools/<tool>.py」,数值计算只发生在 tools/ 脚本内;主 Agent 职责边界见 AGENT/main_agent.md「职责边界」
-- 1.4 失败重试:见 AGENT/main_agent.md「职责边界」
+- 目标/非目标、角色拓扑、调用链:见 项目文档.md【2 系统架构】1
+- 决策点必须经用户确认,交互契约:见 AGENT/main_agent.md「决策点结构化确认契约」
 
 2. 命名事实源(步骤与产物唯一标识,不可违反)
 
@@ -32,13 +36,13 @@
   |---|---|---|---|
   | 数据窥探 | data_peek | 预处理 | artifact |
   | 列角色推断 | column_role_infer | 预处理(用户确认) | artifact |
-  | 拼表前清洗 | pre_join_clean | 预处理 | 成功不产 artifact:cache/{run_id}_x_clean_<file_key>.parquet(逐 X 文件)、_y_clean.parquet,摘要随宽表连接落库;失败信封落 errors/ |
-  | 宽表连接 | data_join | 预处理 | artifact + data/{run_id}_joined.parquet |
+  | 拼表前清洗 | pre_join_clean | 预处理 | artifact + data/{run_id}_X_Cleaned<file_key>.csv(逐 X 文件)、data/{run_id}_Y_Cleaned.csv;失败信封落 errors/ |
+  | 宽表连接 | data_join | 预处理 | artifact + data/{run_id}_joined.csv |
   | 缺失单一值统计 | missing_single_stats | 统计 | artifact |
   | IV衰减率统计 | iv_decay_stats | 统计 | artifact |
   | PSI统计 | psi_stats | 统计 | artifact |
-  | 统计量宽表合并 | stat_wide_merge | 统计 | artifact + data/{run_id}_stat_wide.parquet |
-  | 规则初筛 | rule_screen | 筛选 | 不新增 artifact:kept/reason 写回宽表 parquet,瀑布表写入 stat_wide_merge 信封 |
+  | 统计量宽表合并 | stat_wide_merge | 统计 | artifact + data/{run_id}_stat_wide.csv |
+  | 规则初筛 | rule_screen | 筛选 | 不新增 artifact:kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封 |
   | 相关性聚簇 | correlation_cluster | 统计 | artifact(仅初筛存活指标) |
   | 预模型重要度 | pre_model_importance | 统计 | artifact(仅初筛存活指标) |
   | 统计量宽表补齐 | stat_wide_complete | 统计 | artifact:簇号/gain 并入宽表,被初筛剔除指标填 null |
@@ -48,6 +52,8 @@
   | 正式建模评估 | model_train_eval | 建模 | artifact |
   | 模型保存 | model_save | 建模 | artifact + models/{run_id}_model.txt |
   | 最终报告 | final_report | 分析 | artifact(占位:schema 细节待定义,见 todo_list.md) |
+
+  > 本表「执行 Agent」列与 项目文档.md WORKFLOW「执行 Agent」列同源,改则同改。
 
 2.5 通用工具事实源(不入 WORKFLOW)
 
@@ -63,13 +69,13 @@
 - 3.2 禁止模型在计算过程中自行构建轮子。缺工具或缺依赖时,停止并提示用户,不得现场编写替代计算代码
 - 3.3 事实源中要求落库的中间过程必须以 JSON 格式持久化落库到 artifacts/
 - 3.4 代码迭代前必须通过迭代前检查;高危重构前必须完成 Git 备份(见「Git 版本管理规则」),检查或备份失败不得改码
-- 3.5 阈值、筛选规则、列名、分箱参数一律从 config/default_config.json 读取,不得硬编码
+- 3.5 阈值、筛选规则、列名、分箱参数一律从 config 读取(run 级 config,起 run 时由 default_config.json 复制,机制见 AGENT/preprocess_agent.md「步骤详细口径」),不得硬编码
 - 3.6 每一步完成后先落库、再解读、再进入下一步
 - 3.7 所有测试工作必须在沙箱中进行,不得直接在主分支上操作
 4. 工具调用协议
 
-- 4.1 统一 CLI 形式:「python tools/<tool>.py --config config/default_config.json --run-id <run_id>」
-- 4.2 工具按上游步骤英文名检索已存在 artifact 作为输入依赖,执行次序由项目文档 WORKFLOW 定义;自行写出本步 artifact;宽表连接(data_join)例外,读拼表前清洗(pre_join_clean)后的 cache 文件
+- 4.1 统一 CLI 形式:「python tools/<tool>.py --config config/runs/<run_id>.json --run-id <run_id>」
+- 4.2 工具按上游步骤英文名检索已存在 artifact 作为输入依赖,执行次序由项目文档 WORKFLOW 定义;自行写出本步 artifact;宽表连接(data_join)例外,读拼表前清洗(pre_join_clean)产出的清洗 csv 文件
 - 4.3 工具 stdout 只打印一行 JSON 状态(含 out 路径与 summary),AGENT 解析该行判断成败
 - 4.4 退出码:「0=成功」「2=业务失败(已落库)」「3=工具或依赖缺失」「4=数据规范校验失败」
 
@@ -92,7 +98,7 @@
 ```
 
 - step 字段一律用步骤英文名;params 只记录函数入参
-- 5.3 status 取值:success / error / tool_missing / invalid_data;非 success 也必须完整落库并含 error 详情:error / tool_missing / invalid_data 时 results 置空、必含 error:{code, message, hint},hint 给出用户可执行的下一步(如安装命令);成功不产 artifact 的步骤(如拼表前清洗 pre_join_clean)失败信封单独落 errors/{run_id}_<步骤英文名>.json,不与 artifacts/ 冲突
+- 5.3 status 取值:success / error / tool_missing / invalid_data;非 success 也必须完整落库并含 error 详情:error / tool_missing / invalid_data 时 results 置空、必含 error:{code, message, hint},hint 给出用户可执行的下一步(如安装命令);失败信封统一落 errors/{run_id}_<步骤英文名>.json,不与 artifacts/ 冲突
 - 5.4 run_id 格式「YYYYMMDD_HHMMSS」,每次全流程开始时生成并告知用户
 
 6. 缺工具处理协议
@@ -114,7 +120,7 @@
 - 7.5 push 失败:禁止修改任何代码,先解决推送问题
 - 7.6 里程碑 tag:可用里程碑打语义化版本(V0.1 框架、V0.2 数据接入可用…),回滚与追溯看 tag
 - 7.7 仅文档类修改(不改 tools/、config/、agents/)豁免高危备份,直接 docs 提交
-- 7.8 .gitignore:data/、artifacts/、errors/、cache/、models/、__pycache__/、*.log、.pytest_cache/、.DS_Store、workspace/
+- 7.8 .gitignore:data/、artifacts/、errors/、cache/、models/、__pycache__/、*.log、.pytest_cache/、.DS_Store、workspace/、config/runs/、logs/
 
 8. 测试方案
 
