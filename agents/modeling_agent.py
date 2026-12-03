@@ -27,13 +27,13 @@ class ModelingAgent(BaseTool):
         step, run_id = p["step"], p["run_id"]
         cfg = p.get("config") or f"config/runs/{run_id}.json"
         if step == "bayes_search":
-            return run_tool("tools/bayes_search.py", run_id, cfg)
+            return run_tool("tools/bayes_search.py", run_id, "bayes_search", cfg)
         if step == "hyperparam_choose":
             return self.hyperparam_choose(p)
         if step == "model_train_eval":
-            return run_tool("tools/model_train.py", run_id, cfg)
+            return run_tool("tools/model_train.py", run_id, "model_train_eval", cfg)
         if step == "model_save":
-            return run_tool("tools/model_save.py", run_id, cfg)
+            return run_tool("tools/model_save.py", run_id, "model_save", cfg)
         raise ValueError(f"未知步骤:{step}")
 
 #============== 业务逻辑 stub ===============

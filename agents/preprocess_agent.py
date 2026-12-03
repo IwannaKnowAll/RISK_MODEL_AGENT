@@ -43,18 +43,18 @@ class PreprocessAgent(BaseTool):
                            "hint": "请提供待窥探文件路径(csv_peek.py缺少input参数)"},
                     out_dir="errors")
                 return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
-            return run_tool("tools/csv_peek.py", run_id, cfg, ["--input", p["input"]])
+            return run_tool("tools/csv_peek.py", run_id, "data_peek", cfg, ["--input", p["input"]])
         if step == "column_role_infer":
             return self.column_role_infer(p)
         if step == "pre_join_clean":
-            return run_tool("tools/data_clean.py", run_id, cfg)
+            return run_tool("tools/data_clean.py", run_id, "pre_join_clean", cfg)
         if step == "data_join":
             extra = []
             if p.get("precheck"):
                 extra.append("--precheck")
             if p.get("force"):
                 extra.append("--force")
-            return run_tool("tools/data_join.py", run_id, cfg, extra or None)
+            return run_tool("tools/data_join.py", run_id, "data_join", cfg, extra or None)
         raise ValueError(f"未知步骤:{step}")
 
 #============== 业务逻辑 stub ===============
