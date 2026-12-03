@@ -8,7 +8,7 @@
 
 | 中文名 | 英文名 | 类型 | 真实工具脚本 | 现状 |
 |---|---|---|---|---|
-| 数据窥探 | data_peek | 确定性 | tools/csv_peek.py | stub |
+| 数据窥探 | data_peek | 确定性 | tools/csv_peek.py | 已实现 |
 | 列角色推断 | column_role_infer | Agent 级(LLM 推断)+决策点 | agents/preprocess_agent.py | agent_mocks |
 | 拼表前清洗 | pre_join_clean | 确定性 | tools/data_clean.py | stub |
 | 宽表连接 | data_join | 确定性 | tools/data_join.py | stub |
@@ -63,6 +63,8 @@
 | 14 | bayes_search | bayes_search.py | 高价值 | 13 |
 | 15 | model_train_eval | model_train.py | 高价值 | 14、5 |
 | 16 | model_save | model_save.py | 规则型·轻 | 15 |
+
+进度:第 1 项 data_peek 已完成(2026-12-03,53fece6):CSV-only+体积/内存预估,L1 金样本 12 例、全量门禁 25 例通过,真实数据三文件 CLI 直调合并信封验证通过;io_utils/mocks 同步删 Parquet 分支,requirements 与 AGENTS 9.1 删 pyarrow。
 
 ## 四、mock 路由(已确认:保留全局开关)
 
