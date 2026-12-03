@@ -72,6 +72,7 @@
   - psi\_adjacent\_month:每月 vs 前一月,逐月序列,判定取序列最大 psi\_adjacent\_month\_max
   - psi\_vs\_first\_month:每月 vs 首月,判定取序列最大 psi\_vs\_first\_month\_max
   - psi\_vs\_last\_month:每月 vs 末月,判定取序列最大 psi\_vs\_last\_month\_max
+- 边界语义(2026-12-03 裁决):单月数据三个月度序列为空、三个 \_max=0.0;oot 空集 → psi\_train\_test\_vs\_oot=null + warning
 - 产物:{run\_id}\_psi\_stats.json,每指标 {file\_name, feature, psi\_train\_test\_vs\_oot, psi\_adjacent\_month\_max, psi\_vs\_first\_month\_max, psi\_vs\_last\_month\_max, 月度明细};四个 \_max/主字段与 screen\_rules 的 stat 名一一对应,经统计量宽表合并(stat\_wide\_merge)进入宽表
 
 **统计量宽表合并(stat\_wide\_merge,tools/stat\_merge.py 第一次调用,统计 Agent)**
