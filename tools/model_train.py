@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/model_train.py — 4.3 正式建模与评估(项目文档 §4.4.3)
+# tools/model_train.py — 正式建模评估(model_train_eval),口径见 AGENT/modeling_agent.md「步骤详细口径」
 # 状态:框架 stub,计算逻辑待实现
 from common.artifact import cli_main
 

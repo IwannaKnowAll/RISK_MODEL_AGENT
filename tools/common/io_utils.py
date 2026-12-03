@@ -31,8 +31,8 @@ def load_table(path):
 
 
 def load_wide_table(run_id):
-    """加载建模宽表 data/{run_id}_joined.parquet(宽表连接 data_join 产物)"""
-    return load_table(Path("data") / f"{run_id}_joined.parquet")
+    """加载建模宽表 data/{run_id}_joined.csv(宽表连接 data_join 产物)"""
+    return load_table(Path("data") / f"{run_id}_joined.csv")
 
 #============== 数据校验 ===============
 

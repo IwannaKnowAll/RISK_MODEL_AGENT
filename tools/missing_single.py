@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/missing_single.py — 2a.1 缺失率 / 单一值率(项目文档 §4.2a.1)
+# tools/missing_single.py — 缺失单一值统计(missing_single_stats),口径见 AGENT/stats_agent.md「步骤详细口径」
 # 状态:框架 stub,计算逻辑待实现
 from common.artifact import cli_main
 

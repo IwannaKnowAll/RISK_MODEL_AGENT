@@ -11,13 +11,13 @@ from agents.tool_runner import run_tool
 
 @register_tool("preprocess_agent")
 class PreprocessAgent(BaseTool):
-    description = "预处理 Agent:阶段一数据接入。step=data_peek 数据窥探;step=column_role_infer 列角色推断(需用户确认);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化/派生month,不落artifact);step=data_join 宽表连接"
+    description = "预处理 Agent:阶段一数据接入。step=data_peek 数据窥探;step=column_role_infer 列角色推断(需用户确认);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,成功产 artifact);step=data_join 宽表连接"
     parameters = {
         "type": "object",
         "properties": {
             "step": {"type": "string", "enum": ["data_peek", "column_role_infer", "pre_join_clean", "data_join"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "config": {"type": "string", "description": "配置文件路径,默认 config/default_config.json"},
+            "config": {"type": "string", "description": "配置文件路径,默认 config/runs/{run_id}.json(run 级 config)"},
         },
         "required": ["step", "run_id"],
     }
@@ -25,7 +25,7 @@ class PreprocessAgent(BaseTool):
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
-        cfg = p.get("config", "config/default_config.json")
+        cfg = p.get("config") or f"config/runs/{run_id}.json"
         if step == "data_peek":
             return run_tool("tools/csv_peek.py", run_id, cfg)
         if step == "column_role_infer":
@@ -39,6 +39,7 @@ class PreprocessAgent(BaseTool):
 #============== 业务逻辑 stub ===============
 
     def column_role_infer(self, p):
-        """1.2 列角色推断(文档 §4.1.2):基于数据窥探(data_peek)与字典推断每列角色,
+        """列角色推断(column_role_infer,口径见 AGENT/preprocess_agent.md「步骤详细口径」):
+        基于数据窥探(data_peek)与字典推断每列角色,
         字典缺失列标「疑似无关列」,呈现推断表,等用户确认后写 config 并落库 column_role_infer artifact。待实现"""
         raise NotImplementedError("列角色推断待实现")

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/bayes_search.py — 4.1 Optuna 贝叶斯寻参(项目文档 §4.4.1)
+# tools/bayes_search.py — 贝叶斯寻参(bayes_search),口径见 AGENT/modeling_agent.md「步骤详细口径」
 # 状态:框架 stub,计算逻辑待实现
 from common.artifact import cli_main
 

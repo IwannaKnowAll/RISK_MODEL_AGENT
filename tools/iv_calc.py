@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/iv_calc.py — 2a.2 IV 与衰减率(项目文档 §4.2a.2)
+# tools/iv_calc.py — IV衰减率统计(iv_decay_stats),口径见 AGENT/stats_agent.md「步骤详细口径」
 # 状态:框架 stub,计算逻辑待实现
 from common.artifact import cli_main
 

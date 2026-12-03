@@ -17,7 +17,7 @@ class ModelingAgent(BaseTool):
         "properties": {
             "step": {"type": "string", "enum": ["bayes_search", "hyperparam_choose", "model_train_eval"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "config": {"type": "string", "description": "配置文件路径,默认 config/default_config.json"},
+            "config": {"type": "string", "description": "配置文件路径,默认 config/runs/{run_id}.json(run 级 config)"},
         },
         "required": ["step", "run_id"],
     }
@@ -25,7 +25,7 @@ class ModelingAgent(BaseTool):
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
-        cfg = p.get("config", "config/default_config.json")
+        cfg = p.get("config") or f"config/runs/{run_id}.json"
         if step == "bayes_search":
             return run_tool("tools/bayes_search.py", run_id, cfg)
         if step == "hyperparam_choose":
@@ -37,6 +37,6 @@ class ModelingAgent(BaseTool):
 #============== 业务逻辑 stub ===============
 
     def hyperparam_choose(self, p):
-        """4.2 超参挑选(文档 §4.4.2):呈现 top_n_trials 候选的
-        「参数组 × oot AUC × oot KS × train-oot gap」对比表,用户指定后落库 hyperparam_choose artifact。待实现"""
+        """超参挑选(hyperparam_choose,口径见 AGENT/modeling_agent.md「步骤详细口径」):
+        呈现 top_n_trials 候选的「参数组 × oot AUC × oot KS × train-oot gap」对比表,用户指定后落库 hyperparam_choose artifact。待实现"""
         raise NotImplementedError("超参挑选呈现待实现")

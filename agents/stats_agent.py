@@ -27,11 +27,11 @@ class StatsAgent(BaseTool):
         "properties": {
             "step": {"type": "string", "enum": list(SCRIPTS), "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "config": {"type": "string", "description": "配置文件路径,默认 config/default_config.json"},
+            "config": {"type": "string", "description": "配置文件路径,默认 config/runs/{run_id}.json(run 级 config)"},
         },
         "required": ["step", "run_id"],
     }
 
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
-        return run_tool(SCRIPTS[p["step"]], p["run_id"], p.get("config", "config/default_config.json"))
+        return run_tool(SCRIPTS[p["step"]], p["run_id"], p.get("config"))

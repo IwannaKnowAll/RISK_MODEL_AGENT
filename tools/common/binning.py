@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/common/binning.py — 等频分箱、卡方合并、missing 箱处理(项目文档 §4.2)
+# tools/common/binning.py — 等频分箱、卡方合并、missing 箱处理,口径见 AGENT/stats_agent.md「步骤详细口径」
 # 状态:框架 stub,全部待实现
 
 #============== 等频分箱 ===============
@@ -16,5 +16,5 @@ def apply_bins(x, edges):
 #============== 卡方合并 ===============
 
 def chi_merge(x, y, max_bins):
-    """卡方合并至 max_bins 箱;missing 箱不参与合并(文档 §4.2a.2)。待实现"""
+    """卡方合并至 max_bins 箱;missing 箱不参与合并(口径见 AGENT/stats_agent.md「步骤详细口径」)。待实现"""
     raise NotImplementedError("chi_merge 卡方合并待实现")

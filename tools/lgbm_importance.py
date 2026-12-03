@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/lgbm_importance.py — 2b.2 LGBM 预建模重要度(项目文档 §4.2b.2)
+# tools/lgbm_importance.py — 预模型重要度(pre_model_importance),口径见 AGENT/stats_agent.md「步骤详细口径」
 # 状态:框架 stub,计算逻辑待实现
 from common.artifact import cli_main
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/correlation.py — 2b.1 皮尔森相关(项目文档 §4.2b.1)
+# tools/correlation.py — 相关性聚簇(correlation_cluster),口径见 AGENT/stats_agent.md「步骤详细口径」
 # 状态:框架 stub,计算逻辑待实现
 from common.artifact import cli_main
 

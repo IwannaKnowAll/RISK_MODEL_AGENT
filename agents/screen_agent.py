@@ -17,7 +17,7 @@ class ScreenAgent(BaseTool):
         "properties": {
             "step": {"type": "string", "enum": ["rule_screen", "var_select"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "config": {"type": "string", "description": "配置文件路径,默认 config/default_config.json"},
+            "config": {"type": "string", "description": "配置文件路径,默认 config/runs/{run_id}.json(run 级 config)"},
         },
         "required": ["step", "run_id"],
     }
@@ -25,7 +25,7 @@ class ScreenAgent(BaseTool):
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
-        cfg = p.get("config", "config/default_config.json")
+        cfg = p.get("config") or f"config/runs/{run_id}.json"
         if step == "rule_screen":
             return self.rule_screen(p)
         if step == "var_select":
@@ -35,6 +35,6 @@ class ScreenAgent(BaseTool):
 #============== 业务逻辑 stub ===============
 
     def rule_screen(self, p):
-        """3a.1 规则初筛(文档 §4.3a.1):按 config screen_rules 对统计量宽表
-        执行剔除/预警判定,kept/reason 写回宽表 parquet,瀑布表写入 stat_wide_merge 信封,不新增 artifact。待实现"""
+        """规则初筛(rule_screen,口径见 AGENT/screen_agent.md「步骤详细口径」):按 config screen_rules 对统计量宽表
+        执行剔除/预警判定,kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封,不新增 artifact。待实现"""
         raise NotImplementedError("初筛判定待实现")

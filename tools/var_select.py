@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/var_select.py — 3b.1 指标终筛(项目文档 §4.3b.1)
+# tools/var_select.py — 指标终筛(var_select),口径见 AGENT/screen_agent.md「步骤详细口径」
 # 状态:框架 stub,计算逻辑待实现
 from common.artifact import cli_main
 
