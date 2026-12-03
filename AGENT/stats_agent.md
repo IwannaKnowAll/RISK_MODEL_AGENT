@@ -50,19 +50,19 @@
 
 【步骤详细口径】
 
-5. 缺失单一值统计(missing\_single\_stats,tools/missing\_single.py,统计 Agent;统计类步骤只计算统计量并落库,不产出 kept/reason,不做筛选判定)
+**缺失单一值统计(missing\_single\_stats,tools/missing\_single.py,统计 Agent;统计类步骤只计算统计量并落库,不产出 kept/reason,不做筛选判定)**
 
 - 缺失率 = 空值数 / 总样本数;单一值率 = 非空中最高频取值占比;全空列单一值率规定为 1(100%)
 - 产物:{run\_id}\_missing\_single\_stats.json,每指标 {file\_name, feature, missing\_rate, single\_value\_rate}
 
-6. IV衰减率统计(iv\_decay\_stats,tools/iv\_calc.py,统计 Agent)
+**IV衰减率统计(iv\_decay\_stats,tools/iv\_calc.py,统计 Agent)**
 
 - 分箱口径:分箱边界仅在基准群体 train+test 的非空样本上确定——等频「iv\_init\_bins」箱(默认 100)→ 卡方合并至「iv\_max\_bins」箱(默认 6);同一套边界套用到全量/train+test/oot 各口径;空值单独成「missing」箱,参与 IV 计算,分箱表中 missing 箱与非空箱同时呈现
 - 公式:WOE\_i = ln( (bad\_i/Bad) / (good\_i/Good) );IV = Σ (bad\_i/Bad − good\_i/Good) × WOE\_i;missing 箱并入求和;bad/good 占比统一做 1e-6 平滑防除零(与 PSI 一致)
 - 三个口径分别计算:全量 iv\_total、train+test iv\_train\_test、oot iv\_oot;衰减率 iv\_decay\_rate = (iv\_oot − iv\_train\_test) / iv\_train\_test,与 psi\_train\_test\_vs\_oot 口径一致(基准 train+test,对比 oot);正值表示 oot IV 高于基准;iv\_train\_test≈0 时置 null 并预警
 - 产物:{run\_id}\_iv\_decay\_stats.json,每指标 {file\_name, feature, iv\_total, iv\_train\_test, iv\_oot, iv\_decay\_rate, bins:\[{bin, range, total, bad, good, woe, iv\_part}]}
 
-7. PSI统计(psi\_stats,tools/psi\_calc.py,统计 Agent)
+**PSI统计(psi\_stats,tools/psi\_calc.py,统计 Agent)**
 
 - 分箱口径:等频「psi\_bins」箱(默认 10),分位点以基准(expected)群体切分,逐对比较各自在基准群体上独立切分;空值独立 missing 箱参与
 - 公式:PSI = Σ (a\_i/e\_i 占比差) × ln(a\_i% / e\_i%),按占比计算并做 1e-6 平滑防除零
@@ -73,24 +73,24 @@
   - psi\_vs\_last\_month:每月 vs 末月,判定取序列最大 psi\_vs\_last\_month\_max
 - 产物:{run\_id}\_psi\_stats.json,每指标 {file\_name, feature, psi\_train\_test\_vs\_oot, psi\_adjacent\_month\_max, psi\_vs\_first\_month\_max, psi\_vs\_last\_month\_max, 月度明细};四个 \_max/主字段与 screen\_rules 的 stat 名一一对应,经统计量宽表合并(stat\_wide\_merge)进入宽表
 
-8. 统计量宽表合并(stat\_wide\_merge,tools/stat\_merge.py 第一次调用,统计 Agent)
+**统计量宽表合并(stat\_wide\_merge,tools/stat\_merge.py 第一次调用,统计 Agent)**
 
 - 读取缺失单一值统计(missing\_single\_stats)、IV衰减率统计(iv\_decay\_stats)、PSI统计(psi\_stats)三个 artifact,按 file\_name + 指标名 merge 为一张「指标×统计量」宽表(DataFrame)
 - 宽表落盘 data/{run\_id}\_stat\_wide.csv
 - 产物:{run\_id}\_stat\_wide\_merge.json,results 含宽表路径、行数、统计量列清单,并预留筛选瀑布表字段供规则初筛(rule\_screen)写回
 
-10. 相关性聚簇(correlation\_cluster,tools/correlation.py,统计 Agent)
+**相关性聚簇(correlation\_cluster,tools/correlation.py,统计 Agent)**
 
 - 仅对规则初筛(rule\_screen)存活指标两两计算皮尔森系数(成对完整观测),|r| >「corr\_cluster\_r」(默认 0.8)用并查集归簇
 - 产物:{run\_id}\_correlation\_cluster.json,相关矩阵摘要 + 簇列表(不直接剔除,供指标终筛(var\_select)决策)
 
-11. 预模型重要度(pre\_model\_importance,tools/lgbm\_importance.py,统计 Agent)
+**预模型重要度(pre\_model\_importance,tools/lgbm\_importance.py,统计 Agent)**
 
 - 仅对规则初筛(rule\_screen)存活指标;train+test 训练、oot 验证;固定默认参数「pre\_model\_params」(含 seed 与 deterministic,保证可复现),不寻参、不做早停调参
 - 输出 gain 与 gain 占比(全特征 gain 归一化),按占比降序
 - 产物:{run\_id}\_pre\_model\_importance.json,{feature, gain, gain\_ratio, rank} + 预模型 oot AUC/KS 参考
 
-12. 统计量宽表补齐(stat\_wide\_complete,tools/stat\_merge.py 第二次调用,统计 Agent)
+**统计量宽表补齐(stat\_wide\_complete,tools/stat\_merge.py 第二次调用,统计 Agent)**
 
 - 读取统计宽表与相关性聚簇(correlation\_cluster)、预模型重要度(pre\_model\_importance)artifact,将簇号 cluster\_id、gain/gain\_ratio/rank 并入宽表;被规则初筛(rule\_screen)剔除的指标对应字段填 null
 - 更新 data/{run\_id}\_stat\_wide.csv;产物:{run\_id}\_stat\_wide\_complete.json

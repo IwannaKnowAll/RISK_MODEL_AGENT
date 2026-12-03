@@ -56,12 +56,12 @@
 
 【步骤详细口径】
 
-9. 规则初筛(rule_screen,tools/var_screen.py,筛选 Agent,不新增 artifact)
+**规则初筛(rule_screen,tools/var_screen.py,筛选 Agent,不新增 artifact)**
 - 读取 config「screen_rules」与统计宽表,逐规则执行剔除/预警判定(只评估宽表已合并统计量对应的规则,语义见本文件「screen_rules 语义」);kept/reason 写回宽表 csv
 - 输出筛选瀑布表(DataFrame):逐规则 {rule, dropped_count, remaining_count, cumulative_dropped_ratio}(每规则删除指标数、剩余指标数、累计删除比例),写入统计量宽表合并(stat_wide_merge)信封 results
 - 初筛存活指标进入相关性聚簇(correlation_cluster)与预模型重要度(pre_model_importance)
 
-13. 指标终筛(var_select,tools/var_select.py,筛选 Agent)
+**指标终筛(var_select,tools/var_select.py,筛选 Agent)**
 - 读取完整统计宽表与 config:综合 IV、衰减率、PSI、重要度、簇内代表;簇内代表按「corr.cluster_representative」(默认 "iv" 簇内保留 IV 最高者,可配 "importance" 重要度优先);「screen_options.drop_low_importance」=true 时执行 gain_ratio 规则剔除;输出保留/剔除全清单与逐条理由
 - 决策点:AGENT 呈现清单,用户确认或手工增删后写回 config 覆盖项,再落库
 - 产物:{run_id}_var_select.json,{selected:[...], dropped:[{feature, reason}], user_confirmed: true}

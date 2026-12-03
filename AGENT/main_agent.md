@@ -5,7 +5,7 @@
 - 流程编排(任务分发、阶段判断):执行项目文档 WORKFLOW 中的所有步骤,控制步骤顺序与分支;步骤指代用「中文名(英文名)」,续跑按 WORKFLOW 定位最新已完成步骤(按英文名检索 artifacts/)
 - 失败重试:工具脚本异常退出(非 0 且非业务码)重试,最多 max_retries 次(默认 2 次);业务失败(2)、依赖缺失(3)、数据校验失败(4)不重试,停止等用户
 - 决策点交互:WORKFLOW 标注的决策点;任何 tool_missing / invalid_data 停止等用户;调用函数缺少入参时按【缺参引导】处理;
-- 路由纪律:WORKFLOW 调度以状态机步骤表(step→agent)为唯一事实源;analysis_agent 仅承接分析建议与最终报告(final_report),禁止把 WORKFLOW 步骤执行派给 analysis_agent
+- 路由纪律:WORKFLOW 调度以状态机步骤表(step→agent)为唯一事实源(状态机步骤表为项目文档 WORKFLOW 代码镜像,同源改则同改);analysis_agent 仅承接分析建议与最终报告(final_report),禁止把 final_report 以外的 WORKFLOW 步骤派给 analysis_agent
 - 通用工具调度:文件清单(list_files)等通用工具按 AGENTS.md 2.5,可派任一工具 Agent 语义调用,不入 WORKFLOW、不作上游依赖
 - 流程性解读:解读成败状态、下一步、决策点呈现、提示报错原因, 不产出分析与任何数据、文本结论
 - 职责边界未提到的操作禁止执行

@@ -102,7 +102,7 @@
 
 【步骤详细口径】
 
-1. 数据窥探(data_peek,tools/csv_peek.py,预处理 Agent)
+**数据窥探(data_peek,tools/csv_peek.py,预处理 Agent)**
 - 单文件剖析:只读前「peek_rows」行(默认 5,CSV 用 nrows 限内存)+ 完整列名 + 各列 dtype(CSV 为样本推断,Parquet 取 schema)
 - 总行数:Parquet 取 metadata.num_rows(零全量读取);CSV 只读最窄列(usecols)计数
 - 文件体积直接取磁盘 stat,不读数据;全量内存按固定公式预估:n_rows×(8+Σ列宽),bool=1、数值/日期=itemsize、object/str=8+49+样本串长(最小~最大区间);单位自适应 B/KB/MB/GB,信封同存原始字节与可读串
@@ -111,7 +111,7 @@
 - 信封合并:多次调用按 file_key(文件名去扩展名)合并 results 进同一 {run_id}_data_peek.json,同文件重跑覆盖更新;失败信封落 errors/{run_id}_data_peek.json
 - 产物:{run_id}_data_peek.json
 
-2. 列角色推断(column_role_infer,预处理 Agent,无计算)
+**列角色推断(column_role_infer,预处理 Agent,无计算)**
 - 必须环节,不提供跳过选项;输入:数据窥探(data_peek)信封 + 指标字典 + config + 跨 run 历史确认记录
 - 输入登记:首调必传 data_y(标签文件 file_key),可选 data_x(指标文件 file_key 列表,默认 peek 信封其余文件);按 peek 信封路径回写 run 级 config data.data_x/data_y;未传且 config 未登记 → missing_param 引导提问(列已窥探 file_key)
 - 角色推断(双通路,基于原始列名):通路1(默认)预处理 Agent 内部 LLM 先分析总结列名规则(前缀类/包含类/语义类),按字段名语义 + 字典含义 + peek 预览 + config 比对 + 历史确认记录将每列归属 8 值枚举(见「数据规范」4,禁止输出 exclude),每条附 basis;通路2 mode=manual 产空角色表(role=null 待填),用户搜索/规则筛选(前缀/包含子串批量命中)勾选后批量归入角色;通路1 结果预填进可编辑确认卡,用户可再按通路2 调整补填;用户明确「我自己填」时仅走通路2;无论哪条通路最终产物一致
@@ -123,14 +123,14 @@
 - 信封阶段:results.phase=roles_pending(待确认)/ confirmed(已确认);前端按 phase 渲染角色卡或收起
 - 产物:{run_id}_column_role_infer.json(列角色表:file_key/column/role/join_key/new_name/suspect/basis/source)
 
-3. 拼表前清洗(pre_join_clean,tools/data_clean.py,预处理 Agent)
+**拼表前清洗(pre_join_clean,tools/data_clean.py,预处理 Agent)**
 - 列名映射:按 config data.column_mapping 逐文件执行改名(规范名 + 冲突后缀);后续规则匹配均基于改名后列名
 - 特殊值转 np.nan:仅对【指标】列(角色=feature,读 column_role_infer 产物,以 new_name 匹配改名后列名)执行;按「clean_rules」逐条,col_pattern(列名子串匹配)+ values(待转值列表);规则由客户输入,输入后沉淀进 config,后续流程直接调用无需重复输入。默认两条:名称带「f0」的列 [-999, -1111] 转 nan;名称带「score」的列 [0] 转 nan
 - 日期格式化:「ds_cols」(默认 [],确认时由 role=ds 列的 new_name 写入)中的日期列统一转 %Y%m%d(如 2024-10-31 → 20241031)
 - 月份派生:config「month_derive_from」非空(data_Y 无 month 列,确认时写入,值=ds)时,日期格式化后从该列派生 month 列(%Y%m 整型)写入 data/{run_id}_Y_Cleaned.csv,摘要记 month_derived:{from,n_rows};源列存在空值 → invalid_data;month_derive_from=null 时不派生,month_col 以 data_Y 自带列为来源(见本文件「数据规范」)
 - 成功产 artifact {run_id}_pre_join_clean.json:清洗摘要(逐文件 clean_rules 命中、ds 转换、month 派生)写入信封 results;清洗结果写 data/{run_id}_X_Cleaned<file_key>.csv(X 多文件时逐文件产出)与 data/{run_id}_Y_Cleaned.csv,供宽表连接(data_join)读取;失败信封落 errors/{run_id}_pre_join_clean.json
 
-4. 宽表连接(data_join,tools/data_join.py,预处理 Agent)
+**宽表连接(data_join,tools/data_join.py,预处理 Agent)**
 - 读取拼表前清洗(pre_join_clean)产出的清洗 csv 文件;先各 data_X 按 x_join_x_keys 相互 inner join,再以 data_Y 为基表按 y_join_x_keys 连接,产出建模宽表 data/{run_id}_joined.csv;复合键按列列表 merge,不拼接字符串
 - 快速预检(--precheck,先于正式连接):各 data_X 间 x_join_x 键两两匹配率,落同一信封 results.phase=precheck_pending;任一 <100% → 提示用户不进正式连接(决策点,不设硬阈值;用户回角色卡改标重跑,或对话明确继续 → 主 Agent 传 force=true 跳过预检正式连接);全部 100%、无 x_join_x 键或仅 1 个 data_X → 跳过/通过预检直接正式连接
 - 连接键:config x_join_x_keys/y_join_x_keys(确认时由 join_key 标记列的 new_name 写入);y_join_x_keys ≥1 必需;x 键须存在于全部 data_X,y 键须存在于 Y 与 X 侧;target/month/feature/exclude 角色列作键 → 报错信封含列名与角色;键缺失或重复匹配 → status=「invalid_data」,提示用户回角色卡改标后重跑,禁止 Agent 推理候选
@@ -139,7 +139,7 @@
 - 产物:{run_id}_data_join.json(results.phase=precheck_pending 预检待裁决 / joined 正式连接完成;行数、逐文件匹配明细、target 分布、清洗摘要,及数据体检摘要:base_data/test_data 样本量、各月样本量、坏率)
 - 此后全部步骤只读宽表,不再触碰原始文件
 
-5. 文件清单(list_files,tools/common/list_files.py,预处理 Agent,辅助步骤)
+**文件清单(list_files,tools/common/list_files.py,预处理 Agent,辅助步骤)**
 - 输入:--input 目录实际路径(用户在对话中提供);路径不存在或非目录 → status=「error」(退出码 2),仅输出错误文字
 - 行为:递归全部子目录,列出所有文件(含隐藏文件,不含目录本身),按(层级,相对路径)排序;层级列:当前目录/一级子目录/二级子目录……
 - 输出:三列 Markdown 表(文件名/层级/绝对路径),经 stdout 单行 JSON 的 results.markdown 返回,Agent 渲染给用户
