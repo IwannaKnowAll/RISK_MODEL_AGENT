@@ -13,7 +13,7 @@
 | 拼表前清洗 | pre_join_clean | 确定性 | tools/data_clean.py | 已实现 |
 | 宽表连接 | data_join | 确定性 | tools/data_join.py | 已实现 |
 | 缺失单一值统计 | missing_single_stats | 确定性 | tools/missing_single.py | 已实现 |
-| IV衰减率统计 | iv_decay_stats | 确定性 | tools/iv_calc.py | stub |
+| IV衰减率统计 | iv_decay_stats | 确定性 | tools/iv_calc.py | 已实现 |
 | PSI统计 | psi_stats | 确定性 | tools/psi_calc.py | stub |
 | 统计量宽表合并 | stat_wide_merge | 确定性 | tools/stat_merge.py | stub |
 | 规则初筛 | rule_screen | 确定性(规则型) | tools/var_screen.py | stub |
@@ -73,6 +73,8 @@
 进度:第 4 项 missing_single_stats 已完成(2026-12-03,15f2d5f):新增 tools/common/stats_io.py(load_wide/feature_file_map,统计类公共读取,源自 mocks/_helpers);缺失率/单一值率实算+全空列 svr=1+feature 列宽表缺失→4;L1 金样本 8 例、全量门禁 68 例通过;真实数据 25 特征逐列独立手算一致(无缺失列、无单一值率>0.99 列);本步零 config 键。
 
 进度:第 5 项 公共计算 binning/metrics 已完成(2026-12-03,5d05929):等频分箱(非空、常量列 [v,v] 退化、全空空边界)+边界应用(左闭右开、末箱含最大值、越界归首/末箱、空值 MISSING=-1)+卡方合并(相邻最小卡方逐轮合并、missing 不参与、期望 0 按 0.5 计);WOE/IV 与 PSI 占比 floor 1e-6 平滑;AUC/KS 直调 sklearn;L1 金样本 21 例、全量门禁 89 例通过,IV/PSI 与 toad 0.1.7 对照(无零格样本,toad 无平滑)、AUC/KS 与 sklearn 对照均 1e-6 内一致;toad 经清华镜像安装,仅 dev 对照。
+
+进度:第 6 项 iv_decay_stats 已完成(2026-12-03,0ab7577):划分映射裁决落地(split==base_data→train+test、test_data→oot,写入 stats_agent.md「划分口径」,项目文档同步);边界仅基准非空样本定(等频 100→卡方 ≤6)套三口径,bins 明细用基准口径、末箱右闭、missing 箱始终呈现;iv_train_test<1e-6 衰减率 null+预警;缺参/非法参→missing_param/invalid_param;L1 金样本 12 例、全量门禁 101 例通过;真实数据 25 特征 CLI 直调验证(箱计数守恒、iv_part 求和一致、toad 对照 5 特征 1e-6 内一致);实测 iv_train_test 范围 0.000402-0.000982,远低于初筛阈值 0.02,业务裁决留待规则初筛(rule_screen)。
 
 ## 四、mock 路由(已确认:保留全局开关)
 
