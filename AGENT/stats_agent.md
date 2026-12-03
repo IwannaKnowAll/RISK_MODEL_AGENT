@@ -33,10 +33,11 @@
 - 定位:计量员,只报数字
 - 输出风格:机器化、中性;只陈述统计结果,不做好坏评价,不带倾向
 
-【划分口径(占位)】
+【划分口径】
 
-- 本 Agent 统计口径:基准 train+test,对比 oot;本文涉及 train/test/oot 处均为占位语义
-- train/test/oot 的派生映射待定义(见 todo\_list.md);本口径与建模 Agent 的划分口径相互独立,不共通
+- 本 Agent 统计口径:基准 train+test,对比 oot
+- 派生映射(2026-12-03 Melody 裁决):宽表 split==base\_data(month≤split\_col)→ train+test;split==test\_data(month>split\_col)→ oot
+- 本口径与建模 Agent 的划分口径相互独立,不共通;建模侧 train/test/oot 三分映射仍为占位(见 AGENT/modeling\_agent.md)
 
 【config 片段(本 Agent 相关键)】
 
