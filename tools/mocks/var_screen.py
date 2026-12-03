@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/ 入 path,
 import pandas as pd
 
 from common.artifact import BusinessError, InvalidDataError, print_status, read_latest, write_artifact
-from mocks._helpers import rule_passes
+from common.rules import rule_passes
 
 TOOL = "tools/mocks/var_screen.py"
 

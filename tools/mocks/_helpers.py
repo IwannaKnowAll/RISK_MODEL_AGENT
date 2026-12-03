@@ -1,23 +1,9 @@
 # -*- coding: utf-8 -*-
-# tools/mocks/_helpers.py — MOCK 公共读取:建模宽表、feature→file_name 映射、初筛存活指标、规则保留判定
-# 仅供 tools/mocks/ 下统计/筛选 mock 复用,不入 WORKFLOW
-import operator
-from pathlib import Path
-
+# tools/mocks/_helpers.py — MOCK 公共读取:建模宽表、feature→file_name 映射、初筛存活指标
+# 仅供 tools/mocks/ 下统计/筛选 mock 复用,不入 WORKFLOW;规则保留判定已迁 common/rules.py
 import pandas as pd
 
 from common.artifact import read_latest
-
-_OPS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le}
-
-
-def rule_passes(v, op, value):
-    """screen_rules 保留条件判定(语义见 AGENT/screen_agent.md):满足 op 则通过"""
-    if op == "is in list":
-        return v in value
-    if op == "is not in list":
-        return v not in value
-    return _OPS[op](float(v), value)
 
 
 def load_wide(run_id):

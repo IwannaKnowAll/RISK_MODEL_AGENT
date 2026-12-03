@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/ 入 path,
 import pandas as pd
 
 from common.artifact import cli_main
-from mocks._helpers import load_stat_wide, rule_passes
+from common.rules import rule_passes
+from mocks._helpers import load_stat_wide
 
 TOOL = "tools/mocks/var_select.py"
 
