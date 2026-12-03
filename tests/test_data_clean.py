@@ -1,0 +1,212 @@
+# -*- coding: utf-8 -*-
+# tests/test_data_clean.py — L1 金样本:拼表前清洗(pre_join_clean)真实实现 tools/data_clean.py
+# 金样本为 tmp_path 合成小 CSV,命中数/日期/月份全部手算;只用合成数据(AGENTS.md 8.2)
+import json
+import subprocess
+import sys
+
+import pandas as pd
+import pytest
+
+from conftest import ROOT, RUN
+from data_clean import clean
+from common.artifact import BusinessError, InvalidDataError
+
+# 金样本 X:5 行;f01 特殊值 2 处(-999/-1111),score_a 特殊值 3 处(0),note 非指标列含特殊值但不动
+# ds 混合两种源格式:整型 20241031 与字符串 2024-10-31,统一转 %Y%m%d
+X1_CSV = (
+    "id,ds,f01,score_a,note\n"
+    "1,20241031,-999,0,-999\n"
+    "2,2024-10-31,5,3,0\n"
+    "3,20241101,-1111,0,7\n"
+    "4,20241101,8,2,-1111\n"
+    "5,20241102,9,0,1\n"
+)
+# 金样本 Y:3 行,无 month 列,由 ds 派生 → [202410,202411,202411]
+Y_CSV = (
+    "id,ds,label\n"
+    "1,20241031,0\n"
+    "2,2024-11-01,1\n"
+    "3,20241102,0\n"
+)
+RULES = [{"col_pattern": "f0", "values": [-999, -1111]},
+         {"col_pattern": "score", "values": [0]}]
+
+
+def _roles(fk, cols):
+    """构造列角色行:cols 为 (原始列名, 角色, 新列名) 列表"""
+    return [{"file_key": fk, "column": c, "role": r, "join_key": None, "new_name": n}
+            for c, r, n in cols]
+
+
+X1_ROLES = _roles("x1", [("id", "id_number", "id"), ("ds", "ds", "ds"),
+                         ("f01", "feature", "f01"), ("score_a", "feature", "score_a"),
+                         ("note", "exclude", "note")])
+Y_ROLES = _roles("y", [("id", "id_number", "id"), ("ds", "ds", "ds"), ("label", "target", "label")])
+
+
+def _write_csv(sandbox, name, content):
+    p = sandbox / name
+    p.write_text(content, encoding="utf-8")
+    return str(p)
+
+
+def _cfg(sandbox, **data_overrides):
+    d = {"data_x": [str(sandbox / "x1.csv")], "data_y": str(sandbox / "y.csv"),
+         "column_mapping": {}, "clean_rules": RULES, "ds_cols": ["ds"], "month_derive_from": "ds"}
+    d.update(data_overrides)
+    return {"data": d}
+
+
+def _setup(sandbox, envelope, confirmed=True, roles=None):
+    """写金样本 CSV + 预置已确认角色信封,返回 cfg dict"""
+    _write_csv(sandbox, "x1.csv", X1_CSV)
+    _write_csv(sandbox, "y.csv", Y_CSV)
+    envelope("column_role_infer", {"user_confirmed": confirmed,
+                                   "column_roles": roles if roles is not None else X1_ROLES + Y_ROLES})
+    return _cfg(sandbox)
+
+
+def _read_out(sandbox, name, **kw):
+    return pd.read_csv(sandbox / "data" / f"{RUN}_{name}.csv", **kw)
+
+
+def test_mapping_rename(sandbox, envelope):
+    """列名映射:f01→f001,规则匹配基于改名后列名,命中数不变"""
+    roles = _roles("x1", [("id", "id_number", "id"), ("ds", "ds", "ds"),
+                          ("f01", "feature", "f001"), ("score_a", "feature", "score_a"),
+                          ("note", "exclude", "note")]) + Y_ROLES
+    cfg = _setup(sandbox, envelope, roles=roles)
+    cfg["data"]["column_mapping"] = {"x1": {"f01": "f001"}}
+    results, _ = clean(cfg, RUN)
+    df = _read_out(sandbox, "X_Cleanedx1")
+    assert "f001" in df.columns and "f01" not in df.columns
+    assert results["files"]["x1"]["rules_hit"]["f0"] == 2
+    assert df["f001"].isna().sum() == 2
+
+
+def test_rules_only_feature(sandbox, envelope):
+    """特殊值转 nan 仅命中指标列:f01=2、score_a=3;非指标列 note 原值不动"""
+    cfg = _setup(sandbox, envelope)
+    results, summary = clean(cfg, RUN)
+    df = _read_out(sandbox, "X_Cleanedx1")
+    assert df["f01"].isna().sum() == 2 and df["score_a"].isna().sum() == 3
+    assert df["note"].tolist() == [-999, 0, 7, -1111, 1]
+    assert results["files"]["x1"]["rules_hit"] == {"f0": 2, "score": 3}
+    assert results["files"]["y"]["rules_hit"] == {"f0": 0, "score": 0}
+    assert summary["special_to_nan"] == 5 and summary["files"] == 2
+
+
+def test_ds_both_formats(sandbox, envelope):
+    """ds 两种源格式(20241031/2024-10-31)统一转 %Y%m%d 字符串"""
+    cfg = _setup(sandbox, envelope)
+    results, _ = clean(cfg, RUN)
+    df = _read_out(sandbox, "X_Cleanedx1", dtype={"ds": str})
+    assert df["ds"].tolist() == ["20241031", "20241031", "20241101", "20241101", "20241102"]
+    assert results["files"]["x1"]["ds_converted"] == ["ds"]
+
+
+def test_month_derive(sandbox, envelope):
+    """Y 无 month 列:由 ds 派生 %Y%m 整型,手算 [202410,202411,202411]"""
+    cfg = _setup(sandbox, envelope)
+    results, _ = clean(cfg, RUN)
+    df = _read_out(sandbox, "Y_Cleaned")
+    assert df["month"].tolist() == [202410, 202411, 202411]
+    assert pd.api.types.is_integer_dtype(df["month"])
+    assert results["files"]["y"]["month_derived"] == {"from": "ds", "n_rows": 3}
+
+
+def test_month_source_null(sandbox, envelope):
+    """月份派生源列含空值 → InvalidDataError(退出码 4 语义)"""
+    cfg = _setup(sandbox, envelope)
+    _write_csv(sandbox, "y.csv", "id,ds,label\n1,20241031,0\n2,,1\n")
+    with pytest.raises(InvalidDataError):
+        clean(cfg, RUN)
+
+
+def test_month_source_missing(sandbox, envelope):
+    """月份派生源列缺失 → InvalidDataError"""
+    cfg = _setup(sandbox, envelope)
+    cfg["data"]["month_derive_from"] = "nope"
+    with pytest.raises(InvalidDataError):
+        clean(cfg, RUN)
+
+
+def test_roles_unconfirmed(sandbox, envelope):
+    """角色信封 user_confirmed=false → BusinessError(退出码 2 语义)"""
+    cfg = _setup(sandbox, envelope, confirmed=False)
+    with pytest.raises(BusinessError):
+        clean(cfg, RUN)
+
+
+def test_roles_envelope_missing(sandbox):
+    """角色信封缺失 → BusinessError"""
+    _write_csv(sandbox, "x1.csv", X1_CSV)
+    _write_csv(sandbox, "y.csv", Y_CSV)
+    with pytest.raises(BusinessError):
+        clean(_cfg(sandbox), RUN)
+
+
+def test_multi_x(sandbox, envelope):
+    """多 X 文件逐文件产出清洗 csv,摘要按 file_key 分组"""
+    x2_roles = _roles("x2", [("id", "id_number", "id"), ("ds", "ds", "ds"), ("f02", "feature", "f02")])
+    cfg = _setup(sandbox, envelope, roles=X1_ROLES + x2_roles + Y_ROLES)
+    p2 = _write_csv(sandbox, "x2.csv", "id,ds,f02\n1,20241031,-999\n2,20241101,6\n")
+    cfg["data"]["data_x"].append(p2)
+    results, summary = clean(cfg, RUN)
+    assert set(results["files"]) == {"x1", "x2", "y"} and summary["files"] == 3
+    assert results["files"]["x2"]["rules_hit"]["f0"] == 1
+    assert (sandbox / "data" / f"{RUN}_X_Cleanedx2.csv").exists()
+    assert summary["special_to_nan"] == 6
+
+
+def test_no_derive_when_null(sandbox, envelope):
+    """month_derive_from=null:不派生,Y 自带 month 列原样保留"""
+    cfg = _setup(sandbox, envelope)
+    _write_csv(sandbox, "y.csv", "id,ds,month,label\n1,20241031,202410,0\n2,20241101,202411,1\n")
+    cfg["data"]["month_derive_from"] = None
+    results, _ = clean(cfg, RUN)
+    df = _read_out(sandbox, "Y_Cleaned")
+    assert df["month"].tolist() == [202410, 202411]
+    assert results["files"]["y"]["month_derived"] is None
+
+
+def test_bad_date_value(sandbox, envelope):
+    """ds 列含无法解析值 → InvalidDataError,错误信息含列名"""
+    cfg = _setup(sandbox, envelope)
+    _write_csv(sandbox, "x1.csv", "id,ds,f01,score_a,note\n1,abc,1,1,1\n")
+    with pytest.raises(InvalidDataError, match="ds"):
+        clean(cfg, RUN)
+
+
+def _cli(sandbox, cfg_path):
+    """CLI 直调真实脚本,cwd=沙箱,返回 (退出码, stdout 单行 JSON)"""
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "data_clean.py"),
+         "--config", cfg_path, "--run-id", RUN],
+        cwd=sandbox, capture_output=True, text=True, timeout=30)
+    return r.returncode, json.loads(r.stdout.strip())
+
+
+def test_cli_success(sandbox, envelope, cfg):
+    """CLI 成功:exit 0,信封 schema 齐全,params 记录本步 6 个入参键"""
+    c = _setup(sandbox, envelope)
+    code, s = _cli(sandbox, cfg(data=c["data"]))
+    assert code == 0 and s["status"] == "success"
+    assert s["out"] == f"artifacts/{RUN}_pre_join_clean.json"
+    assert s["summary"] == {"files": 2, "special_to_nan": 5}
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["run_id"] == RUN and env["step"] == "pre_join_clean" and env["tool"] == "tools/data_clean.py"
+    assert set(env["params"]) == {"data.data_x", "data.data_y", "data.column_mapping",
+                                  "data.clean_rules", "data.ds_cols", "data.month_derive_from"}
+    assert env["results"]["files"]["y"]["month_derived"] == {"from": "ds", "n_rows": 3}
+
+
+def test_cli_error_envelope(sandbox, envelope, cfg):
+    """CLI 失败:角色未确认 exit 2,失败信封落 errors/ 且含 error.hint"""
+    c = _setup(sandbox, envelope, confirmed=False)
+    code, s = _cli(sandbox, cfg(data=c["data"]))
+    assert code == 2 and s["status"] == "error"
+    assert s["out"] == f"errors/{RUN}_pre_join_clean.json"
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["error"]["hint"] and env["results"] == {}

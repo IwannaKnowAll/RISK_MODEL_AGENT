@@ -3,8 +3,13 @@
     "dict_file": "data/dict.csv",
     "dict_name_col": null,
     "dict_desc_col": null,
-    "data_x": "data/data_x.parquet",
-    "data_y": "data/data_y.parquet",
+    "data_x": [
+      "data/data_x_1.csv",
+      "data/data_x_2.csv"
+    ],
+    "data_y": "data/data_y.csv",
+    "column_mapping": {},
+    "month_derive_from": null,
     "join_keys": [
       "cust_no"
     ],
@@ -31,7 +36,7 @@
         ]
       }
     ],
-    "date_cols": []
+    "ds_cols": []
   },
   "screen_rules": [
     {
