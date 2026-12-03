@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# agents/screen_agent.py — 筛选 Agent(阶段三a/三b 指标筛选,职责见 AGENT/screen_agent.md)
+# agents/screen_agent.py — 筛选 Agent(规则初筛与指标终筛,职责见 AGENT/screen_agent.md)
 # 判定一律解析 config screen_rules,禁止写死阈值
 import json
 
@@ -11,7 +11,7 @@ from agents.tool_runner import run_tool
 
 @register_tool("screen_agent")
 class ScreenAgent(BaseTool):
-    description = "筛选 Agent:阶段三a/三b 指标筛选。step=rule_screen 规则初筛(无新增 artifact,kept/reason 写回宽表);step=var_select 指标终筛(需用户确认)"
+    description = "筛选 Agent:规则初筛与指标终筛。step=rule_screen 规则初筛(无新增 artifact,kept/reason 写回宽表);step=var_select 指标终筛(需用户确认)"
     parameters = {
         "type": "object",
         "properties": {
@@ -27,14 +27,7 @@ class ScreenAgent(BaseTool):
         step, run_id = p["step"], p["run_id"]
         cfg = p.get("config") or f"config/runs/{run_id}.json"
         if step == "rule_screen":
-            return self.rule_screen(p)
+            return run_tool("tools/var_screen.py", run_id, cfg)
         if step == "var_select":
             return run_tool("tools/var_select.py", run_id, cfg)
         raise ValueError(f"未知步骤:{step}")
-
-#============== 业务逻辑 stub ===============
-
-    def rule_screen(self, p):
-        """规则初筛(rule_screen,口径见 AGENT/screen_agent.md「步骤详细口径」):按 config screen_rules 对统计量宽表
-        执行剔除/预警判定,kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封,不新增 artifact。待实现"""
-        raise NotImplementedError("初筛判定待实现")

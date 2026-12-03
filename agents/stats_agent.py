@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# agents/stats_agent.py — 统计 Agent(阶段二a/二b 指标统计,职责见 AGENT/stats_agent.md)
+# agents/stats_agent.py — 统计 Agent(指标统计与统计量宽表,职责见 AGENT/stats_agent.md)
 # 只计算统计量并落库,不做筛选判定;CLI 接线真实,工具计算在 tools/ stub
 import json
 
@@ -13,15 +13,23 @@ SCRIPTS = {
     "missing_single_stats": "tools/missing_single.py",   # 缺失单一值统计
     "iv_decay_stats": "tools/iv_calc.py",                # IV衰减率统计
     "psi_stats": "tools/psi_calc.py",                    # PSI统计
+    "stat_wide_merge": "tools/stat_merge.py",            # 统计量宽表合并(第一次调用)
     "correlation_cluster": "tools/correlation.py",       # 相关性聚簇
     "pre_model_importance": "tools/lgbm_importance.py",  # 预模型重要度
+    "stat_wide_complete": "tools/stat_merge.py",         # 统计量宽表补齐(第二次调用)
+}
+
+# 同一脚本两次调用的区分参数(工具侧 --phase 解析在 stat_merge.py 实现阶段落地)
+EXTRA_ARGS = {
+    "stat_wide_merge": ["--phase", "merge"],
+    "stat_wide_complete": ["--phase", "complete"],
 }
 
 #============== function 注册 ===============
 
 @register_tool("stats_agent")
 class StatsAgent(BaseTool):
-    description = "统计 Agent:阶段二a/二b 指标统计,只计算不判定。step=missing_single_stats/iv_decay_stats/psi_stats/correlation_cluster/pre_model_importance"
+    description = "统计 Agent:指标统计与统计量宽表,只计算不判定。step=missing_single_stats/iv_decay_stats/psi_stats/stat_wide_merge/correlation_cluster/pre_model_importance/stat_wide_complete"
     parameters = {
         "type": "object",
         "properties": {
@@ -34,4 +42,5 @@ class StatsAgent(BaseTool):
 
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
-        return run_tool(SCRIPTS[p["step"]], p["run_id"], p.get("config"))
+        step = p["step"]
+        return run_tool(SCRIPTS[step], p["run_id"], p.get("config"), EXTRA_ARGS.get(step))
