@@ -6,6 +6,7 @@ import json
 from qwen_agent.tools.base import BaseTool, register_tool
 
 from agents.tool_runner import run_tool
+from tools.common.artifact import write_artifact
 
 #============== function 注册 ===============
 
@@ -34,11 +35,14 @@ class PreprocessAgent(BaseTool):
         cfg = p.get("config") or f"config/runs/{run_id}.json"
         if step == "data_peek":
             if not p.get("input"):
-                return json.dumps({"status": "error", "error": {
-                    "code": "missing_param",
-                    "message": "data_peek 需要 input=待窥探文件实际路径,一次一文件",
-                    "hint": "请提供待窥探文件路径(csv_peek.py缺少input参数)",
-                }}, ensure_ascii=False)
+                # 协议 4.5:缺参拦截由本 Agent 先落失败信封到 errors/,再返回统一状态行;主 Agent 只解析不重复落库
+                out = write_artifact(
+                    run_id, "data_peek", "tools/csv_peek.py", params={}, status="error",
+                    error={"code": "missing_param",
+                           "message": "data_peek 需要 input=待窥探文件实际路径,一次一文件",
+                           "hint": "请提供待窥探文件路径(csv_peek.py缺少input参数)"},
+                    out_dir="errors")
+                return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
             return run_tool("tools/csv_peek.py", run_id, cfg, ["--input", p["input"]])
         if step == "column_role_infer":
             return self.column_role_infer(p)

@@ -11,7 +11,7 @@ from pathlib import Path
 class BusinessError(Exception):
     """业务失败 → status=error,退出码 2(已落库)。hint 给出用户可执行的下一步"""
 
-    def __init__(self, message, hint, code=2):
+    def __init__(self, message, hint, code="business_error"):
         super().__init__(message)
         self.message = message
         self.hint = hint
@@ -21,7 +21,7 @@ class BusinessError(Exception):
 class InvalidDataError(Exception):
     """数据规范校验失败 → status=invalid_data,退出码 4(已落库)"""
 
-    def __init__(self, message, hint, code=4):
+    def __init__(self, message, hint, code="invalid_data"):
         super().__init__(message)
         self.message = message
         self.hint = hint
@@ -43,7 +43,7 @@ def write_artifact(run_id, step, tool, params, status, results=None, summary=Non
         "summary": summary or {},
     }
     if status != "success":
-        env["error"] = error or {"code": 1, "message": "未知错误", "hint": "检查工具日志"}
+        env["error"] = error or {"code": "unknown_error", "message": "未知错误", "hint": "检查工具日志"}
     out = Path(out_dir) / f"{run_id}_{step}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -106,7 +106,7 @@ def cli_main(step, tool, func, param_keys=None):
         results, summary = func(cfg, args.run_id)
     except (NotImplementedError, ImportError) as e:
         out = write_artifact(args.run_id, step, tool, params=params, status="tool_missing",
-                             error={"code": 3, "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},
+                             error={"code": "tool_missing", "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},
                              out_dir="errors")
         print_status(out, "tool_missing", {})
         sys.exit(3)
@@ -119,7 +119,7 @@ def cli_main(step, tool, func, param_keys=None):
     except Exception as e:
         err = ({"code": e.code, "message": e.message, "hint": e.hint}
                if isinstance(e, BusinessError)
-               else {"code": 2, "message": str(e), "hint": "检查输入数据与 config 后重跑本步"})
+               else {"code": "business_error", "message": str(e), "hint": "检查输入数据与 config 后重跑本步"})
         out = write_artifact(args.run_id, step, tool, params=params, status="error",
                              error=err, out_dir="errors")
         print_status(out, "error", {})

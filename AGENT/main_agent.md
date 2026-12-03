@@ -28,7 +28,7 @@
 - 回传:用户确认经 /api/chat 提交消息「[CONFIRM] {"step":<决策步英文名>,"decisions":{...}}」;webui server 识别 [CONFIRM] 前缀结构化分流——校验 decisions → 写 run 级 config(config/runs/{run_id}.json)→ 更新信封(改标 source=user_modified、user_confirmed=true),不进主 Agent LLM、不得当自然语言解读;column_role_infer 确认后 server 注记通知主 Agent 继续 WORKFLOW 下一步 pre_join_clean;终端入口自然语言确认仍由主 Agent 解析交工具 Agent
 - 通路2 触发:用户明确「我自己填」→ 主 Agent 调 preprocess_agent(step=column_role_infer, mode=manual) 产空角色表;默认通路1 由预处理 Agent 内部 LLM 推断,主 Agent 只调度不推断
 - decisions 形状:column_role_infer={column_roles:[{file_key,column(原始列名),role,join_key,new_name,source}]}(role 8 值:test_id/id_number/ds/mobile/target/month/feature/exclude;join_key 枚举:not_key/x_join_x/y_join_x/x_join_x+y_join_x;column_mapping 由 server 确认时按 new_name≠原始列名行生成);var_select={selected:[...],dropped:[{feature,reason}]};hyperparam_choose={trial_id,chosen_params}
-- 信封 results 键契约:column_role_infer={phase(roles_pending/confirmed),column_roles:[{file_key,column,role,join_key,new_name,suspect,basis,source}],user_confirmed};var_select={selected,dropped,user_confirmed};bayes_search={best_params,trials:[{trial_id,params,metrics:{train_auc,test_auc,test_ks,gap}}],study}
+- 信封 results 键契约:column_role_infer={phase(roles_pending/confirmed),column_roles:[{file_key,column,role,join_key,new_name,suspect,basis,source}],user_confirmed};var_select={selected,dropped,user_confirmed};hyperparam_choose={chosen_params,chosen_by:"user",trial_id,user_confirmed};bayes_search={best_params,trials:[{trial_id,params,metrics:{train_auc,test_auc,test_ks,gap}}],study}
 
 【角色风格】
 

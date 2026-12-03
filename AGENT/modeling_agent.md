@@ -73,7 +73,7 @@
 **超参挑选(hyperparam_choose,建模 Agent 解读,无计算)**
 - 呈现 top「top_n_trials」(默认 20)候选的「参数组 × test AUC × test KS × train-test gap」对比表并给出推荐
 - 决策点:用户指定一组或要求微调
-- 产物:{run_id}_hyperparam_choose.json,{chosen_params, chosen_by: "user", trial_id}
+- 产物:{run_id}_hyperparam_choose.json,{chosen_params, chosen_by: "user", trial_id, user_confirmed}
 
 **正式建模评估(model_train_eval,tools/model_train.py,建模 Agent)**
 - 用超参挑选(hyperparam_choose)参数在 train 训练、test 早停;模型对象交模型保存(model_save)落盘

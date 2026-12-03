@@ -245,14 +245,14 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
   "results": {},
   "summary": {},
   "error": {
-    "code": 4,
+    "code": "invalid_data",
     "message": "data_X(data_X1_指标入模) 连接键存在重复(重复匹配),示例: [{'ds': '19700101', 'id_number': '<脱敏>', 'mobile': '<脱敏>'}, {'ds': '19700101', 'id_number': '<脱敏>', 'mobile': '<脱敏>'}]",
     "hint": "去重或修正连接键后重跑拼表前清洗(pre_join_clean)与宽表连接(data_join)"
   }
 }
 ```
 
-注:示例原长 5 留 2;ds='19700101' 即 epoch 误读证据(整型 20260225 被按纳秒时间戳解析),修复后按 %Y%m%d 显式解析。
+注:示例原长 5 留 2;ds='19700101' 即 epoch 误读证据(整型 20260225 被按纳秒时间戳解析),修复后按 %Y%m%d 显式解析。error.code 原落库值为数字 4,协议已统一字符串语义码(AGENTS.md 5.3),此处按现行协议改写为 "invalid_data"。
 
 - 禁止项:禁止 Agent 推理 join key 候选;target/month/feature/exclude 角色列作键报错;复合键不做字符串拼接;不设硬阈值;连接后不再触碰原始文件
 
@@ -361,7 +361,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 - 步骤名:超参挑选(hyperparam_choose);建模 Agent(用户确认);无计算,建模 Agent 解读
 - 输入:bayes_search 信封 trials(webui 确认卡读 bayes_search 信封,非自身)
 - 处理:呈现 top top_n_trials 候选「参数组 × test AUC × test KS × train-test gap」对比表,按超参评价规则(占位)给出推荐;决策点用户指定一组或要求微调
-- 输出:{run_id}_hyperparam_choose.json,{chosen_params, chosen_by:"user", trial_id};decisions 形状 {trial_id, chosen_params}
+- 输出:{run_id}_hyperparam_choose.json,{chosen_params, chosen_by:"user", trial_id, user_confirmed};decisions 形状 {trial_id, chosen_params}
 - 失败:通用协议;user_confirmed=false 停止等确认
 - 真实样例:未执行,无真实样例
 - 禁止项:无计算;不替用户做超参决定;超参评价规则当前占位,不得虚构规则

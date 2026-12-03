@@ -78,6 +78,7 @@
 - 4.2 工具按上游步骤英文名检索已存在 artifact 作为输入依赖,执行次序由项目文档 WORKFLOW 定义;自行写出本步 artifact;宽表连接(data_join)例外,读拼表前清洗(pre_join_clean)产出的清洗 csv 文件
 - 4.3 工具 stdout 只打印一行 JSON 状态(含 out 路径与 summary),AGENT 解析该行判断成败
 - 4.4 退出码:「0=成功」「2=业务失败(已落库)」「3=工具或依赖缺失」「4=数据规范校验失败」
+- 4.5 function Agent 直返协议:工具 Agent 以 function 形式被主 Agent 调用、未起子进程而直接返回时(如缺参/非法参数拦截),返回单行 JSON「{out, status, summary, exit_code}」,与 4.3 工具状态行同构,exit_code 语义同 4.4;此类失败由 function Agent 自行调 tools/common/artifact.py write_artifact 落失败信封到 errors/(协议 5.3),先落库再返回;主 Agent 只解析返回行判断成败,不重复落库
 
 5. 产物落库协议
 
@@ -98,7 +99,7 @@
 ```
 
 - step 字段一律用步骤英文名;params 只记录函数入参
-- 5.3 status 取值:success / error / tool_missing / invalid_data;非 success 也必须完整落库并含 error 详情:error / tool_missing / invalid_data 时 results 置空、必含 error:{code, message, hint},hint 给出用户可执行的下一步(如安装命令);失败信封统一落 errors/{run_id}_<步骤英文名>.json,不与 artifacts/ 冲突
+- 5.3 status 取值:success / error / tool_missing / invalid_data;非 success 也必须完整落库并含 error 详情:error / tool_missing / invalid_data 时 results 置空、必含 error:{code, message, hint},hint 给出用户可执行的下一步(如安装命令);error.code 一律用字符串语义码,枚举:missing_param / invalid_param / business_error / invalid_data / tool_missing / unknown_error(数字语义仅用于退出码,见 4.4);失败信封统一落 errors/{run_id}_<步骤英文名>.json,不与 artifacts/ 冲突
 - 5.4 run_id 格式「YYYYMMDD_HHMMSS」,每次全流程开始时生成并告知用户
 
 6. 缺工具处理协议
