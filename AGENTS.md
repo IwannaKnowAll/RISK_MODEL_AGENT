@@ -117,7 +117,7 @@
   - git add -A
   - git commit -m "backup: V{N.n} <本次重构前状态说明>"
   - git tag V{N.n}
-  - git push origin main --tags
+  - git push origin main2-min_finish --tags
 - 7.5 push 失败:禁止修改任何代码,先解决推送问题
 - 7.6 里程碑 tag:可用里程碑打语义化版本(V0.1 框架、V0.2 数据接入可用…),回滚与追溯看 tag
 - 7.7 仅文档类修改(不改 tools/、config/、agents/)豁免高危备份,直接 docs 提交
