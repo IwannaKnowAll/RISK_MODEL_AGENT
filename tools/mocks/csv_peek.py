@@ -20,16 +20,11 @@ def peek(cfg, run_id, input_path):
     p = Path(input_path)
     if not p.exists():
         raise BusinessError(f"文件不存在: {input_path}", "检查文件路径后重跑数据窥探(data_peek)")
-    if p.suffix.lower() not in (".csv", ".parquet"):
-        raise InvalidDataError(f"不支持的文件类型: {p.suffix}", "数据窥探仅支持 CSV/Parquet")
+    if p.suffix.lower() != ".csv":
+        raise InvalidDataError(f"不支持的文件类型: {p.suffix}", "数据窥探仅支持 CSV")
     peek_rows = cfg.get("peek_rows", 5)
-    if p.suffix.lower() == ".csv":
-        df = pd.read_csv(p, nrows=peek_rows)
-        n_rows = len(pd.read_csv(p, usecols=[df.columns[0]]))
-    else:
-        full = pd.read_parquet(p)
-        n_rows = len(full)
-        df = full.head(peek_rows)
+    df = pd.read_csv(p, nrows=peek_rows)
+    n_rows = len(pd.read_csv(p, usecols=[df.columns[0]]))
     entry = {"path": str(p), "columns": list(df.columns),
              "dtypes": {c: str(t) for c, t in df.dtypes.items()},
              "n_rows": n_rows,

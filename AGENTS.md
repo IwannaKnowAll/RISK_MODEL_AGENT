@@ -138,7 +138,7 @@
 
 9. 依赖环境
 
-- 9.1 requirements.txt:pandas、numpy、scipy、scikit-learn、lightgbm、optuna、pyarrow、pytest、qwen-agent;测试对照依赖 toad(仅 dev)。
+- 9.1 requirements.txt:pandas、numpy、scipy、scikit-learn、lightgbm、optuna、pytest、qwen-agent;测试对照依赖 toad(仅 dev)。
 - 9.2 环境检查:每步执行前 AGENT 以「python -c "import <pkg>"」探测,缺失即按本文件「缺工具处理协议」走 tool_missing 提示,不自行安装、不自行实现替代计算。
 
 ---

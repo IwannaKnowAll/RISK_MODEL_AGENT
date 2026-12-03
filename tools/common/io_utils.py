@@ -17,17 +17,14 @@ def new_run_id():
 #============== 数据加载 ===============
 
 def load_table(path):
-    """按扩展名加载 CSV/Parquet 为 DataFrame;文件缺失 → 业务失败,扩展名不支持 → 数据校验失败"""
+    """加载 CSV 为 DataFrame;文件缺失 → 业务失败,扩展名不支持 → 数据校验失败"""
     p = Path(path)
     if not p.exists():
         raise BusinessError(message=f"输入文件缺失: {p}", hint="检查 config 中该文件路径后重跑本步")
-    suffix = p.suffix.lower()
-    if suffix == ".csv":
+    if p.suffix.lower() == ".csv":
         return pd.read_csv(p)
-    if suffix == ".parquet":
-        return pd.read_parquet(p)
-    raise InvalidDataError(message=f"不支持的文件类型: {p}(仅支持 CSV/Parquet)",
-                           hint="将输入文件转为 CSV 或 Parquet 后重跑本步")
+    raise InvalidDataError(message=f"不支持的文件类型: {p}(仅支持 CSV)",
+                           hint="将输入文件转为 CSV 后重跑本步")
 
 
 def load_wide_table(run_id):
