@@ -1,0 +1,71 @@
+# 确定性节点 list
+
+- 日期:2026-12-03 | 对应 todo_list.md 第 5、6 项
+- 范围:WORKFLOW 18 步中可替换 Mock 的确定性工具节点;顺序事实源见 项目文档.md WORKFLOW,命名事实源见 AGENTS.md 2.4
+- 现状:真实工具全部为 stub(NotImplementedError);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
+
+## 一、节点分类(18 步)
+
+| 中文名 | 英文名 | 类型 | 真实工具脚本 | 现状 |
+|---|---|---|---|---|
+| 数据窥探 | data_peek | 确定性 | tools/csv_peek.py | stub |
+| 列角色推断 | column_role_infer | Agent 级(LLM 推断)+决策点 | agents/preprocess_agent.py | agent_mocks |
+| 拼表前清洗 | pre_join_clean | 确定性 | tools/data_clean.py | stub |
+| 宽表连接 | data_join | 确定性 | tools/data_join.py | stub |
+| 缺失单一值统计 | missing_single_stats | 确定性 | tools/missing_single.py | stub |
+| IV衰减率统计 | iv_decay_stats | 确定性 | tools/iv_calc.py | stub |
+| PSI统计 | psi_stats | 确定性 | tools/psi_calc.py | stub |
+| 统计量宽表合并 | stat_wide_merge | 确定性 | tools/stat_merge.py | stub |
+| 规则初筛 | rule_screen | 确定性(规则型) | tools/var_screen.py | stub |
+| 相关性聚簇 | correlation_cluster | 确定性 | tools/correlation.py | stub |
+| 预模型重要度 | pre_model_importance | 确定性 | tools/lgbm_importance.py | stub |
+| 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | stub |
+| 指标终筛 | var_select | 确定性(规则型)+决策点 | tools/var_select.py | stub |
+| 贝叶斯寻参 | bayes_search | 确定性 | tools/bayes_search.py | stub |
+| 超参挑选 | hyperparam_choose | Agent 级(呈现推荐)+决策点 | agents/modeling_agent.py | agent_mocks |
+| 正式建模评估 | model_train_eval | 确定性 | tools/model_train.py | stub |
+| 模型保存 | model_save | 确定性 | tools/model_save.py | stub |
+| 最终报告 | final_report | Agent 级(占位,schema 待定义) | agents/analysis_agent.py | agent_mocks |
+
+- 确定性节点 15 步(14 个工具脚本,stat_merge 承担 2 步);Agent 级 3 步不在本清单替换范围(属 todo 第 7 项与 final_report 占位)
+- 决策点 3 处:列角色推断、指标终筛、超参挑选;其中指标终筛的工具计算部分属确定性,确认交互仍走调度 paused 机制
+
+## 二、公共模块现状(tools/common/)
+
+| 模块 | 现状 | 被依赖节点 |
+|---|---|---|
+| artifact.py | 已实现(信封/退出码/cli_main) | 全部 |
+| io_utils.py | 已实现(加载/run_id/校验) | 数据链各步 |
+| binning.py | stub | iv_decay_stats、psi_stats |
+| metrics.py | stub(WOE/IV、PSI、AUC、KS) | iv_decay_stats、psi_stats、pre_model_importance、model_train_eval |
+
+## 三、替换顺序(已确认:按 WORKFLOW 上游顺序,保证下游消费真实产物)
+
+每节点流程:feature 分支实现 → L1 金样本单测(AGENTS 8.1)→ 真实工具 CLI 直调验证(消费上游真实产物)→ squash merge;全部完成后 mock_mode=false 一次性全链路回归。
+
+真实原始输入(开发时参考/data/,.gitignore 排除,禁止入库):data_X1.csv、data_X2_子分.csv(两个 data_X)、data_Y_19.5w.csv(data_Y)。L1 测试仍只用合成/脱敏数据(AGENTS 8.2)。
+
+| 序 | 英文名 | 工具 | 价值分层 | 前置 |
+|---|---|---|---|---|
+| 1 | data_peek | csv_peek.py | 规则型·轻 | — |
+| 2 | pre_join_clean | data_clean.py | 规则型·轻 | 1 |
+| 3 | data_join | data_join.py | 高价值 | 2 |
+| 4 | missing_single_stats | missing_single.py | 高价值 | 3 |
+| 5 | (公共计算) | common/binning.py + common/metrics.py | 高价值·前置 | 4;L1 金样本+toad/scipy/sklearn 对照 |
+| 6 | iv_decay_stats | iv_calc.py | 高价值 | 5 |
+| 7 | psi_stats | psi_calc.py | 高价值 | 5 |
+| 8 | stat_wide_merge | stat_merge.py(合并) | 规则型 | 6、7 |
+| 9 | rule_screen | var_screen.py | 规则型 | 8 |
+| 10 | correlation_cluster | correlation.py | 高价值 | 9 |
+| 11 | pre_model_importance | lgbm_importance.py | 高价值 | 9、5 |
+| 12 | stat_wide_complete | stat_merge.py(补齐) | 规则型 | 10、11 |
+| 13 | var_select(工具部分) | var_select.py | 规则型 | 12 |
+| 14 | bayes_search | bayes_search.py | 高价值 | 13 |
+| 15 | model_train_eval | model_train.py | 高价值 | 14、5 |
+| 16 | model_save | model_save.py | 规则型·轻 | 15 |
+
+## 四、mock 路由(已确认:保留全局开关)
+
+- mock_mode 全局布尔不改,tool_runner 路由零改动
+- 逐节点验证方式:真实工具以 CLI 直调(AGENTS 4.1),上游依赖用已落地真实 artifact/csv;不依赖调度路由
+- 16 项全部实现并单测通过后,mock_mode=false 整体切换,跑 L2 全链路回归
