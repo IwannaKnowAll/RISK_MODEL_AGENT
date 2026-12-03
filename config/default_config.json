@@ -10,8 +10,12 @@
     "data_y": "data/data_y.csv",
     "column_mapping": {},
     "month_derive_from": null,
-    "join_keys": [
-      "cust_no"
+    "x_join_x_keys": [
+      "test_id"
+    ],
+    "y_join_x_keys": [
+      "test_id",
+      "ds"
     ],
     "target_col": "label",
     "split_col": 202601,

@@ -1,0 +1,224 @@
+# -*- coding: utf-8 -*-
+# tests/test_data_join.py — L1 金样本:宽表连接(data_join)真实实现 tools/data_join.py
+# 金样本为 tmp_path 合成清洗 csv,行数/匹配率/体检值全部手算;只用合成数据(AGENTS.md 8.2)
+import json
+import subprocess
+import sys
+
+import pytest
+
+from conftest import ROOT, RUN
+from data_join import join
+from common.artifact import BusinessError, InvalidDataError
+
+# 金样本:xk=["k1","k2"],yk=["k1"]
+# X1 4 行、X2 3 行(k1=4 未匹配)→ inner join 3 行;Y 4 行(k1=5 无特征)→ left join 保 4 行
+# split_col=202601:202512/202601→base(2),202602/202603→test(2);target 0/1 各 2,坏率 0.5
+X1_CSV = "k1,k2,f_a\n1,10,0.5\n2,20,1.5\n3,30,2.5\n4,40,3.5\n"
+X2_CSV = "k1,k2,f_b\n1,10,7\n2,20,8\n3,30,9\n"
+Y_CSV = "k1,target,month\n1,0,202512\n2,1,202601\n3,0,202602\n5,1,202603\n"
+
+
+def _roles(fk, cols):
+    return [{"file_key": fk, "column": c, "role": r, "join_key": None, "new_name": c}
+            for c, r in cols]
+
+
+BASE_ROLES = (_roles("x1", [("k1", "id_number"), ("k2", "id_number"), ("f_a", "feature")])
+              + _roles("x2", [("k1", "id_number"), ("k2", "id_number"), ("f_b", "feature")])
+              + _roles("y", [("k1", "id_number"), ("target", "target"), ("month", "month")]))
+
+
+def _setup(sandbox, envelope, x1=X1_CSV, x2=X2_CSV, y=Y_CSV, roles=None, x_names=("x1", "x2")):
+    """写清洗 csv 到 data/ + 预置上游信封,返回 cfg dict"""
+    (sandbox / "data").mkdir(exist_ok=True)
+    for fk, content in zip(x_names, [x1, x2][:len(x_names)]):
+        (sandbox / "data" / f"{RUN}_X_Cleaned{fk}.csv").write_text(content, encoding="utf-8")
+    (sandbox / "data" / f"{RUN}_Y_Cleaned.csv").write_text(y, encoding="utf-8")
+    envelope("pre_join_clean", {})
+    envelope("column_role_infer", {"user_confirmed": True,
+                                   "column_roles": roles if roles is not None else BASE_ROLES})
+    return {"data": {"data_x": [f"{fk}.csv" for fk in x_names], "data_y": "y.csv",
+                     "x_join_x_keys": ["k1", "k2"], "y_join_x_keys": ["k1"],
+                     "split_col": 202601, "month_col": "month", "target_col": "target", "id_cols": []}}
+
+
+def test_golden_join(sandbox, envelope):
+    """金样本全链路:连接明细/split/target 分布/体检/n_features 逐项手算断言"""
+    cfg = _setup(sandbox, envelope)
+    results, summary = join(cfg, RUN, precheck=False, force=False)
+    assert results["phase"] == "joined" and results["n_rows"] == 4 and results["n_features"] == 2
+    assert results["join_details"] == [
+        {"file_key": "x1", "rows": 4, "unmatched": 0, "match_rate": 1.0},
+        {"file_key": "x2", "rows": 3, "unmatched": 1, "match_rate": 0.75},
+        {"file_key": "y", "rows": 4, "unmatched": 1, "match_rate": 0.75}]
+    assert results["target_dist"] == {"0": 2, "1": 2}
+    h = results["health"]
+    assert h["base_data"] == 2 and h["test_data"] == 2 and h["bad_rate"] == 0.5
+    assert h["month_counts"] == {"202512": 1, "202601": 1, "202602": 1, "202603": 1}
+    assert h["bad_rate_by_month"] == {"202512": 0.0, "202601": 1.0, "202602": 0.0, "202603": 1.0}
+    assert summary == {"n_rows": 4, "n_features": 2, "base_data": 2, "test_data": 2}
+    assert (sandbox / "data" / f"{RUN}_joined.csv").exists()
+
+
+def test_precheck_pending(sandbox, envelope):
+    """X 间匹配率 2/3<100% → phase=precheck_pending,不产 joined.csv"""
+    cfg = _setup(sandbox, envelope, x2="k1,k2,f_b\n1,10,7\n2,20,8\n9,90,9\n")
+    results, summary = join(cfg, RUN, precheck=True, force=False)
+    assert results["phase"] == "precheck_pending"
+    assert results["pairs"] == [{"left": "x1", "right": "x2", "match_rate": 2 / 3}]
+    assert summary == {"pairs": 1}
+    assert not (sandbox / "data" / f"{RUN}_joined.csv").exists()
+
+
+def test_precheck_all_match(sandbox, envelope):
+    """预检全 100%(分母 min 两侧键数)→ 直接正式连接"""
+    cfg = _setup(sandbox, envelope)
+    results, _ = join(cfg, RUN, precheck=True, force=False)
+    assert results["phase"] == "joined"
+
+
+def test_force_skips_precheck(sandbox, envelope):
+    """force=true:即使匹配率 <100% 也跳过预检正式连接"""
+    cfg = _setup(sandbox, envelope, x2="k1,k2,f_b\n1,10,7\n2,20,8\n9,90,9\n")
+    results, _ = join(cfg, RUN, precheck=True, force=True)
+    assert results["phase"] == "joined"
+
+
+def test_single_x_skips_precheck(sandbox, envelope):
+    """仅 1 个 data_X → 跳过预检直接连接"""
+    cfg = _setup(sandbox, envelope, x_names=("x1",))
+    results, _ = join(cfg, RUN, precheck=True, force=False)
+    assert results["phase"] == "joined" and results["n_rows"] == 4
+
+
+def test_yk_missing_config(sandbox, envelope):
+    """y_join_x_keys 缺失 → BusinessError(退出码 2 语义)"""
+    cfg = _setup(sandbox, envelope)
+    cfg["data"]["y_join_x_keys"] = []
+    with pytest.raises(BusinessError):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_upstream_missing(sandbox):
+    """上游 pre_join_clean 信封缺失 → BusinessError"""
+    cfg = {"data": {"data_x": ["x1.csv"], "data_y": "y.csv", "y_join_x_keys": ["k1"]}}
+    with pytest.raises(BusinessError):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_x_key_missing_column(sandbox, envelope):
+    """x 键在某 X 缺列 → InvalidDataError(退出码 4 语义)"""
+    cfg = _setup(sandbox, envelope, x2="k1,f_b\n1,7\n2,8\n")
+    with pytest.raises(InvalidDataError, match="k2"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_y_key_missing_column(sandbox, envelope):
+    """y 键在 Y 缺列 → InvalidDataError"""
+    cfg = _setup(sandbox, envelope, y="target,month\n0,202512\n1,202601\n")
+    with pytest.raises(InvalidDataError, match="k1"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_xk_duplicate(sandbox, envelope):
+    """X 按 xk 重复匹配 → InvalidDataError"""
+    cfg = _setup(sandbox, envelope, x1=X1_CSV + "1,10,9.9\n")
+    with pytest.raises(InvalidDataError, match="重复"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_yk_duplicate_in_y(sandbox, envelope):
+    """Y 按 yk 重复匹配 → InvalidDataError"""
+    cfg = _setup(sandbox, envelope, y=Y_CSV + "1,0,202512\n")
+    with pytest.raises(InvalidDataError, match="重复"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_wide_yk_duplicate(sandbox, envelope):
+    """xk 唯一但合并后 yk 重复(同 k1 不同 k2)→ InvalidDataError,防 left join 行数爆炸"""
+    cfg = _setup(sandbox, envelope, x1="k1,k2,f_a\n1,10,0.5\n1,11,1.5\n",
+                 x2="k1,k2,f_b\n1,10,7\n1,11,8\n")
+    with pytest.raises(InvalidDataError, match="重复"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_yk_swallowed_by_suffix(sandbox, envelope):
+    """yk 非 xk 子集且为两 X 同名非键列 → merge 后缀吞键 → InvalidDataError"""
+    roles = (_roles("x1", [("k1", "id_number"), ("k2", "id_number"), ("f_a", "feature")])
+             + _roles("x2", [("k1", "id_number"), ("k2", "id_number"), ("f_b", "feature")])
+             + _roles("y", [("k2", "id_number"), ("target", "target"), ("month", "month")]))
+    cfg = _setup(sandbox, envelope, roles=roles,
+                 y="k2,target,month\n10,0,202512\n20,1,202601\n")
+    cfg["data"]["x_join_x_keys"] = ["k1"]
+    cfg["data"]["y_join_x_keys"] = ["k2"]
+    with pytest.raises(InvalidDataError, match="冲突后缀"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+@pytest.mark.parametrize("role", ["feature", "target", "month", "exclude"])
+def test_forbidden_key_role(sandbox, envelope, role):
+    """target/month/feature/exclude 角色列作键 → InvalidDataError,错误含列名与角色"""
+    roles = _roles("x1", [("k1", role), ("k2", "id_number"), ("f_a", "feature")]) + BASE_ROLES[3:]
+    cfg = _setup(sandbox, envelope, roles=roles)
+    with pytest.raises(InvalidDataError, match=role):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_multi_x_no_xk(sandbox, envelope):
+    """多 X 且 xk 空 → InvalidDataError,禁笛卡尔积"""
+    cfg = _setup(sandbox, envelope)
+    cfg["data"]["x_join_x_keys"] = []
+    with pytest.raises(InvalidDataError, match="x_join_x_keys"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_bad_target(sandbox, envelope):
+    """target 非 0/1 → InvalidDataError"""
+    cfg = _setup(sandbox, envelope, y="k1,target,month\n1,2,202512\n2,1,202601\n")
+    with pytest.raises(InvalidDataError, match="target"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_bad_month(sandbox, envelope):
+    """month 格式非法(202513)→ InvalidDataError"""
+    cfg = _setup(sandbox, envelope, y="k1,target,month\n1,0,202513\n2,1,202601\n")
+    with pytest.raises(InvalidDataError, match="month"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def _cli(sandbox, cfg_path, *flags):
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "data_join.py"),
+         "--config", cfg_path, "--run-id", RUN, *flags],
+        cwd=sandbox, capture_output=True, text=True, timeout=30)
+    return r.returncode, json.loads(r.stdout.strip())
+
+
+def test_cli_success(sandbox, envelope, cfg):
+    """CLI 成功:exit 0,信封 schema 齐全,params 记录本步 5 个入参键"""
+    c = _setup(sandbox, envelope)
+    code, s = _cli(sandbox, cfg(data=c["data"]))
+    assert code == 0 and s["status"] == "success"
+    assert s["out"] == f"artifacts/{RUN}_data_join.json"
+    assert s["summary"] == {"n_rows": 4, "n_features": 2, "base_data": 2, "test_data": 2}
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["run_id"] == RUN and env["step"] == "data_join" and env["tool"] == "tools/data_join.py"
+    assert set(env["params"]) == {"data.x_join_x_keys", "data.y_join_x_keys",
+                                  "data.split_col", "data.month_col", "data.target_col"}
+    assert env["results"]["phase"] == "joined"
+
+
+def test_cli_precheck_and_error(sandbox, envelope, cfg):
+    """CLI --precheck 落 pending;失败(yk 缺失)exit 2 信封落 errors/ 含 hint"""
+    c = _setup(sandbox, envelope, x2="k1,k2,f_b\n1,10,7\n2,20,8\n9,90,9\n")
+    code, s = _cli(sandbox, cfg(data=c["data"]), "--precheck")
+    assert code == 0 and s["status"] == "success"
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["results"]["phase"] == "precheck_pending"
+    c["data"]["y_join_x_keys"] = []
+    code, s = _cli(sandbox, cfg(data=c["data"]))
+    assert code == 2 and s["status"] == "error"
+    assert s["out"] == f"errors/{RUN}_data_join.json"
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["error"]["hint"] and env["results"] == {}
