@@ -5,6 +5,8 @@ import json
 
 from qwen_agent.tools.base import BaseTool, register_tool
 
+from tools.common.artifact import write_artifact
+
 #============== function 注册 ===============
 
 @register_tool("analysis_agent")
@@ -21,6 +23,17 @@ class AnalysisAgent(BaseTool):
 
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
+        # 协议 4.5:缺 step/run_id 先落失败信封到 errors/ 再返回统一状态行
+        missing = [k for k in ("step", "run_id") if not p.get(k)]
+        if missing:
+            out = write_artifact(
+                p.get("run_id") or "unknown", p.get("step") or "unknown", "agents/analysis_agent.py",
+                params=p, status="error",
+                error={"code": "missing_param",
+                       "message": f"缺少必传参数:{'、'.join(missing)}",
+                       "hint": "请补齐 step(待分析步骤英文名)与 run_id 后重试"},
+                out_dir="errors")
+            return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
         return self.analyze(p)
 
 #============== 业务逻辑 stub ===============
@@ -31,10 +44,18 @@ class AnalysisAgent(BaseTool):
         step=final_report 时走最终报告分支。待实现"""
         if p["step"] == "final_report":
             return self.final_report(p)
-        raise NotImplementedError("分析建议待实现")
+        return self._stub_return(p, "分析建议待实现", "补齐分析建议实现后再继续")
 
     def final_report(self, p):
         """最终报告(final_report,WORKFLOW 步骤,口径见 AGENT/analysis_agent.md【职责边界】):
         汇总各步骤产物与各分析结论,产出 {run_id}_final_report.json artifact,
         区别于 analysis 文件。占位:schema 细节待定义,见 todo_list.md。待实现"""
-        raise NotImplementedError("最终报告待实现,schema 待定义见 todo_list.md")
+        return self._stub_return(p, "最终报告待实现,schema 待定义见 todo_list.md", "补齐最终报告实现后再继续")
+
+    def _stub_return(self, p, message, hint):
+        """协议 4.5:未实现步骤统一 tool_missing 直返,信封 step=入参步骤英文名,落 errors/"""
+        out = write_artifact(
+            p["run_id"], p["step"], "agents/analysis_agent.py", params=p, status="tool_missing",
+            error={"code": "tool_missing", "message": message, "hint": hint},
+            out_dir="errors")
+        return json.dumps({"out": out, "status": "tool_missing", "summary": {}, "exit_code": 3}, ensure_ascii=False)

@@ -43,19 +43,26 @@ class PreprocessAgent(BaseTool):
                            "hint": "请提供待窥探文件路径(csv_peek.py缺少input参数)"},
                     out_dir="errors")
                 return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
-            return run_tool("tools/csv_peek.py", run_id, cfg, ["--input", p["input"]])
+            return run_tool("tools/csv_peek.py", run_id, "data_peek", cfg, ["--input", p["input"]])
         if step == "column_role_infer":
             return self.column_role_infer(p)
         if step == "pre_join_clean":
-            return run_tool("tools/data_clean.py", run_id, cfg)
+            return run_tool("tools/data_clean.py", run_id, "pre_join_clean", cfg)
         if step == "data_join":
             extra = []
             if p.get("precheck"):
                 extra.append("--precheck")
             if p.get("force"):
                 extra.append("--force")
-            return run_tool("tools/data_join.py", run_id, cfg, extra or None)
-        raise ValueError(f"未知步骤:{step}")
+            return run_tool("tools/data_join.py", run_id, "data_join", cfg, extra or None)
+        # 协议 4.5:未知步骤属非法入参,先落失败信封到 errors/ 再返回统一状态行
+        out = write_artifact(
+            run_id, step, "agents/preprocess_agent.py", params=p, status="error",
+            error={"code": "invalid_param",
+                   "message": f"未知步骤:{step}",
+                   "hint": "step 须为 data_peek/column_role_infer/pre_join_clean/data_join 之一"},
+            out_dir="errors")
+        return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
 
 #============== 业务逻辑 stub ===============
 
@@ -66,4 +73,11 @@ class PreprocessAgent(BaseTool):
         通路1(默认 mode=auto)内部 LLM 基于数据窥探(data_peek)与字典推断每列角色,
         字典缺失列标「疑似无关列」;通路2 mode=manual 产空角色表供用户人工填写。
         呈现推断表,等用户确认后写 config 并落库 column_role_infer artifact。待实现"""
-        raise NotImplementedError("列角色推断待实现")
+        # 协议 4.5:stub 未实现,先落 tool_missing 失败信封到 errors/ 再返回统一状态行
+        out = write_artifact(
+            p["run_id"], "column_role_infer", "agents/preprocess_agent.py", params=p, status="tool_missing",
+            error={"code": "tool_missing",
+                   "message": "列角色推断待实现",
+                   "hint": "补齐列角色推断实现后再继续"},
+            out_dir="errors")
+        return json.dumps({"out": out, "status": "tool_missing", "summary": {}, "exit_code": 3}, ensure_ascii=False)

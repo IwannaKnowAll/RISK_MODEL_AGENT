@@ -6,6 +6,7 @@ import json
 from qwen_agent.tools.base import BaseTool, register_tool
 
 from agents.tool_runner import run_tool
+from tools.common.artifact import write_artifact
 
 #============== function 注册 ===============
 
@@ -27,18 +28,32 @@ class ModelingAgent(BaseTool):
         step, run_id = p["step"], p["run_id"]
         cfg = p.get("config") or f"config/runs/{run_id}.json"
         if step == "bayes_search":
-            return run_tool("tools/bayes_search.py", run_id, cfg)
+            return run_tool("tools/bayes_search.py", run_id, "bayes_search", cfg)
         if step == "hyperparam_choose":
             return self.hyperparam_choose(p)
         if step == "model_train_eval":
-            return run_tool("tools/model_train.py", run_id, cfg)
+            return run_tool("tools/model_train.py", run_id, "model_train_eval", cfg)
         if step == "model_save":
-            return run_tool("tools/model_save.py", run_id, cfg)
-        raise ValueError(f"未知步骤:{step}")
+            return run_tool("tools/model_save.py", run_id, "model_save", cfg)
+        # 协议 4.5:未知步骤属非法入参,先落失败信封到 errors/ 再返回统一状态行
+        out = write_artifact(
+            run_id, step, "agents/modeling_agent.py", params=p, status="error",
+            error={"code": "invalid_param",
+                   "message": f"未知步骤:{step}",
+                   "hint": "step 须为 bayes_search/hyperparam_choose/model_train_eval/model_save 之一"},
+            out_dir="errors")
+        return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
 
 #============== 业务逻辑 stub ===============
 
     def hyperparam_choose(self, p):
         """超参挑选(hyperparam_choose,口径见 AGENT/modeling_agent.md「步骤详细口径」):
         呈现 top_n_trials 候选的「参数组 × test AUC × test KS × train-test gap」对比表并给出推荐,用户指定后落库 hyperparam_choose artifact。待实现"""
-        raise NotImplementedError("超参挑选呈现待实现")
+        # 协议 4.5:stub 未实现,先落 tool_missing 失败信封到 errors/ 再返回统一状态行
+        out = write_artifact(
+            p["run_id"], "hyperparam_choose", "agents/modeling_agent.py", params=p, status="tool_missing",
+            error={"code": "tool_missing",
+                   "message": "超参挑选呈现待实现",
+                   "hint": "补齐超参挑选实现后再继续"},
+            out_dir="errors")
+        return json.dumps({"out": out, "status": "tool_missing", "summary": {}, "exit_code": 3}, ensure_ascii=False)

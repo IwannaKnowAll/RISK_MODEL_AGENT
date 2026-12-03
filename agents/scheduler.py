@@ -1,0 +1,102 @@
+# -*- coding: utf-8 -*-
+# agents/scheduler.py — 纯代码状态机(WORKFLOW 确定性推进)
+# 信封即状态事实源:artifacts/{run_id}_{step}.json,不新增 run 级状态文件
+# LLM 不参与推进;本模块只做「定位→组参→直调→解析」,返回结构化状态交 LLM 解读
+import json
+from pathlib import Path
+
+from qwen_agent.tools.base import TOOL_REGISTRY
+
+import agents  # noqa: F401 触发五个工具 Agent 注册,供 TOOL_REGISTRY 直调
+
+#============== 状态机步骤表(项目文档【2】2 WORKFLOW 代码镜像,18 步,唯一代码事实源,同源改则同改) ===============
+
+WORKFLOW = [
+    {"step": "data_peek",            "agent": "preprocess_agent", "decision": False},
+    {"step": "column_role_infer",    "agent": "preprocess_agent", "decision": True},
+    {"step": "pre_join_clean",       "agent": "preprocess_agent", "decision": False},
+    {"step": "data_join",            "agent": "preprocess_agent", "decision": False},
+    {"step": "missing_single_stats", "agent": "stats_agent",      "decision": False},
+    {"step": "iv_decay_stats",       "agent": "stats_agent",      "decision": False},
+    {"step": "psi_stats",            "agent": "stats_agent",      "decision": False},
+    {"step": "stat_wide_merge",      "agent": "stats_agent",      "decision": False},
+    {"step": "rule_screen",          "agent": "screen_agent",     "decision": False},
+    {"step": "correlation_cluster",  "agent": "stats_agent",      "decision": False},
+    {"step": "pre_model_importance", "agent": "stats_agent",      "decision": False},
+    {"step": "stat_wide_complete",   "agent": "stats_agent",      "decision": False},
+    {"step": "var_select",           "agent": "screen_agent",     "decision": True},
+    {"step": "bayes_search",         "agent": "modeling_agent",   "decision": False},
+    {"step": "hyperparam_choose",    "agent": "modeling_agent",   "decision": True},
+    {"step": "model_train_eval",     "agent": "modeling_agent",   "decision": False},
+    {"step": "model_save",           "agent": "modeling_agent",   "decision": False},
+    {"step": "final_report",         "agent": "analysis_agent",   "decision": False},
+]
+
+#============== 状态定位 ===============
+
+def _read_envelope(run_id, step):
+    """读 artifacts/{run_id}_{step}.json;缺失或非 success 返回 None"""
+    path = Path("artifacts") / f"{run_id}_{step}.json"
+    if not path.exists():
+        return None
+    env = json.loads(path.read_text(encoding="utf-8"))
+    return env if env.get("status") == "success" else None
+
+
+def _step_done(run_id, step):
+    """步骤完成判定。特判(AGENTS.md 2.4):规则初筛(rule_screen)无自身信封,
+    统计量宽表合并(stat_wide_merge)信封 results.waterfall 键存在即已完成"""
+    if step == "rule_screen":
+        env = _read_envelope(run_id, "stat_wide_merge")
+        return bool(env and "waterfall" in (env.get("results") or {}))
+    return _read_envelope(run_id, step) is not None
+
+
+def locate_next(run_id):
+    """按注册表顺序定位下一步:
+    - 全部完成 → {"state": "done"}
+    - 决策步信封 success 但 results.user_confirmed=false → {"state": "paused", ...}(等用户确认写回)
+    - 否则首个无 success 信封的步骤 → {"state": "pending", ...}"""
+    for s in WORKFLOW:
+        step = s["step"]
+        if _step_done(run_id, step):
+            if s["decision"]:
+                env = _read_envelope(run_id, step)
+                if not (env.get("results") or {}).get("user_confirmed", False):
+                    return {"state": "paused", "step": step, "agent": s["agent"],
+                            "summary": env.get("summary", {}), "results": env.get("results", {})}
+            continue
+        return {"state": "pending", "step": step, "agent": s["agent"], "decision": s["decision"]}
+    return {"state": "done"}
+
+#============== 确定性推进 ===============
+
+def advance(run_id, config=None, step_params=None):
+    """推进循环:定位 → 组参 {step, run_id}(+config+透传参数)→ 同进程直调 FunctionAgent.call → 解析单行 JSON。
+    success 进下一步;决策暂停 / 非 success(exit_code 2/3/4)停止,返回结构化状态交 LLM 解读。
+    step_params:{步骤英文名: {额外入参}},如 {"data_peek": {"input": "data/x.csv"}}"""
+    executed = []  # 本次 advance 已执行步骤的状态行摘要
+    while True:
+        loc = locate_next(run_id)
+        if loc["state"] == "done":
+            return {"state": "done", "executed": executed}
+        if loc["state"] == "paused":
+            return {**loc, "executed": executed}
+        step = loc["step"]
+        params = {"step": step, "run_id": run_id}
+        if config:
+            params["config"] = config
+        params.update((step_params or {}).get(step, {}))
+        agent = TOOL_REGISTRY[loc["agent"]]()
+        status = json.loads(agent.call(json.dumps(params, ensure_ascii=False)))
+        executed.append({"step": step, "status": status.get("status"), "summary": status.get("summary", {})})
+        if status.get("status") != "success":
+            # 失败详情在信封(协议 5.3),读 out 路径取 error.hint 供 LLM 解读
+            error = None
+            out = status.get("out")
+            if out and Path(out).exists():
+                error = json.loads(Path(out).read_text(encoding="utf-8")).get("error")
+            return {"state": "stopped", "step": step, "status": status.get("status"),
+                    "exit_code": status.get("exit_code"), "summary": status.get("summary", {}),
+                    "error": error, "executed": executed}
+        # 决策步 success 后由下一轮 locate_next 按 user_confirmed 判暂停,循环自然收敛

@@ -43,4 +43,4 @@ class StatsAgent(BaseTool):
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
         step = p["step"]
-        return run_tool(SCRIPTS[step], p["run_id"], p.get("config"), EXTRA_ARGS.get(step))
+        return run_tool(SCRIPTS[step], p["run_id"], step, p.get("config"), EXTRA_ARGS.get(step))
