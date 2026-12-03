@@ -45,7 +45,7 @@
 {
   "binning": {"iv_init_bins": 100, "iv_max_bins": 6, "psi_bins": 10},
   "corr": {"corr_cluster_r": 0.8},
-  "lgbm": {"pre_model_params": {"bagging_fraction": 0.7, "bagging_freq": 1, "feature_fraction": 0.7, "lambda_l1": 20, "lambda_l2": 20, "learning_rate": 0.05, "max_depth": 2, "metric": "auc", "min_data_in_leaf": 500, "n_jobs": 1, "num_leaves": 4, "num_threads": 1, "objective": "binary", "seed": 42, "deterministic": true, "verbosity": -1}}
+  "lgbm": {"pre_model_params": {"bagging_fraction": 0.7, "bagging_freq": 1, "feature_fraction": 0.7, "lambda_l1": 20, "lambda_l2": 20, "learning_rate": 0.05, "max_depth": 2, "metric": "auc", "min_data_in_leaf": 500, "n_jobs": 1, "num_leaves": 4, "num_iterations": 200, "num_threads": 1, "objective": "binary", "seed": 42, "deterministic": true, "verbosity": -1}}
 }
 ```
 
@@ -91,8 +91,9 @@
 
 **预模型重要度(pre\_model\_importance,tools/lgbm\_importance.py,统计 Agent)**
 
-- 仅对规则初筛(rule\_screen)存活指标;train+test 训练、oot 验证;固定默认参数「pre\_model\_params」(含 seed 与 deterministic,保证可复现),不寻参、不做早停调参
-- 输出 gain 与 gain 占比(全特征 gain 归一化),按占比降序
+- 仅对规则初筛(rule\_screen)存活指标;train+test 训练、oot 验证;固定默认参数「pre\_model\_params」(含 num\_iterations=200、seed 与 deterministic,保证可复现),不寻参、不做早停调参;缺失值由 lightgbm 原生处理,不填充
+- 输出 gain 与 gain 占比(全特征 gain 归一化),按占比降序编 rank(并列按存活顺序);全体存活指标都出行,未被分裂使用的 gain=0
+- 边界语义(2026-12-03 裁决):oot 空集或 oot 标签单一类别 → oot\_auc/oot\_ks 置 null+warning,正常落库;总 gain=0(模型零分裂)→ gain\_ratio 全 0、rank 按存活顺序,正常落库
 - 产物:{run\_id}\_pre\_model\_importance.json,{feature, gain, gain\_ratio, rank} + 预模型 oot AUC/KS 参考
 
 **统计量宽表补齐(stat\_wide\_complete,tools/stat\_merge.py 第二次调用,统计 Agent)**
