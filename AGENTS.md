@@ -111,7 +111,7 @@
 7. Git 版本管理规则
 
 - 7.1 初始化(一次性):git init → 用户创建远程仓库并提供地址 → 写入 AGENTS.md 末尾 → git remote add origin <url> → 首次全量 push
-- 7.2 分支策略:每个工具/迭代在 feature/<名称> 分支开发,小步提交不限次数,提交信息用 Conventional Commits(feat/fix/docs/refactor/test);测试通过后 squash merge 进 main,一个迭代一条提交
+- 7.2 分支策略:每个工具/迭代在 feature/<名称> 分支开发,小步提交不限次数,提交信息用 Conventional Commits(feat/fix/docs/refactor/test);测试通过后 squash merge 进 main2-min_finish(集成分支),一个迭代一条提交
 - 7.3 迭代前检查:开始改码前确认工作区干净且已推送(git status);有未提交改动先提交推送再开工
 - 7.4 高危备份:高危重构(改分箱算法、指标公式、调用/落库协议等)前,必须依次执行并全部成功:
   - git add -A
