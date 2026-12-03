@@ -11,7 +11,7 @@
 | 数据窥探 | data_peek | 确定性 | tools/csv_peek.py | 已实现 |
 | 列角色推断 | column_role_infer | Agent 级(LLM 推断)+决策点 | agents/preprocess_agent.py | agent_mocks |
 | 拼表前清洗 | pre_join_clean | 确定性 | tools/data_clean.py | 已实现 |
-| 宽表连接 | data_join | 确定性 | tools/data_join.py | stub |
+| 宽表连接 | data_join | 确定性 | tools/data_join.py | 已实现 |
 | 缺失单一值统计 | missing_single_stats | 确定性 | tools/missing_single.py | stub |
 | IV衰减率统计 | iv_decay_stats | 确定性 | tools/iv_calc.py | stub |
 | PSI统计 | psi_stats | 确定性 | tools/psi_calc.py | stub |
@@ -67,6 +67,8 @@
 进度:第 1 项 data_peek 已完成(2026-12-03,53fece6):CSV-only+体积/内存预估,L1 金样本 12 例、全量门禁 25 例通过,真实数据三文件 CLI 直调合并信封验证通过;io_utils/mocks 同步删 Parquet 分支,requirements 与 AGENTS 9.1 删 pyarrow。
 
 进度:第 2 项 pre_join_clean 已完成(2026-12-03,a3cdd55):列角色信封确认门禁+column_mapping 改名+仅 feature 列特殊值转 nan+ds 字符串化 mixed 解析(修 mock 整型 epoch 误析隐患)+month 派生,L1 金样本 13 例、全量门禁 38 例通过,真实数据三文件 CLI 直调验证通过(20w/20w/19.5w,month 跨 202505-202604 逐行与 ds 前 6 位一致);default_config data 段同步:data_x 列表化/column_mapping/month_derive_from 新增、date_cols 改名 ds_cols。
+
+进度:第 3 项 data_join 已完成(2026-12-03,f4d1051):键角色校验(target/month/feature/exclude 禁作键)+多X无xk守卫+合并后yk存在/唯一校验+MultiIndex匹配计数+复用 io_utils 目标/月份校验,预检 precheck_pending/force 语义保持 mock;L1 金样本 22 例、全量门禁 60 例通过;真实数据验证(键按 Melody 约束:xk=[ds,id_number,mobile,test_id],yk=[ds,id_number,mobile]):X1↔X2 匹配率 97.511%(4978 行未匹配,预检待裁决,沙箱 force 仅验机制),Y 基表 19.5w 全匹配,宽表 19.5w 行 25 特征,base 142731/test 52269;default_config join_keys 拆为 x_join_x_keys/y_join_x_keys。
 
 ## 四、mock 路由(已确认:保留全局开关)
 
