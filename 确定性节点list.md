@@ -16,7 +16,7 @@
 | IV衰减率统计 | iv_decay_stats | 确定性 | tools/iv_calc.py | 已实现 |
 | PSI统计 | psi_stats | 确定性 | tools/psi_calc.py | 已实现 |
 | 统计量宽表合并 | stat_wide_merge | 确定性 | tools/stat_merge.py | 已实现(仅 merge 相位) |
-| 规则初筛 | rule_screen | 确定性(规则型) | tools/var_screen.py | stub |
+| 规则初筛 | rule_screen | 确定性(规则型) | tools/var_screen.py | 已实现 |
 | 相关性聚簇 | correlation_cluster | 确定性 | tools/correlation.py | stub |
 | 预模型重要度 | pre_model_importance | 确定性 | tools/lgbm_importance.py | stub |
 | 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | stub |
@@ -38,6 +38,7 @@
 | io_utils.py | 已实现(加载/run_id/校验) | 数据链各步 |
 | binning.py | 已实现(等频/边界应用/卡方合并) | iv_decay_stats、psi_stats |
 | metrics.py | 已实现(WOE/IV、PSI、AUC、KS) | iv_decay_stats、psi_stats、pre_model_importance、model_train_eval |
+| rules.py | 已实现(screen_rules 保留条件判定,源自 mocks/_helpers 迁移) | rule_screen、var_select |
 
 ## 三、替换顺序(已确认:按 WORKFLOW 上游顺序,保证下游消费真实产物)
 
@@ -79,6 +80,8 @@
 进度:第 7 项 psi_stats 已完成(2026-12-03,6eb9def):逐对比较独立切分(每对以 expected 群体非空样本等频 psi_bins=10 定边界套两群体,空值独立 missing 箱,占比 floor 1e-6);四口径 + monthly_detail 与 mock 同构;边界裁决落地:单月数据三个月度 max=0.0、oot 空集主口径 null+warning;缺参/非法参→missing_param/invalid_param;L1 金样本 13 例(含 toad.metrics.PSI 对照)、全量门禁 114 例通过;真实数据 25 特征 CLI 直调验证(195000 行/12 个月,月度明细长度与 max 一致性,toad 对照 3 特征取双方非空箱子集 1e-6 内一致——toad 零格产 NaN 无平滑,floor 路径由 L1 覆盖);实测 psi_train_test_vs_oot 范围 0.0000724-0.2573,fuzhu_sb_s 超初筛阈值 0.25;psi_adjacent_month_max 最大 zc 0.4327,业务裁决留待规则初筛(rule_screen)。
 
 进度:第 8 项 stat_wide_merge 已完成(2026-12-03,931e2d0):三统计信封剔明细列(bins/monthly_detail/warning)按 file_name+feature 外连接,落 data/{run_id}_stat_wide.csv;集合一致性裁决落地:三表 (file_name,feature) 集合不一致→invalid_data(退出码 4),不做静默 null 兜底;不预留瀑布键(由 var_screen 写回);本步零 config 键;L1 金样本 10 例、全量门禁 124 例通过;真实数据全链 CLI 验证(25 行 10 统计列,data_X1 20/data_X2_子分 5,逐格与上游一致);complete 相位留 stub 至第 12 项。
+
+进度:第 9 项 rule_screen 已完成(2026-12-03,d5a9840):copy mock 判定逻辑(逐规则顺序评估存活指标、null 跳过+预警、warn 仅标记、exclude 剔除、gain_ratio 跳过、psi_* 通配);rule_passes/_OPS 迁 tools/common/rules.py(var_select 复用,mocks 改引用);新增 screen_rules 缺参/非法校验(missing_param/invalid_param);裁决落地:存活 0→business_error(退出码 2)零写回,提示调阈值重跑;L1 金样本 17 例、全量门禁 141 例通过;真实数据沙箱双场景验证:默认阈值 25 指标全剔(iv 全部低于 0.02)→exit 2 零写回;沙箱 iv 阈值放宽 0.0001(不改 default_config)→存活 19/25,瀑布 11 条与独立重算一致;剔除 6:f20/fuzhu_gl_s/fuzhu_xw_s(iv_oot<0.0001)、fuzhu_dt_s(psi_vs_first_month_max 0.681)、fuzhu_sb_s(psi_train_test_vs_oot 0.2573)、zc(psi_adjacent_month_max 0.4327);后续第 10-16 项真实数据验证沿用放宽阈值沙箱配方。
 
 ## 四、mock 路由(已确认:保留全局开关)
 

@@ -59,6 +59,9 @@
 **规则初筛(rule_screen,tools/var_screen.py,筛选 Agent,不新增 artifact)**
 - 读取 config「screen_rules」与统计宽表,逐规则执行剔除/预警判定(只评估宽表已合并统计量对应的规则,语义见本文件「screen_rules 语义」);kept/reason 写回宽表 csv
 - 输出筛选瀑布表(DataFrame):逐规则 {rule, dropped_count, remaining_count, cumulative_dropped_ratio}(每规则删除指标数、剩余指标数、累计删除比例),写入统计量宽表合并(stat_wide_merge)信封 results
+- 参数校验:screen_rules 缺失 → missing_param;stat/op/value/level 非法 → invalid_param(均落 errors/,退出码 2)
+- 裁决(2026-12-03):初筛存活指标为 0 → business_error(退出码 2),提示调整 screen_rules 阈值后重跑本步;不写回宽表 kept/reason、不写信封瀑布表
+- 规则保留条件判定 rule_passes 位于 tools/common/rules.py(与指标终筛共用)
 - 初筛存活指标进入相关性聚簇(correlation_cluster)与预模型重要度(pre_model_importance)
 
 **指标终筛(var_select,tools/var_select.py,筛选 Agent)**
