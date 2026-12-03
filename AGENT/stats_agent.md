@@ -85,6 +85,8 @@
 **相关性聚簇(correlation\_cluster,tools/correlation.py,统计 Agent)**
 
 - 仅对规则初筛(rule\_screen)存活指标两两计算皮尔森系数(成对完整观测),|r| >「corr\_cluster\_r」(默认 0.8)用并查集归簇
+- 计算口径(2026-12-03 裁决):在全量建模宽表上计算(不限划分);皮尔森直调 scipy.stats.pearsonr;退化对(成对完整观测不足 2 行、或对内零方差)直接跳过,不入 corr\_pairs、不并簇;corr\_cluster\_r 合法域 (0,1],判定为严格 |r|>阈值;簇号按首现顺序 1..n,单例自成一簇
+- 统计宽表缺 kept 列(初筛未执行)→ invalid\_data(退出码 4),提示先执行规则初筛(rule\_screen)
 - 产物:{run\_id}\_correlation\_cluster.json,相关矩阵摘要 + 簇列表(不直接剔除,供指标终筛(var\_select)决策)
 
 **预模型重要度(pre\_model\_importance,tools/lgbm\_importance.py,统计 Agent)**

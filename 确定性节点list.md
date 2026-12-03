@@ -17,7 +17,7 @@
 | PSI统计 | psi_stats | 确定性 | tools/psi_calc.py | 已实现 |
 | 统计量宽表合并 | stat_wide_merge | 确定性 | tools/stat_merge.py | 已实现(仅 merge 相位) |
 | 规则初筛 | rule_screen | 确定性(规则型) | tools/var_screen.py | 已实现 |
-| 相关性聚簇 | correlation_cluster | 确定性 | tools/correlation.py | stub |
+| 相关性聚簇 | correlation_cluster | 确定性 | tools/correlation.py | 已实现 |
 | 预模型重要度 | pre_model_importance | 确定性 | tools/lgbm_importance.py | stub |
 | 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | stub |
 | 指标终筛 | var_select | 确定性(规则型)+决策点 | tools/var_select.py | stub |
@@ -82,6 +82,8 @@
 进度:第 8 项 stat_wide_merge 已完成(2026-12-03,931e2d0):三统计信封剔明细列(bins/monthly_detail/warning)按 file_name+feature 外连接,落 data/{run_id}_stat_wide.csv;集合一致性裁决落地:三表 (file_name,feature) 集合不一致→invalid_data(退出码 4),不做静默 null 兜底;不预留瀑布键(由 var_screen 写回);本步零 config 键;L1 金样本 10 例、全量门禁 124 例通过;真实数据全链 CLI 验证(25 行 10 统计列,data_X1 20/data_X2_子分 5,逐格与上游一致);complete 相位留 stub 至第 12 项。
 
 进度:第 9 项 rule_screen 已完成(2026-12-03,d5a9840):copy mock 判定逻辑(逐规则顺序评估存活指标、null 跳过+预警、warn 仅标记、exclude 剔除、gain_ratio 跳过、psi_* 通配);rule_passes/_OPS 迁 tools/common/rules.py(var_select 复用,mocks 改引用);新增 screen_rules 缺参/非法校验(missing_param/invalid_param);裁决落地:存活 0→business_error(退出码 2)零写回,提示调阈值重跑;L1 金样本 17 例、全量门禁 141 例通过;真实数据沙箱双场景验证:默认阈值 25 指标全剔(iv 全部低于 0.02)→exit 2 零写回;沙箱 iv 阈值放宽 0.0001(不改 default_config)→存活 19/25,瀑布 11 条与独立重算一致;剔除 6:f20/fuzhu_gl_s/fuzhu_xw_s(iv_oot<0.0001)、fuzhu_dt_s(psi_vs_first_month_max 0.681)、fuzhu_sb_s(psi_train_test_vs_oot 0.2573)、zc(psi_adjacent_month_max 0.4327);后续第 10-16 项真实数据验证沿用放宽阈值沙箱配方。
+
+进度:第 10 项 correlation_cluster 已完成(2026-12-03,48a6cf7):load_stat_wide/survivors 迁 tools/common/stats_io.py(copy 自 mocks/_helpers,mocks 不动;survivors 加 kept 列缺失→invalid_data 校验,第 11 项复用);皮尔森直调 scipy.stats.pearsonr(全量宽表、成对完整观测),并查集/簇号首现顺序/输出 schema 与 mock 同构;裁决落地:退化对(完整观测<2 或对内零方差)直接跳过不入 corr_pairs 不并簇,corr_cluster_r 合法域 (0,1]、判定严格 |r|>阈值;L1 金样本 19 例(含 scipy 对照)、全量门禁 160 例通过;真实数据沙箱验证(放宽阈值配方,存活 19):171 对、抽查 5 对 r 与 scipy 1e-6 内一致、簇与独立并查集重算一致,阈值 0.8 下 19 簇全单例。
 
 ## 四、mock 路由(已确认:保留全局开关)
 
