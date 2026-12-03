@@ -102,7 +102,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 
 - 步骤名:数据窥探(data_peek);预处理 Agent;tools/csv_peek.py
 - 输入:三类原始文件路径(--input 直传,一次一文件,多文件分别调用);config peek_rows(默认 5)
-- 处理:只读前 peek_rows 行(CSV nrows 限内存)+ 完整列名 + dtype(CSV 样本推断,Parquet schema);总行数 Parquet 取 metadata.num_rows、CSV 只读最窄列计数;体积取磁盘 stat;全量内存按固定公式预估 n_rows×(8+Σ列宽),单位自适应
+- 处理:只读前 peek_rows 行(nrows 限内存)+ 完整列名 + dtype(样本推断);总行数只读最窄列计数;体积取磁盘 stat;全量内存按固定公式预估 n_rows×(8+Σ列宽),单位自适应
 - 输出:{run_id}_data_peek.json;多次调用按 file_key(文件名去扩展名)合并 results 进同一信封,同文件重跑覆盖更新
 - 失败:文件缺失 → error(退出码 2);类型不支持 → invalid_data(退出码 4);失败信封落 errors/{run_id}_data_peek.json
 - 真实样例(摘录,run 20261130_131625,源 artifacts/20261130_131625_data_peek.json;路径相对化,身份证/手机号哈希脱敏):

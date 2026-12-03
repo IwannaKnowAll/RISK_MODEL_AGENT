@@ -30,8 +30,8 @@
 
 1. 三类输入文件(路径与列名在 config 指定):
 - 指标字典 dict_file(CSV,可选):含「指标名列」「中文含义列」两列,实际列名由用户指定。用途:全流程展示中文含义 + 校验——data_X 中未出现在字典的列自动标记「疑似无关列」,供列角色推断参考。dict_name_col/dict_desc_col 未配置(null)视为无字典,跳过字典校验与疑似无关标记;配置了列名则 dict_file 必须存在且含该两列
-- 指标文件 data_X(CSV/Parquet,支持多个):config data.data_x 为文件路径列表;每文件一行一个样本
-- 标签文件 data_Y(CSV/Parquet,仅一个):含关联键、标签列、月份列
+- 指标文件 data_X(仅 CSV,支持多个):config data.data_x 为文件路径列表;每文件一行一个样本
+- 标签文件 data_Y(仅 CSV,仅一个):含关联键、标签列、月份列
 
 2. 新列名规则(column_role_infer 角色卡「新列名」列):
 - 规范名仅 5 个:test_id(索引)/ id_number(身份证)/ mobile(手机号)/ ds(日期)/ month(月份);代码与 config 用英文名,回答用户用「中文名(英文名)」
@@ -79,8 +79,8 @@
 {
   "data": {
     "dict_file": "data/dict.csv",
-    "data_x": ["data/data_x_1.parquet", "data/data_x_2.parquet"],
-    "data_y": "data/data_y.parquet",
+    "data_x": ["data/data_x_1.csv", "data/data_x_2.csv"],
+    "data_y": "data/data_y.csv",
     "column_mapping": {},
     "x_join_x_keys": ["test_id"],
     "y_join_x_keys": ["test_id", "ds"],
@@ -103,10 +103,10 @@
 【步骤详细口径】
 
 **数据窥探(data_peek,tools/csv_peek.py,预处理 Agent)**
-- 单文件剖析:只读前「peek_rows」行(默认 5,CSV 用 nrows 限内存)+ 完整列名 + 各列 dtype(CSV 为样本推断,Parquet 取 schema)
-- 总行数:Parquet 取 metadata.num_rows(零全量读取);CSV 只读最窄列(usecols)计数
+- 单文件剖析:只读前「peek_rows」行(默认 5,用 nrows 限内存)+ 完整列名 + 各列 dtype(样本推断)
+- 总行数:只读最窄列(usecols)计数
 - 文件体积直接取磁盘 stat,不读数据;全量内存按固定公式预估:n_rows×(8+Σ列宽),bool=1、数值/日期=itemsize、object/str=8+49+样本串长(最小~最大区间);单位自适应 B/KB/MB/GB,信封同存原始字节与可读串
-- 调用接口:--input 路径直传,一次一文件,收任意 CSV/Parquet 路径;文件缺失 → status=「error」(退出码 2),类型不支持 → 「invalid_data」(退出码 4)
+- 调用接口:--input 路径直传,一次一文件,收任意 CSV 路径;文件缺失 → status=「error」(退出码 2),类型不支持 → 「invalid_data」(退出码 4)
 - Agent 接线:preprocess_agent(step=data_peek) 必传 input=文件实际路径(用户在对话中提供),直传 --input;多文件分别调用
 - 信封合并:多次调用按 file_key(文件名去扩展名)合并 results 进同一 {run_id}_data_peek.json,同文件重跑覆盖更新;失败信封落 errors/{run_id}_data_peek.json
 - 产物:{run_id}_data_peek.json
