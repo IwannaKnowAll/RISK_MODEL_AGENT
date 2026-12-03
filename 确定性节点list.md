@@ -36,8 +36,8 @@
 |---|---|---|
 | artifact.py | 已实现(信封/退出码/cli_main) | 全部 |
 | io_utils.py | 已实现(加载/run_id/校验) | 数据链各步 |
-| binning.py | stub | iv_decay_stats、psi_stats |
-| metrics.py | stub(WOE/IV、PSI、AUC、KS) | iv_decay_stats、psi_stats、pre_model_importance、model_train_eval |
+| binning.py | 已实现(等频/边界应用/卡方合并) | iv_decay_stats、psi_stats |
+| metrics.py | 已实现(WOE/IV、PSI、AUC、KS) | iv_decay_stats、psi_stats、pre_model_importance、model_train_eval |
 
 ## 三、替换顺序(已确认:按 WORKFLOW 上游顺序,保证下游消费真实产物)
 
@@ -71,6 +71,8 @@
 进度:第 3 项 data_join 已完成(2026-12-03,f4d1051):键角色校验(target/month/feature/exclude 禁作键)+多X无xk守卫+合并后yk存在/唯一校验+MultiIndex匹配计数+复用 io_utils 目标/月份校验,预检 precheck_pending/force 语义保持 mock;L1 金样本 22 例、全量门禁 60 例通过;真实数据验证(键按 Melody 约束:xk=[ds,id_number,mobile,test_id],yk=[ds,id_number,mobile]):X1↔X2 匹配率 97.511%(4978 行未匹配,预检待裁决,沙箱 force 仅验机制),Y 基表 19.5w 全匹配,宽表 19.5w 行 25 特征,base 142731/test 52269;default_config join_keys 拆为 x_join_x_keys/y_join_x_keys。
 
 进度:第 4 项 missing_single_stats 已完成(2026-12-03,15f2d5f):新增 tools/common/stats_io.py(load_wide/feature_file_map,统计类公共读取,源自 mocks/_helpers);缺失率/单一值率实算+全空列 svr=1+feature 列宽表缺失→4;L1 金样本 8 例、全量门禁 68 例通过;真实数据 25 特征逐列独立手算一致(无缺失列、无单一值率>0.99 列);本步零 config 键。
+
+进度:第 5 项 公共计算 binning/metrics 已完成(2026-12-03,5d05929):等频分箱(非空、常量列 [v,v] 退化、全空空边界)+边界应用(左闭右开、末箱含最大值、越界归首/末箱、空值 MISSING=-1)+卡方合并(相邻最小卡方逐轮合并、missing 不参与、期望 0 按 0.5 计);WOE/IV 与 PSI 占比 floor 1e-6 平滑;AUC/KS 直调 sklearn;L1 金样本 21 例、全量门禁 89 例通过,IV/PSI 与 toad 0.1.7 对照(无零格样本,toad 无平滑)、AUC/KS 与 sklearn 对照均 1e-6 内一致;toad 经清华镜像安装,仅 dev 对照。
 
 ## 四、mock 路由(已确认:保留全局开关)
 
