@@ -77,9 +77,10 @@
 
 **统计量宽表合并(stat\_wide\_merge,tools/stat\_merge.py 第一次调用,统计 Agent)**
 
-- 读取缺失单一值统计(missing\_single\_stats)、IV衰减率统计(iv\_decay\_stats)、PSI统计(psi\_stats)三个 artifact,按 file\_name + 指标名 merge 为一张「指标×统计量」宽表(DataFrame)
+- 读取缺失单一值统计(missing\_single\_stats)、IV衰减率统计(iv\_decay\_stats)、PSI统计(psi\_stats)三个 artifact,剔除明细列(bins/monthly\_detail/warning)后按 file\_name + 指标名 merge 为一张「指标×统计量」宽表(DataFrame)
+- 集合一致性(2026-12-03 裁决):三表 (file\_name, feature) 集合必须完全一致,不一致 → invalid\_data(退出码 4),不做静默 null 兜底;本步零 config 键
 - 宽表落盘 data/{run\_id}\_stat\_wide.csv
-- 产物:{run\_id}\_stat\_wide\_merge.json,results 含宽表路径、行数、统计量列清单,并预留筛选瀑布表字段供规则初筛(rule\_screen)写回
+- 产物:{run\_id}\_stat\_wide\_merge.json,results 含宽表路径、行数、统计量列清单;不预留筛选瀑布表字段,瀑布表由规则初筛(rule\_screen)写回(调度器以键存在判其完成)
 
 **相关性聚簇(correlation\_cluster,tools/correlation.py,统计 Agent)**
 

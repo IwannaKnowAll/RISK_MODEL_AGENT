@@ -15,7 +15,7 @@
 | 缺失单一值统计 | missing_single_stats | 确定性 | tools/missing_single.py | 已实现 |
 | IV衰减率统计 | iv_decay_stats | 确定性 | tools/iv_calc.py | 已实现 |
 | PSI统计 | psi_stats | 确定性 | tools/psi_calc.py | 已实现 |
-| 统计量宽表合并 | stat_wide_merge | 确定性 | tools/stat_merge.py | stub |
+| 统计量宽表合并 | stat_wide_merge | 确定性 | tools/stat_merge.py | 已实现(仅 merge 相位) |
 | 规则初筛 | rule_screen | 确定性(规则型) | tools/var_screen.py | stub |
 | 相关性聚簇 | correlation_cluster | 确定性 | tools/correlation.py | stub |
 | 预模型重要度 | pre_model_importance | 确定性 | tools/lgbm_importance.py | stub |
@@ -77,6 +77,8 @@
 进度:第 6 项 iv_decay_stats 已完成(2026-12-03,0ab7577):划分映射裁决落地(split==base_data→train+test、test_data→oot,写入 stats_agent.md「划分口径」,项目文档同步);边界仅基准非空样本定(等频 100→卡方 ≤6)套三口径,bins 明细用基准口径、末箱右闭、missing 箱始终呈现;iv_train_test<1e-6 衰减率 null+预警;缺参/非法参→missing_param/invalid_param;L1 金样本 12 例、全量门禁 101 例通过;真实数据 25 特征 CLI 直调验证(箱计数守恒、iv_part 求和一致、toad 对照 5 特征 1e-6 内一致);实测 iv_train_test 范围 0.000402-0.000982,远低于初筛阈值 0.02,业务裁决留待规则初筛(rule_screen)。
 
 进度:第 7 项 psi_stats 已完成(2026-12-03,6eb9def):逐对比较独立切分(每对以 expected 群体非空样本等频 psi_bins=10 定边界套两群体,空值独立 missing 箱,占比 floor 1e-6);四口径 + monthly_detail 与 mock 同构;边界裁决落地:单月数据三个月度 max=0.0、oot 空集主口径 null+warning;缺参/非法参→missing_param/invalid_param;L1 金样本 13 例(含 toad.metrics.PSI 对照)、全量门禁 114 例通过;真实数据 25 特征 CLI 直调验证(195000 行/12 个月,月度明细长度与 max 一致性,toad 对照 3 特征取双方非空箱子集 1e-6 内一致——toad 零格产 NaN 无平滑,floor 路径由 L1 覆盖);实测 psi_train_test_vs_oot 范围 0.0000724-0.2573,fuzhu_sb_s 超初筛阈值 0.25;psi_adjacent_month_max 最大 zc 0.4327,业务裁决留待规则初筛(rule_screen)。
+
+进度:第 8 项 stat_wide_merge 已完成(2026-12-03,931e2d0):三统计信封剔明细列(bins/monthly_detail/warning)按 file_name+feature 外连接,落 data/{run_id}_stat_wide.csv;集合一致性裁决落地:三表 (file_name,feature) 集合不一致→invalid_data(退出码 4),不做静默 null 兜底;不预留瀑布键(由 var_screen 写回);本步零 config 键;L1 金样本 10 例、全量门禁 124 例通过;真实数据全链 CLI 验证(25 行 10 统计列,data_X1 20/data_X2_子分 5,逐格与上游一致);complete 相位留 stub 至第 12 项。
 
 ## 四、mock 路由(已确认:保留全局开关)
 
