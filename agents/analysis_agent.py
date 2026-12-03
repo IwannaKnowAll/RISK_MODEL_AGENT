@@ -2,6 +2,7 @@
 # agents/analysis_agent.py — 分析 Agent(任意阶段,职责见 AGENT/analysis_agent.md)
 # 只读 artifacts/ 与宽表,输出分析建议,不做数值计算;结论落库 {run_id}_analysis_<步骤英文名>.json
 import json
+from pathlib import Path
 
 from qwen_agent.tools.base import BaseTool, register_tool
 
@@ -50,6 +51,12 @@ class AnalysisAgent(BaseTool):
         """最终报告(final_report,WORKFLOW 步骤,口径见 AGENT/analysis_agent.md【职责边界】):
         汇总各步骤产物与各分析结论,产出 {run_id}_final_report.json artifact,
         区别于 analysis 文件。占位:schema 细节待定义,见 todo_list.md。待实现"""
+        cfg_path = p.get("config") or f"config/runs/{p['run_id']}.json"
+        cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        if cfg.get("mock_mode"):
+            # MOCK 通路:汇总各步骤信封 step/status/summary,最小占位 schema
+            from tools.mocks.agent_mocks import final_report_mock
+            return final_report_mock(p)
         return self._stub_return(p, "最终报告待实现,schema 待定义见 todo_list.md", "补齐最终报告实现后再继续")
 
     def _stub_return(self, p, message, hint):

@@ -195,6 +195,7 @@
   },
   "peek_rows": 5,
   "top_n_trials": 20,
+  "mock_mode": false,
   "max_retries": 2,
   "tool_timeout_seconds": 600
 }

@@ -2,6 +2,7 @@
 # agents/modeling_agent.py — 建模 Agent(寻参与建模评估,职责见 AGENT/modeling_agent.md)
 # CLI 接线真实,寻参/训练计算在 tools/ stub
 import json
+from pathlib import Path
 
 from qwen_agent.tools.base import BaseTool, register_tool
 
@@ -49,6 +50,12 @@ class ModelingAgent(BaseTool):
     def hyperparam_choose(self, p):
         """超参挑选(hyperparam_choose,口径见 AGENT/modeling_agent.md「步骤详细口径」):
         呈现 top_n_trials 候选的「参数组 × test AUC × test KS × train-test gap」对比表并给出推荐,用户指定后落库 hyperparam_choose artifact。待实现"""
+        cfg_path = p.get("config") or f"config/runs/{p['run_id']}.json"
+        cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        if cfg.get("mock_mode"):
+            # MOCK 通路:取寻参首位 trial 为 chosen,协议与真实实现一致
+            from tools.mocks.agent_mocks import hyperparam_choose_mock
+            return hyperparam_choose_mock(p)
         # 协议 4.5:stub 未实现,先落 tool_missing 失败信封到 errors/ 再返回统一状态行
         out = write_artifact(
             p["run_id"], "hyperparam_choose", "agents/modeling_agent.py", params=p, status="tool_missing",

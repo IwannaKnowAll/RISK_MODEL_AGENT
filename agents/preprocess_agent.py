@@ -2,6 +2,7 @@
 # agents/preprocess_agent.py — 预处理 Agent(数据接入,职责见 AGENT/preprocess_agent.md)
 # 以 function 形式注册供主 Agent 调用;CLI 接线真实,业务逻辑 stub
 import json
+from pathlib import Path
 
 from qwen_agent.tools.base import BaseTool, register_tool
 
@@ -73,6 +74,12 @@ class PreprocessAgent(BaseTool):
         通路1(默认 mode=auto)内部 LLM 基于数据窥探(data_peek)与字典推断每列角色,
         字典缺失列标「疑似无关列」;通路2 mode=manual 产空角色表供用户人工填写。
         呈现推断表,等用户确认后写 config 并落库 column_role_infer artifact。待实现"""
+        cfg_path = p.get("config") or f"config/runs/{p['run_id']}.json"
+        cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        if cfg.get("mock_mode"):
+            # MOCK 通路:确定性角色推断,协议与真实实现一致
+            from tools.mocks.agent_mocks import column_role_infer_mock
+            return column_role_infer_mock(p)
         # 协议 4.5:stub 未实现,先落 tool_missing 失败信封到 errors/ 再返回统一状态行
         out = write_artifact(
             p["run_id"], "column_role_infer", "agents/preprocess_agent.py", params=p, status="tool_missing",

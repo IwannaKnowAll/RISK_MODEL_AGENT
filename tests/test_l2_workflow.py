@@ -1,0 +1,112 @@
+# -*- coding: utf-8 -*-
+# tests/test_l2_workflow.py — L2 流程集成测试(AGENTS.md 8.1):全链路 Mock 闭环端到端
+# 1000 行合成数据(固定 seed,6 个月份,split_col 可切 base_data/test_data),
+# 执行 WORKFLOW 全部步骤:断言 artifact 全生成(命名注册表)、信封 schema 合法、特征数单调不增、
+# 三决策步 paused→模拟确认→推进,最终 done。测试只用合成数据(8.2),全落 pytest 临时沙箱
+import json
+from pathlib import Path
+
+from qwen_agent.tools.base import TOOL_REGISTRY
+
+from agents.scheduler import WORKFLOW, advance
+from conftest import ROOT, RUN
+
+CFG = f"config/runs/{RUN}.json"
+ENVELOPE_KEYS = {"run_id", "step", "tool", "timestamp", "params", "status", "results", "summary"}
+
+
+def _env_path(step):
+    return Path("artifacts") / f"{RUN}_{step}.json"
+
+
+def _read_env(step):
+    return json.loads(_env_path(step).read_text(encoding="utf-8"))
+
+
+def _confirm(step, **extra_results):
+    """模拟用户决策确认:信封 results.user_confirmed 写回 true(决策步恢复同源)"""
+    env = _read_env(step)
+    env["results"]["user_confirmed"] = True
+    env["results"].update(extra_results)
+    _env_path(step).write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _update_cfg(**data_updates):
+    """模拟确认后写 run 级 config(列名映射/连接键/索引列)"""
+    p = Path(CFG)
+    cfg = json.loads(p.read_text(encoding="utf-8"))
+    cfg["data"].update(data_updates)
+    p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def test_l2_mock_end_to_end(sandbox):
+    """全链路 Mock 闭环:data_peek 逐文件 → 三决策步确认 → done,17 artifact + 模型文件"""
+    # 起 run:default_config 全量复制 + mock_mode 开关 + 合成数据登记
+    from tools.mocks.gen_synth_data import generate
+    paths = generate()
+    cfg = json.loads((ROOT / "config" / "default_config.json").read_text(encoding="utf-8"))
+    cfg["mock_mode"] = True
+    cfg["tool_timeout_seconds"] = 60
+    cfg["data"]["dict_file"] = paths["dict_file"]
+    Path(CFG).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # 数据窥探(data_peek):一次一文件,字典不窥探
+    agent = TOOL_REGISTRY["preprocess_agent"]()
+    for path in paths["data_x"] + [paths["data_y"]]:
+        status = json.loads(agent.call(json.dumps(
+            {"step": "data_peek", "run_id": RUN, "config": CFG, "input": path}, ensure_ascii=False)))
+        assert status["status"] == "success"
+
+    # 推进至列角色推断(column_role_infer)决策暂停
+    r = advance(RUN, config=CFG, step_params={"column_role_infer": {"data_y": "synth_Y"}})
+    assert r["state"] == "paused" and r["step"] == "column_role_infer"
+    assert r["results"]["phase"] == "roles_pending" and r["results"]["user_confirmed"] is False
+    assert r["summary"]["features"] == 12
+    # 模拟确认:角色卡写回 + run 级 config 登记映射与连接键
+    _confirm("column_role_infer", phase="confirmed")
+    _update_cfg(column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
+                x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
+
+    # 推进至指标终筛(var_select)决策暂停:初筛存活 7,簇内去重后保留 6
+    r = advance(RUN, config=CFG)
+    assert r["state"] == "paused" and r["step"] == "var_select"
+    assert set(r["results"]["selected"]) == {"f0_01", "f0_02", "f0_04", "score_01", "score_02", "score_03"}
+    _confirm("var_select")
+
+    # 推进至超参挑选(hyperparam_choose)决策暂停
+    r = advance(RUN, config=CFG)
+    assert r["state"] == "paused" and r["step"] == "hyperparam_choose"
+    assert r["results"]["chosen_params"] and isinstance(r["results"]["trial_id"], int)
+    _confirm("hyperparam_choose")
+
+    # 推进至全流程完成
+    r = advance(RUN, config=CFG)
+    assert r["state"] == "done"
+
+    # 断言 1:artifact 全生成(18 步减规则初筛 rule_screen 无自身信封 = 17)
+    files = sorted(Path("artifacts").glob(f"{RUN}_*.json"))
+    assert len(files) == 17
+    assert {f.stem.removeprefix(f"{RUN}_") for f in files} == {s["step"] for s in WORKFLOW} - {"rule_screen"}
+
+    # 断言 2:信封 schema 合法(协议 5.2 字段齐全,run_id/step 与文件名一致,全 success)
+    for f in files:
+        env = json.loads(f.read_text(encoding="utf-8"))
+        assert ENVELOPE_KEYS <= set(env)
+        assert env["run_id"] == RUN and env["status"] == "success"
+        assert env["step"] == f.stem.removeprefix(f"{RUN}_")
+
+    # 断言 3:上下游特征数单调不增 12 → 7 → 6
+    n_join = _read_env("data_join")["results"]["n_features"]
+    waterfall = _read_env("stat_wide_merge")["results"]["waterfall"]
+    n_screen = waterfall[-1]["remaining_count"]
+    n_select = len(_read_env("var_select")["results"]["selected"])
+    assert (n_join, n_screen, n_select) == (12, 7, 6)
+    assert n_join >= n_screen >= n_select
+
+    # 断言 4:模型文件与评估/报告产物
+    assert (Path("models") / f"{RUN}_model.txt").exists()
+    assert _read_env("model_train_eval")["results"]["oot_bin_table"]
+    assert len(_read_env("final_report")["results"]["steps"]) == 16
+
+    # 断言 5:全程无失败信封
+    assert not Path("errors").exists() or not list(Path("errors").glob("*.json"))

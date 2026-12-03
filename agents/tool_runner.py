@@ -9,6 +9,8 @@ from pathlib import Path
 
 from tools.common.artifact import write_artifact
 
+ROOT = Path(__file__).resolve().parents[1]  # 仓库根:工具脚本一律按仓库根解析,沙箱 cwd 下亦可调用
+
 #============== CLI 调用 ===============
 
 def run_tool(script, run_id, step, config=None, extra_args=None):
@@ -20,6 +22,11 @@ def run_tool(script, run_id, step, config=None, extra_args=None):
     异常退出重试耗尽 → 落 errors/ 信封(error.code=unknown_error),返回 exit_code=2。"""
     config = config or f"config/runs/{run_id}.json"
     cfg = json.loads(Path(config).read_text(encoding="utf-8"))
+    if cfg.get("mock_mode"):
+        # mock 路由:tools/x.py → tools/mocks/x.py(同名镜像),真实 stub 零改动
+        script = str(ROOT / "tools" / "mocks" / Path(script).name)
+    elif not Path(script).is_absolute():
+        script = str(ROOT / script)
     timeout = cfg.get("tool_timeout_seconds", 600)
     attempts = cfg.get("max_retries", 2) + 1
     cmd = [sys.executable, script, "--config", config, "--run-id", run_id]
