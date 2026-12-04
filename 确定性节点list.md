@@ -16,11 +16,11 @@
 | IV衰减率统计 | iv_decay_stats | 确定性 | tools/iv_calc.py | 已实现 |
 | PSI统计 | psi_stats | 确定性 | tools/psi_calc.py | 已实现 |
 | 统计量宽表合并 | stat_wide_merge | 确定性 | tools/stat_merge.py | 已实现 |
-| 规则初筛 | rule_screen | 确定性(规则型) | tools/rule_screen.py | 已实现 |
+| 规则初筛 | fst_var_select | 确定性(规则型) | tools/fst_var_select.py | 已实现 |
 | 相关性聚簇 | correlation_cluster | 确定性 | tools/correlation.py | 已实现 |
 | 预模型重要度 | pre_model_importance | 确定性 | tools/lgbm_importance.py | 已实现 |
 | 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | 已实现 |
-| 指标终筛 | var_select | 确定性(规则型)+决策点 | tools/var_select.py | 已实现(工具部分;确认交互走调度 paused) |
+| 指标终筛 | final_var_select | 确定性(规则型)+决策点 | tools/final_var_select.py | 已实现(工具部分;确认交互走调度 paused) |
 | 贝叶斯寻参 | bayes_search | 确定性 | tools/bayes_search.py | 已实现 |
 | 超参挑选 | hyperparam_choose | Agent 级(呈现推荐)+决策点 | agents/modeling_agent.py | agent_mocks |
 | 正式建模评估 | model_train_eval | 确定性 | tools/model_train.py | 已实现 |
@@ -38,7 +38,7 @@
 | io_utils.py | 已实现(加载/run_id/校验) | 数据链各步 |
 | binning.py | 已实现(等频/边界应用/卡方合并) | iv_decay_stats、psi_stats、bayes_search、model_train_eval |
 | metrics.py | 已实现(WOE/IV、PSI、AUC、KS) | iv_decay_stats、psi_stats、pre_model_importance、bayes_search、model_train_eval |
-| rules.py | 已实现(screen_rules 保留条件判定 rule_passes + 参数校验 validate_rules,源自 mocks/_helpers 与 rule_screen 迁移) | rule_screen、var_select |
+| rules.py | 已实现(screen_rules 保留条件判定 rule_passes + 参数校验 validate_rules,源自 mocks/_helpers 与 fst_var_select 迁移) | fst_var_select、final_var_select |
 
 ## 三、替换顺序(已确认:按 WORKFLOW 上游顺序,保证下游消费真实产物)
 
@@ -56,11 +56,11 @@
 | 6 | iv_decay_stats | iv_calc.py | 高价值 | 5 |
 | 7 | psi_stats | psi_calc.py | 高价值 | 5 |
 | 8 | stat_wide_merge | stat_merge.py(合并) | 规则型 | 6、7 |
-| 9 | rule_screen | rule_screen.py | 规则型 | 8 |
+| 9 | fst_var_select | fst_var_select.py | 规则型 | 8 |
 | 10 | correlation_cluster | correlation.py | 高价值 | 9 |
 | 11 | pre_model_importance | lgbm_importance.py | 高价值 | 9、5 |
 | 12 | stat_wide_complete | stat_merge.py(补齐) | 规则型 | 10、11 |
-| 13 | var_select(工具部分) | var_select.py | 规则型 | 12 |
+| 13 | final_var_select(工具部分) | final_var_select.py | 规则型 | 12 |
 | 14 | bayes_search | bayes_search.py | 高价值 | 13 |
 | 15 | model_train_eval | model_train.py | 高价值 | 14、5 |
 | 16 | model_save | model_save.py | 规则型·轻 | 15 |
