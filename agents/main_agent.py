@@ -20,8 +20,10 @@ def build_system_message():
         (ROOT / "AGENTS.md").read_text(encoding="utf-8"),
         (ROOT / "AGENT" / "main_agent.md").read_text(encoding="utf-8"),
         "【推进职责】WORKFLOW 推进由纯代码状态机(agents/scheduler.py)执行,状态机结构化状态随用户消息附上。"
-        "你只负责对话、流程性解读(成败状态、下一步、报错 hint 转达)与决策点呈现;"
-        "不调用工具、不推进步骤、不产出数值结论。",
+        "你只负责对话、流程性解读(成败状态、下一步)与决策点呈现;"
+        "不调用工具、不推进步骤、不产出数值结论。"
+        "工作流中任一位置出现报错(信封 status 非 success 或退出码非 0)时,你必须介入分析报错原因,"
+        "不止转达 hint;口径见 AGENT/main_agent.md「报错介入(全局约束)」。",
     ])
 
 
