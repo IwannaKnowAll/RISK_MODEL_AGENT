@@ -31,6 +31,20 @@
 4. agents/analysis_agent.py final_report 接 run_tool 真实路径;final_report_mock schema 对齐(xlsx_path/sheets/source_artifacts)
 5. L1 金样本按 score 口径重核算(int 截断 ties);新增 tests/test_score_eval.py、tests/test_final_report.py;L2/L3 回归,pytest 354 passed
 
+## 2026-12-04 LLM 节点适配器裁决(todo 第 7 项,文档轮+实现轮已落)
+
+- 超参评价规则:硬淘汰只保留 overfit 一条——trials 起 status 列,overfit=true→Fail 否则 Success;其余硬规则直接删除,视为错误返回错误码;按 params_sort_rules 加权排序(默认 oot_ks 1 倍权重降序,Σweight×metric,并列 trial_id 升序),默认取 TOP top_n_trials=50 候选,不出理由(筛选按规则硬规定);排序规则 config 化,预留未来 UI 自定义
+- 候选对比表:寻参时计算的所有指标(含分布/单调 shape/rank 判断列)全部抽取进候选表供用户挑选
+- 报错介入全局约束:工作流中任一位置出现报错(信封 status 非 success 或退出码非 0),主 Agent 必须介入分析报错原因,不止转达 hint;口径事实源 AGENT/main_agent.md「报错介入(全局约束)」,main_agent.py 系统消息注记引用
+
+# 实现记录(LLM 节点适配器,2026-12-04 完成,feature/llm-node-adapter)
+
+1. 高危备份 tag V3.3 已推送;agents/llm_client.py 新建(oai_toolfix/deepseek-flash/DEEPSEEK_API_KEY 环境变量/use_raw_api),main.py 接线
+2. eval_tables.rank_trials + L1 金样本;hyperparam_choose 真实实现(candidates/sort_rules/chosen_params=首行参数列,chosen_by=user、user_confirmed=false)+4 单测
+3. column_role_infer 真实实现:确定性覆盖(规范名>config target/month 命中>字典成员)+pending 列内部 LLM(run 级 prompt 模板,重试≤max_retries)+非法/exclude 兜底+suspect+跨 run 历史注入+manual 空表+config 回写;10 单测(fake LLM)
+4. main_agent.py 报错介入注记;修复 call_llm 全流调用(use_raw_api 仅支持 stream=True,先重现测试后修复,契约单测 2 例防回归)
+5. scheduler 旧 stub 断言改失败停止断言;全量门禁 373 例通过;真实沙箱合成数据+真实 LLM 验证 column_role_infer 通过,日志与沙箱验后已删
+
 # 占位未定义项
 
 - 步骤重跑语义:待定义

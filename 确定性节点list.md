@@ -9,7 +9,7 @@
 | 中文名 | 英文名 | 类型 | 真实工具脚本 | 现状 |
 |---|---|---|---|---|
 | 数据窥探 | data_peek | 确定性 | tools/csv_peek.py | 已实现 |
-| 列角色推断 | column_role_infer | Agent 级(LLM 推断)+决策点 | agents/preprocess_agent.py | agent_mocks |
+| 列角色推断 | column_role_infer | Agent 级(LLM 推断)+决策点 | agents/preprocess_agent.py | 已实现(Agent 内 LLM,2026-12-04) |
 | 拼表前清洗 | pre_join_clean | 确定性 | tools/data_clean.py | 已实现 |
 | 宽表连接 | data_join | 确定性 | tools/data_join.py | 已实现 |
 | 缺失单一值统计 | missing_single_stats | 确定性 | tools/missing_single.py | 已实现 |
@@ -22,12 +22,12 @@
 | 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | 已实现 |
 | 指标终筛 | final_var_select | 确定性(规则型)+决策点 | tools/final_var_select.py | 已实现(工具部分;确认交互走调度 paused) |
 | 贝叶斯寻参 | bayes_search | 确定性 | tools/bayes_search.py | 已实现 |
-| 超参挑选 | hyperparam_choose | Agent 级(呈现推荐)+决策点 | agents/modeling_agent.py | agent_mocks |
+| 超参挑选 | hyperparam_choose | Agent 级(排序呈现)+决策点 | agents/modeling_agent.py | 已实现(rank_trials TOP N 候选,2026-12-04) |
 | 正式建模评估 | model_train_eval | 确定性 | tools/model_train.py | 已实现 |
 | 模型保存 | model_save | 确定性(模型登记保存校验) | tools/model_save.py | 已实现 |
 | 最终报告 | final_report | 确定性(xlsx 打包;LLM 解读=临时分析,不入本步计算) | tools/final_report.py | 已实现 |
 
-- 确定性节点 16 步(15 个工具脚本,stat_merge 承担 2 步);Agent 级 2 步(column_role_infer/hyperparam_choose)不在本清单替换范围(属 todo 第 7 项)
+- 确定性节点 16 步(15 个工具脚本,stat_merge 承担 2 步);Agent 级 2 步(column_role_infer/hyperparam_choose)不在本清单替换范围(属 todo 第 7 项,已于 2026-12-04 完成,见第三节末进度)
 - 决策点 3 处:列角色推断、指标终筛、超参挑选;其中指标终筛的工具计算部分属确定性,确认交互仍走调度 paused 机制
 
 ## 二、公共模块现状(tools/common/)
@@ -100,6 +100,8 @@
 进度:第 16 项 model_save 已完成(2026-12-04,1412ee1):裁决 A 案落地,措辞改「模型登记保存校验」——模型文件由 model_train_eval 落盘,本步读上游信封 model_path,校验文件存在+lgb.Booster 可加载+特征名与 var_select selected 一致,任一失败 business_error 提示重跑上游;落库 {model_path, summary},本步零 config 键;L1 金样本 9 例(文件缺失/损坏/特征名不一致/上游缺失)、全量门禁 292 例通过;真实数据沙箱验证:14 步全链 exit 0,登记 model_path 与上游信封一致、模型可加载特征名一致。确定性节点 16 项全部完成,mock_mode=false 全链路 L2 回归已通过(见第四节)。
 
 进度:score 评估体系实现轮完成(2026-12-04,feature/score-eval-impl):新建 tools/common/score.py+eval_tables.py;bayes_search/model_train_eval 指标统一 score 口径(expn=150/intv=300/eps=1e-6,用户裁决),trials 加 {train,test,oot}_shape/_rank 6 判断列,model_train_eval oot_bin_table 扩展为 bin_tables{train,test,oot}+distribution_stats;final_report 实现(tools/final_report.py,读 model_train_eval 信封产 reports/{run_id}_final_report.xlsx,7 sheet:参数与特征/指标总览/LIFT/PSI/分箱排序/分布统计/score_psi,4 图,零 config 键,xlsxwriter 缺失→tool_missing);agents/analysis_agent.py 接 run_tool 真实路径,final_report_mock schema 对齐;L1 金样本按 score 口径重核算(int 截断 ties),新增 test_score_eval/test_final_report,全量门禁 354 例通过。
+
+进度:todo 第 7 项 LLM 节点适配器完成(2026-12-04,feature/llm-node-adapter):新建 agents/llm_client.py(oai_toolfix/deepseek-flash/DEEPSEEK_API_KEY 环境变量/use_raw_api 全流调用),main.py 接线;eval_tables.rank_trials(trials 全指标列抽取+status 列 overfit→Fail、params_sort_rules Σweight×metric 降序并列 trial_id 升序、TOP top_n_trials=50、metric 缺失/null→BusinessError,排序规则 config 化预留 UI 自定义);hyperparam_choose 真实(read_latest bayes_search→rank_trials→candidates/sort_rules/chosen_params=首行参数列,chosen_by=user、user_confirmed=false);column_role_infer 真实(确定性覆盖优先级:规范名>config target/month 命中>字典成员>LLM,pending 列送内部 LLM,prompt 模板 run 级 config prompts.column_role_infer,解析失败重试≤max_retries,非法/exclude→兜底 X feature/Y target,suspect 字典缺失标记,跨 run 历史确认注入,manual 空表,config data_x/data_y 回写);main_agent.py 系统消息注记报错介入全局约束(口径 AGENT/main_agent.md);修复 call_llm stream=False 与 use_raw_api 冲突(先重现测试后修复,全流消费取末块);新增单测 rank_trials 金样本+hyperparam_choose 4 例+column_role_infer 10 例(fake LLM)+llm_client 契约 2 例,scheduler 旧 stub 断言改失败停止断言,全量门禁 373 例通过;真实沙箱合成数据+真实 LLM 验证 column_role_infer 通过(cust_no→test_id、日期列→ds、字典缺失列兜底 feature+suspect、连接键组合与 config 回写正确),日志与沙箱验后已删。
 
 ## 四、mock 路由(已确认:保留全局开关)
 
