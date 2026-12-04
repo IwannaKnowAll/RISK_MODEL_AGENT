@@ -55,14 +55,14 @@ def test_locate_all_done(envelope):
     assert locate_next(RUN) == {"state": "done"}
 
 
-def test_advance_stops_at_stub(envelope, cfg):
-    """推进遇未实现步骤:stopped/tool_missing/exit 3,不裸崩,error.hint 供 LLM 解读"""
+def test_advance_stops_on_failure(envelope, cfg):
+    """推进遇失败步骤(column_role_infer 缺 data_y):stopped/error/exit 2,不裸崩,error.hint 供 LLM 解读"""
     cfg()  # run 级 config 起 run 必建;column_role_infer 需读 mock_mode 开关
     envelope("data_peek")
     r = advance(RUN)
     assert r["state"] == "stopped" and r["step"] == "column_role_infer"
-    assert r["status"] == "tool_missing" and r["exit_code"] == 3
-    assert r["error"]["code"] == "tool_missing" and r["error"]["hint"]
+    assert r["status"] == "error" and r["exit_code"] == 2
+    assert r["error"]["code"] == "missing_param" and r["error"]["hint"]
     assert len(r["executed"]) == 1
 
 
