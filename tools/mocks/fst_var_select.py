@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/mocks/rule_screen.py — MOCK:规则初筛(rule_screen),不新增 artifact(AGENTS.md 2.4)
+# tools/mocks/fst_var_select.py — MOCK:规则初筛(fst_var_select),不新增 artifact(AGENTS.md 2.4)
 # kept/reason 写回统计宽表 csv,瀑布表写入 stat_wide_merge 信封 results.waterfall
 # 规则一律解析 config screen_rules(保留条件语义),禁止写死阈值;口径见 AGENT/screen_agent.md
 import argparse
@@ -15,10 +15,10 @@ import pandas as pd
 from common.artifact import BusinessError, InvalidDataError, print_status, read_latest, write_artifact
 from common.rules import rule_passes
 
-TOOL = "tools/mocks/rule_screen.py"
+TOOL = "tools/mocks/fst_var_select.py"
 
 
-def rule_screen(cfg, run_id):
+def fst_var_select(cfg, run_id):
     """MOCK 规则初筛:逐规则顺序评估仍存活指标;null 跳过+预警,warn 仅标记,exclude 剔除。
     gain_ratio 规则跳过(受 drop_low_importance 开关控制,仅指标终筛执行)"""
     env = read_latest(run_id, "stat_wide_merge")
@@ -74,15 +74,15 @@ if __name__ == "__main__":
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     params = {"screen_rules": cfg.get("screen_rules"), "screen_options": cfg.get("screen_options")}
     try:
-        results, summary = rule_screen(cfg, args.run_id)
+        results, summary = fst_var_select(cfg, args.run_id)
     except (NotImplementedError, ImportError) as e:
-        out = write_artifact(args.run_id, "rule_screen", TOOL, params=params, status="tool_missing",
+        out = write_artifact(args.run_id, "fst_var_select", TOOL, params=params, status="tool_missing",
                              error={"code": "tool_missing", "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},
                              out_dir="errors")
         print_status(out, "tool_missing", {})
         sys.exit(3)
     except InvalidDataError as e:
-        out = write_artifact(args.run_id, "rule_screen", TOOL, params=params, status="invalid_data",
+        out = write_artifact(args.run_id, "fst_var_select", TOOL, params=params, status="invalid_data",
                              error={"code": e.code, "message": e.message, "hint": e.hint},
                              out_dir="errors")
         print_status(out, "invalid_data", {})
@@ -91,7 +91,7 @@ if __name__ == "__main__":
         err = ({"code": e.code, "message": e.message, "hint": e.hint}
                if isinstance(e, BusinessError)
                else {"code": "business_error", "message": str(e), "hint": "检查输入数据与 config 后重跑本步"})
-        out = write_artifact(args.run_id, "rule_screen", TOOL, params=params, status="error",
+        out = write_artifact(args.run_id, "fst_var_select", TOOL, params=params, status="error",
                              error=err, out_dir="errors")
         print_status(out, "error", {})
         sys.exit(2)

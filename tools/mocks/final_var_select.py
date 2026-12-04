@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/mocks/var_select.py — MOCK:指标终筛(var_select),口径见 AGENT/screen_agent.md
+# tools/mocks/final_var_select.py — MOCK:指标终筛(final_var_select),口径见 AGENT/screen_agent.md
 # 簇内代表按 corr.cluster_representative(默认 iv 保留簇内 iv_total 最高,可配 importance)
 # drop_low_importance=true 时执行 gain_ratio 规则剔除;决策步 mock 产 user_confirmed=false,确认由用户/测试模拟写回
 import sys
@@ -13,10 +13,10 @@ from common.artifact import cli_main
 from common.rules import rule_passes
 from mocks._helpers import load_stat_wide
 
-TOOL = "tools/mocks/var_select.py"
+TOOL = "tools/mocks/final_var_select.py"
 
 
-def var_select(cfg, run_id):
+def final_var_select(cfg, run_id):
     """MOCK 终筛:初筛剔除清单沿用宽表 reason;存活指标簇内去重;可选 gain_ratio 剔除。
     输出保留/剔除全清单与逐条理由"""
     wide = load_stat_wide(run_id)
@@ -51,5 +51,5 @@ def var_select(cfg, run_id):
 
 
 if __name__ == "__main__":
-    cli_main("var_select", TOOL, var_select,
+    cli_main("final_var_select", TOOL, final_var_select,
              param_keys=["screen_rules", "screen_options.drop_low_importance", "corr.cluster_representative"])
