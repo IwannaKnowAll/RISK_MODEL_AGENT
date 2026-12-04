@@ -50,12 +50,12 @@ def _golden_wide():
 
 
 def _setup(sandbox, envelope, wide, selected=None, chosen=None):
-    """预置宽表连接(data_join)csv+信封、指标终筛(var_select)信封、超参挑选(hyperparam_choose)信封"""
+    """预置宽表连接(data_join)csv+信封、指标终筛(final_var_select)信封、超参挑选(hyperparam_choose)信封"""
     (sandbox / "data").mkdir(exist_ok=True)
     joined = f"data/{RUN}_joined.csv"
     wide.to_csv(sandbox / joined, index=False)
     envelope("data_join", {"wide_path": joined})
-    envelope("var_select", {"selected": FEATS if selected is None else selected})
+    envelope("final_var_select", {"selected": FEATS if selected is None else selected})
     envelope("hyperparam_choose", {"chosen_params": CHOSEN if chosen is None else chosen,
                                    "chosen_by": "user", "trial_id": 0, "user_confirmed": True})
     return pd.read_csv(sandbox / joined)

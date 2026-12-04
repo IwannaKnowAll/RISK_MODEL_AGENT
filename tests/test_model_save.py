@@ -35,9 +35,9 @@ def _make_model(sandbox):
 
 
 def _setup(sandbox, envelope, selected=None, model_path=MODEL_REL):
-    """预置正式建模评估(model_train_eval)与指标终筛(var_select)信封"""
+    """预置正式建模评估(model_train_eval)与指标终筛(final_var_select)信封"""
     envelope("model_train_eval", {"model_path": model_path})
-    envelope("var_select", {"selected": FEATS if selected is None else selected})
+    envelope("final_var_select", {"selected": FEATS if selected is None else selected})
 
 
 def test_success(sandbox, envelope):
@@ -55,7 +55,7 @@ def test_model_path_missing(sandbox, envelope):
     """上游信封缺 model_path → business_error"""
     _make_model(sandbox)
     envelope("model_train_eval", {})
-    envelope("var_select", {"selected": FEATS})
+    envelope("final_var_select", {"selected": FEATS})
     with pytest.raises(BusinessError, match="model_path"):
         model_save({}, RUN)
 
@@ -78,7 +78,7 @@ def test_file_corrupt(sandbox, envelope):
 
 
 def test_feature_mismatch(sandbox, envelope):
-    """模型特征名与 var_select selected 不一致 → business_error"""
+    """模型特征名与 final_var_select selected 不一致 → business_error"""
     _make_model(sandbox)
     _setup(sandbox, envelope, selected=["f_signal"])
     with pytest.raises(BusinessError, match="不一致"):
@@ -91,11 +91,11 @@ def test_upstream_missing(sandbox):
         model_save({}, RUN)
 
 
-def test_var_select_missing(sandbox, envelope):
-    """var_select 信封缺失 → BusinessError"""
+def test_final_var_select_missing(sandbox, envelope):
+    """final_var_select 信封缺失 → BusinessError"""
     _make_model(sandbox)
     envelope("model_train_eval", {"model_path": MODEL_REL})
-    with pytest.raises(BusinessError, match="var_select"):
+    with pytest.raises(BusinessError, match="final_var_select"):
         model_save({}, RUN)
 
 
