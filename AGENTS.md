@@ -51,7 +51,7 @@
   | 超参挑选 | hyperparam_choose | 建模(用户确认) | artifact |
   | 正式建模评估 | model_train_eval | 建模 | artifact |
   | 模型保存 | model_save | 建模 | artifact + models/{run_id}_model.txt |
-  | 最终报告 | final_report | 分析 | artifact(占位:schema 细节待定义,见 todo_list.md) |
+  | 最终报告 | final_report | 分析 | artifact + reports/{run_id}_final_report.xlsx |
 
   > 本表「执行 Agent」列与 项目文档.md WORKFLOW「执行 Agent」列同源,改则同改。
 
@@ -65,8 +65,8 @@
 
 3. 绝对不可违反的规则
 
-- 3.1 所有涉及数学计算的工作流，只有通过调用tools/下的函数产生的结果才是合法的，禁止模型通过推理产生结论
-- 3.2 禁止模型在计算过程中自行构建轮子。缺工具或缺依赖时,停止并提示用户,不得现场编写替代计算代码
+- 3.1 所有涉及数学计算的工作流，只有通过调用tools/下的函数产生的结果才是合法的，禁止模型通过推理产生结论。唯一例外:分析 Agent 在最终报告(final_report)分析阶段、由用户请求驱动的临时分析——可新建 tools/ 函数承载计算,数值仍须出自 tools/;LLM 仅产出文本分析结论,结论不落库,输出固定标注「仅临时分析，结论仅作参考」
+- 3.2 禁止模型在计算过程中自行构建轮子。缺工具或缺依赖时,停止并提示用户,不得现场编写替代计算代码(3.1 例外情形除外)
 - 3.3 事实源中要求落库的中间过程必须以 JSON 格式持久化落库到 artifacts/
 - 3.4 代码迭代前必须通过迭代前检查;高危重构前必须完成 Git 备份(见「Git 版本管理规则」),检查或备份失败不得改码
 - 3.5 阈值、筛选规则、列名、分箱参数一律从 config 读取(run 级 config,起 run 时由 default_config.json 复制,机制见 AGENT/preprocess_agent.md「步骤详细口径」),不得硬编码
@@ -106,7 +106,7 @@
 
 - 6.1 每步执行前检查:工具脚本文件存在 + 依赖 import 可成功(python -c 检查)
 - 6.2 任一缺失:落库 status=「tool_missing」,停止流程,向用户输出:缺失项名称、所属步骤、安装命令(如「pip install optuna」)、待用户处理后再继续
-- 6.3 严禁现场编写计算逻辑替代缺失工具
+- 6.3 严禁现场编写计算逻辑替代缺失工具(3.1 例外情形除外)
 
 7. Git 版本管理规则
 
@@ -121,7 +121,7 @@
 - 7.5 push 失败:禁止修改任何代码,先解决推送问题
 - 7.6 里程碑 tag:可用里程碑打语义化版本(V0.1 框架、V0.2 数据接入可用…),回滚与追溯看 tag
 - 7.7 仅文档类修改(不改 tools/、config/、agents/)豁免高危备份,直接 docs 提交
-- 7.8 .gitignore:data/、artifacts/、errors/、cache/、models/、__pycache__/、*.log、.pytest_cache/、.DS_Store、workspace/、config/runs/、logs/、开发时参考/
+- 7.8 .gitignore:data/、artifacts/、errors/、cache/、models/、reports/、__pycache__/、*.log、.pytest_cache/、.DS_Store、workspace/、config/runs/、logs/、开发时参考/
 
 8. 测试方案
 
@@ -138,7 +138,7 @@
 
 9. 依赖环境
 
-- 9.1 requirements.txt:pandas、numpy、scipy、scikit-learn、lightgbm、optuna、pytest、qwen-agent;测试对照依赖 toad(仅 dev)。
+- 9.1 requirements.txt:pandas、numpy、scipy、scikit-learn、lightgbm、optuna、xlsxwriter、pytest、qwen-agent;测试对照依赖 toad(仅 dev)。
 - 9.2 环境检查:每步执行前 AGENT 以「python -c "import <pkg>"」探测,缺失即按本文件「缺工具处理协议」走 tool_missing 提示,不自行安装、不自行实现替代计算。
 
 ---
