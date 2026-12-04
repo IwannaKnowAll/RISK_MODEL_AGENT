@@ -95,10 +95,12 @@
 
 进度:第 15 项 model_train_eval 已完成(2026-12-04,9ecc91d):训练口径与 bayes_search 完全一致(复用其 ALIAS/FIXED/_lift/校验),chosen_params 必含 random_state;base_data 划分 train/test、test 早停、best_iteration 预测;裁决 A 案落地:训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path;评估指标对齐寻参 trials 行口径(importance_features/n_trees/KS/AUC/LIFT 18 列/PSI 3 列,无 trial_id/objective_value/overfit),保留 oot_bin_table(oot 分数自身等频 eval_bins 箱)与 score_psi(base 全体分数 vs oot,等频 psi_bins);oot 空/单类→相关全 null+warning;L1 金样本 34 例(同参独立重训对照 1e-6、模型文件加载/树数/预测逐位一致、重跑逐位一致 L3)、全量门禁 283 例通过;真实数据沙箱验证:19.5w 行 13 步全链 exit 0,19 特征 185 树,oot_auc=0.6704/oot_ks=0.2514/score_psi=0.000335。
 
-进度:第 16 项 model_save 已完成(2026-12-04,1412ee1):裁决 A 案落地,措辞改「模型登记保存校验」——模型文件由 model_train_eval 落盘,本步读上游信封 model_path,校验文件存在+lgb.Booster 可加载+特征名与 var_select selected 一致,任一失败 business_error 提示重跑上游;落库 {model_path, summary},本步零 config 键;L1 金样本 9 例(文件缺失/损坏/特征名不一致/上游缺失)、全量门禁 292 例通过;真实数据沙箱验证:14 步全链 exit 0,登记 model_path 与上游信封一致、模型可加载特征名一致。确定性节点 16 项全部完成,待 mock_mode=false 全链路 L2 回归。
+进度:第 16 项 model_save 已完成(2026-12-04,1412ee1):裁决 A 案落地,措辞改「模型登记保存校验」——模型文件由 model_train_eval 落盘,本步读上游信封 model_path,校验文件存在+lgb.Booster 可加载+特征名与 var_select selected 一致,任一失败 business_error 提示重跑上游;落库 {model_path, summary},本步零 config 键;L1 金样本 9 例(文件缺失/损坏/特征名不一致/上游缺失)、全量门禁 292 例通过;真实数据沙箱验证:14 步全链 exit 0,登记 model_path 与上游信封一致、模型可加载特征名一致。确定性节点 16 项全部完成,mock_mode=false 全链路 L2 回归已通过(见第四节)。
 
 ## 四、mock 路由(已确认:保留全局开关)
 
 - mock_mode 全局布尔不改,tool_runner 路由零改动
 - 逐节点验证方式:真实工具以 CLI 直调(AGENTS 4.1),上游依赖用已落地真实 artifact/csv;不依赖调度路由
 - 16 项全部实现并单测通过后,mock_mode=false 整体切换,跑 L2 全链路回归
+
+进度:mock_mode=false 全链路 L2 回归已通过(2026-12-04):临时沙箱脚本(验后已删),1000 行合成数据固定 seed42、6 特征、跨年月份,n_trials=6;沙箱放宽 iv 类阈值至 0.0001、psi 类 exclude 至 10.0(每月仅 100 行月份 PSI 噪声大,非代码问题)。data_peek 真实 CLI 逐文件→scheduler.advance 推进:第一次 advance 正确 paused 于 var_select(selected=6);模拟用户确认写回信封 user_confirmed=true(与 tests/test_l2_workflow.py _confirm 同源);hyperparam_choose 以 bayes best_params 模拟确认;最终 stopped 于 final_report tool_missing(占位 stub,范围外)。断言全过:16 项信封 success+schema 合法、waterfall 存在、特征数单调 6>=6>=6==6==6、模型文件可加载且特征名/树数与信封一致、model_save 与 model_train_eval model_path 一致、errors/ 仅 hyperparam_choose+final_report 两个范围外 stub。回归指标:24 树,oot_auc=0.9927/oot_ks=0.9298(合成强信号)。Agent 级三步(column_role_infer/hyperparam_choose/final_report)真实实现仍属 todo 项 7/final_report 占位,不在本回归范围。
