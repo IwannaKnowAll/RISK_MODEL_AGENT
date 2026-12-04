@@ -55,7 +55,7 @@
     {
       "stat": "single_value_rate",
       "op": "<=",
-      "value": 0.99,
+      "value": 0.95,
       "level": "exclude"
     },
     {
@@ -85,7 +85,7 @@
     {
       "stat": "psi_train_test_vs_oot",
       "op": "<=",
-      "value": 0.25,
+      "value": 0.1,
       "level": "exclude"
     },
     {
