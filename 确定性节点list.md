@@ -15,11 +15,11 @@
 | 缺失单一值统计 | missing_single_stats | 确定性 | tools/missing_single.py | 已实现 |
 | IV衰减率统计 | iv_decay_stats | 确定性 | tools/iv_calc.py | 已实现 |
 | PSI统计 | psi_stats | 确定性 | tools/psi_calc.py | 已实现 |
-| 统计量宽表合并 | stat_wide_merge | 确定性 | tools/stat_merge.py | 已实现(仅 merge 相位) |
+| 统计量宽表合并 | stat_wide_merge | 确定性 | tools/stat_merge.py | 已实现 |
 | 规则初筛 | rule_screen | 确定性(规则型) | tools/var_screen.py | 已实现 |
 | 相关性聚簇 | correlation_cluster | 确定性 | tools/correlation.py | 已实现 |
 | 预模型重要度 | pre_model_importance | 确定性 | tools/lgbm_importance.py | 已实现 |
-| 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | stub |
+| 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | 已实现 |
 | 指标终筛 | var_select | 确定性(规则型)+决策点 | tools/var_select.py | stub |
 | 贝叶斯寻参 | bayes_search | 确定性 | tools/bayes_search.py | stub |
 | 超参挑选 | hyperparam_choose | Agent 级(呈现推荐)+决策点 | agents/modeling_agent.py | agent_mocks |
@@ -86,6 +86,8 @@
 进度:第 10 项 correlation_cluster 已完成(2026-12-03,48a6cf7):load_stat_wide/survivors 迁 tools/common/stats_io.py(copy 自 mocks/_helpers,mocks 不动;survivors 加 kept 列缺失→invalid_data 校验,第 11 项复用);皮尔森直调 scipy.stats.pearsonr(全量宽表、成对完整观测),并查集/簇号首现顺序/输出 schema 与 mock 同构;裁决落地:退化对(完整观测<2 或对内零方差)直接跳过不入 corr_pairs 不并簇,corr_cluster_r 合法域 (0,1]、判定严格 |r|>阈值;L1 金样本 19 例(含 scipy 对照)、全量门禁 160 例通过;真实数据沙箱验证(放宽阈值配方,存活 19):171 对、抽查 5 对 r 与 scipy 1e-6 内一致、簇与独立并查集重算一致,阈值 0.8 下 19 簇全单例。
 
 进度:第 11 项 pre_model_importance 已完成(2026-12-03,ad97c5c):lightgbm 固定 pre_model_params 训练(train+test)/oot 验证,不寻参不早停,NaN 原生处理;gain 归一化降序编 rank(并列按存活顺序),输出 schema 与 mock 同构;裁决落地:num_iterations=200 入 pre_model_params(default_config 同步)、oot 空集或标签单一类别→AUC/KS null+warning、总 gain=0→gain_ratio 全 0 正常落库;L1 金样本 25 例(独立重训 gain 1e-6 对照、sklearn AUC/KS 对照、重跑逐位一致)、全量门禁 185 例通过;真实数据沙箱验证(放宽阈值配方,存活 19):gain 逐列与独立重训 1e-6 内一致,oot_auc=0.5011/oot_ks=0.0093,top3 f7/f8/f15。
+
+进度:第 12 项 stat_wide_complete 已完成(2026-12-04,f99e797):copy mock 补齐逻辑(cluster_id/gain/gain_ratio/rank 按 feature 映射并入,剔除指标自然填 null,原地更新宽表 csv,kept/reason 保留);裁决落地:严格集合校验——correlation_cluster 与 pre_model_importance 的 feature 集合须一致且等于宽表 kept==True 存活集合,不一致→invalid_data(退出码 4),kept 列缺失同 4;本步零 config 键;L1 金样本 12 例(逐格手算、重跑幂等、集合不一致/kept 缺失/信封缺失)、全量门禁 196 例通过(删过时 stub 断言 1 例);真实数据沙箱验证:25 行 19 填值与上游 artifact 逐格一致、6 剔除全 null。
 
 ## 四、mock 路由(已确认:保留全局开关)
 

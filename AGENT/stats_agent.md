@@ -99,5 +99,6 @@
 **统计量宽表补齐(stat\_wide\_complete,tools/stat\_merge.py 第二次调用,统计 Agent)**
 
 - 读取统计宽表与相关性聚簇(correlation\_cluster)、预模型重要度(pre\_model\_importance)artifact,将簇号 cluster\_id、gain/gain\_ratio/rank 并入宽表;被规则初筛(rule\_screen)剔除的指标对应字段填 null
+- 集合一致性(2026-12-04 裁决):两上游 feature 集合必须一致且等于宽表 kept==True 存活集合,不一致 → invalid\_data(退出码 4),不做静默 null 兜底;kept 列缺失(初筛未执行)同 invalid\_data;本步零 config 键
 - 更新 data/{run\_id}\_stat\_wide.csv;产物:{run\_id}\_stat\_wide\_complete.json
 - 补齐后的完整统计宽表是指标终筛(var\_select)的直接上游输入
