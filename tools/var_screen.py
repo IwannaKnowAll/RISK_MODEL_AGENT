@@ -14,48 +14,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[0]))  # tools/ 入 path,
 import pandas as pd
 
 from common.artifact import BusinessError, InvalidDataError, print_status, read_latest, write_artifact
-from common.rules import rule_passes
+from common.rules import rule_passes, validate_rules
 
 STEP = "rule_screen"
 TOOL = "tools/var_screen.py"
-
-_OPS_ENUM = (">", ">=", "<", "<=", "is in list", "is not in list")
-_LEVELS = ("exclude", "warn")
-
-
-def _validate_rules(cfg):
-    """screen_rules 缺参/非法参校验(AGENT/screen_agent.md「缺参引导」),失败落 errors/ 退出码 2"""
-    rules = cfg.get("screen_rules")
-    if rules is None:
-        raise BusinessError("缺少 screen_rules 参数", "在 run config 补全 screen_rules 后重跑本步",
-                            code="missing_param")
-    if not isinstance(rules, list):
-        raise BusinessError("screen_rules 须为列表", "修正 run config 的 screen_rules 为规则列表后重跑本步",
-                            code="invalid_param")
-    for i, rule in enumerate(rules):
-        def _bad(msg):
-            raise BusinessError(f"screen_rules[{i}] {msg}", "修正 run config 的 screen_rules 后重跑本步",
-                                code="invalid_param")
-        if not isinstance(rule, dict) or not {"stat", "op", "value", "level"} <= set(rule):
-            _bad("须为含 stat/op/value/level 四键的对象")
-        if not isinstance(rule["stat"], str) or not rule["stat"]:
-            _bad("stat 须为非空字符串")
-        if rule["op"] not in _OPS_ENUM:
-            _bad(f"op 非法:{rule['op']!r},须属 {_OPS_ENUM}")
-        if rule["level"] not in _LEVELS:
-            _bad(f"level 非法:{rule['level']!r},须属 {_LEVELS}")
-        if rule["op"] in ("is in list", "is not in list"):
-            if not isinstance(rule["value"], list):
-                _bad("op 为列表判定时 value 须为列表")
-        elif isinstance(rule["value"], bool) or not isinstance(rule["value"], (int, float)):
-            _bad("value 须为数值")
 
 
 def rule_screen(cfg, run_id):
     """逐规则顺序评估仍存活指标;null 跳过+预警,warn 仅标记,exclude 剔除。
     gain_ratio 规则跳过(受 drop_low_importance 开关控制,仅指标终筛执行)。
     kept/reason 写回宽表 csv,瀑布表写回 stat_wide_merge 信封;存活 0 → business_error"""
-    _validate_rules(cfg)
+    validate_rules(cfg)
     env = read_latest(run_id, "stat_wide_merge")
     wide = pd.read_csv(env["results"]["wide_path"])
     n0 = len(wide)

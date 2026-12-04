@@ -1,0 +1,192 @@
+# -*- coding: utf-8 -*-
+# tests/test_var_select.py — L1 金样本:指标终筛(var_select)真实实现 tools/var_select.py
+# 金样本为手工构造合成完整统计宽表(AGENTS.md 8.2):簇内代表/去重/低重要度剔除逐条手算
+# 裁决(2026-12-04):selected==0 正常落库空清单交决策点;缺 kept/补齐列 → invalid_data
+import json
+import subprocess
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from conftest import ROOT, RUN
+from var_select import var_select
+from common.artifact import BusinessError, InvalidDataError
+
+RULES = [{"stat": "gain_ratio", "op": ">=", "value": 0.001, "level": "exclude"}]
+CFG = {"screen_rules": RULES, "screen_options": {"drop_low_importance": False},
+       "corr": {"cluster_representative": "iv"}}
+STAT_PATH = f"data/{RUN}_stat_wide.csv"
+
+# 金样本:簇1 f1(iv .5)/f2(iv .3)→留 f1;簇2 f3(iv .2,gain 40)/f9(iv .3,gain 10)→iv 留 f9、importance 留 f3;
+# 簇3 f5(iv .2,gain_ratio 0)/f6(iv .1)→留 f5,drop_low 时 f5 再被低重要度剔除;f4 初筛剔除
+GOLDEN = pd.DataFrame({
+    "file_name": ["fx"] * 7,
+    "feature": ["f1", "f2", "f3", "f9", "f4", "f5", "f6"],
+    "iv_total": [0.5, 0.3, 0.2, 0.3, 0.01, 0.2, 0.1],
+    "kept": [True, True, True, True, False, True, True],
+    "reason": ["", "", "", "", "exclude:iv_total >= 0.02 不满足(iv_total=0.01)", "", ""],
+    "cluster_id": [1.0, 1.0, 2.0, 2.0, np.nan, 3.0, 3.0],
+    "gain": [100.0, 60.0, 40.0, 10.0, np.nan, 0.0, 0.0],
+    "gain_ratio": [0.5, 0.3, 0.2, 0.1, np.nan, 0.0, 0.0],
+    "rank": [1.0, 2.0, 3.0, 6.0, np.nan, 4.0, 5.0],
+})
+
+
+def _setup(sandbox, envelope, wide=None):
+    (sandbox / "data").mkdir(exist_ok=True)
+    (GOLDEN if wide is None else wide).to_csv(sandbox / STAT_PATH, index=False)
+    envelope("stat_wide_merge", {"wide_path": STAT_PATH})
+
+
+def _cfg(rep="iv", drop_low=False):
+    return {"screen_rules": RULES, "screen_options": {"drop_low_importance": drop_low},
+            "corr": {"cluster_representative": rep}}
+
+
+def test_golden_iv_mode(sandbox, envelope):
+    """金样本 iv 模式:簇内留 IV 最高;初筛剔除沿用 reason;user_confirmed=False 交决策点"""
+    _setup(sandbox, envelope)
+    results, summary = var_select(CFG, RUN)
+    assert results["selected"] == ["f1", "f9", "f5"]
+    assert results["user_confirmed"] is False
+    d = {r["feature"]: r["reason"] for r in results["dropped"]}
+    assert set(d) == {"f2", "f3", "f4", "f6"}
+    assert d["f4"] == "exclude:iv_total >= 0.02 不满足(iv_total=0.01)"
+    assert "簇内去重" in d["f2"] and "f1" in d["f2"]
+    assert "簇内去重" in d["f3"] and "f9" in d["f3"]
+    assert summary == {"selected": 3, "dropped": 4}
+
+
+def test_importance_mode(sandbox, envelope):
+    """importance 模式:簇2 留 gain 最高的 f3(而非 iv 最高的 f9)"""
+    _setup(sandbox, envelope)
+    results, _ = var_select(_cfg(rep="importance"), RUN)
+    assert results["selected"] == ["f1", "f3", "f5"]
+    d = {r["feature"]: r["reason"] for r in results["dropped"]}
+    assert "f3" in d["f9"]
+
+
+def test_tie_stable_first(sandbox, envelope):
+    """rep_stat 并列:稳定排序保留首现 f7"""
+    wide = pd.DataFrame({
+        "feature": ["f7", "f8"], "iv_total": [0.15, 0.15], "kept": [True, True], "reason": ["", ""],
+        "cluster_id": [4.0, 4.0], "gain": [5.0, 5.0], "gain_ratio": [0.5, 0.5], "rank": [1.0, 2.0],
+    })
+    _setup(sandbox, envelope, wide=wide)
+    results, _ = var_select(CFG, RUN)
+    assert results["selected"] == ["f7"]
+    assert results["dropped"][0]["feature"] == "f8"
+
+
+def test_drop_low_importance(sandbox, envelope):
+    """drop_low_importance=true:f5 gain_ratio=0 不满足 >=0.001 → 低重要度剔除"""
+    _setup(sandbox, envelope)
+    results, summary = var_select(_cfg(drop_low=True), RUN)
+    assert results["selected"] == ["f1", "f9"]
+    d = {r["feature"]: r["reason"] for r in results["dropped"]}
+    assert "低重要度剔除" in d["f5"]
+    assert summary == {"selected": 2, "dropped": 5}
+
+
+def test_drop_low_null_skip(sandbox, envelope):
+    """gain_ratio=null 跳过判定:f5 保留"""
+    wide = GOLDEN.copy()
+    wide.loc[wide["feature"] == "f5", "gain_ratio"] = np.nan
+    _setup(sandbox, envelope, wide=wide)
+    results, _ = var_select(_cfg(drop_low=True), RUN)
+    assert "f5" in results["selected"]
+
+
+def test_empty_selected_normal(sandbox, envelope):
+    """裁决(2026-12-04):全部初筛剔除 → selected 空清单正常落库,交决策点裁决"""
+    wide = GOLDEN.copy()
+    wide["kept"] = False
+    wide["reason"] = "初筛剔除"
+    _setup(sandbox, envelope, wide=wide)
+    results, summary = var_select(CFG, RUN)
+    assert results["selected"] == [] and results["user_confirmed"] is False
+    assert summary == {"selected": 0, "dropped": 7}
+
+
+def test_kept_column_missing(sandbox, envelope):
+    """缺 kept 列(初筛未跑)→ invalid_data"""
+    _setup(sandbox, envelope, wide=GOLDEN.drop(columns=["kept", "reason"]))
+    with pytest.raises(InvalidDataError, match="kept"):
+        var_select(CFG, RUN)
+
+
+def test_complete_columns_missing(sandbox, envelope):
+    """缺补齐列(补齐未跑)→ invalid_data,提示先跑 stat_wide_complete"""
+    _setup(sandbox, envelope, wide=GOLDEN.drop(columns=["cluster_id", "gain"]))
+    with pytest.raises(InvalidDataError, match="补齐"):
+        var_select(CFG, RUN)
+
+
+def test_missing_screen_rules(sandbox, envelope):
+    """screen_rules 缺失 → missing_param"""
+    _setup(sandbox, envelope)
+    with pytest.raises(BusinessError) as ei:
+        var_select({"screen_options": {"drop_low_importance": False}}, RUN)
+    assert ei.value.code == "missing_param"
+
+
+def test_invalid_rule(sandbox, envelope):
+    """screen_rules 非法 op → invalid_param"""
+    _setup(sandbox, envelope)
+    cfg = dict(CFG, screen_rules=[{"stat": "gain_ratio", "op": "!=", "value": 0.001, "level": "exclude"}])
+    with pytest.raises(BusinessError) as ei:
+        var_select(cfg, RUN)
+    assert ei.value.code == "invalid_param"
+
+
+@pytest.mark.parametrize("cfg_patch", [
+    {"corr": {"cluster_representative": "gain"}},
+    {"screen_options": {"drop_low_importance": "true"}},
+])
+def test_invalid_options(sandbox, envelope, cfg_patch):
+    """cluster_representative 非枚举 / drop_low_importance 非 bool → invalid_param"""
+    _setup(sandbox, envelope)
+    cfg = dict(CFG, **cfg_patch)
+    with pytest.raises(BusinessError) as ei:
+        var_select(cfg, RUN)
+    assert ei.value.code == "invalid_param"
+
+
+def test_upstream_missing(sandbox, envelope):
+    """stat_wide_merge 信封缺失 → BusinessError"""
+    with pytest.raises(BusinessError, match="stat_wide_merge"):
+        var_select(CFG, RUN)
+
+
+def _cli(cfg_path, sandbox):
+    return subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "var_select.py"), "--config", cfg_path, "--run-id", RUN],
+        cwd=sandbox, capture_output=True, text=True, timeout=30)
+
+
+def test_cli_success(sandbox, envelope, cfg):
+    """CLI 成功:exit 0,信封 step/tool/params/summary 合法"""
+    _setup(sandbox, envelope)
+    r = _cli(cfg(**CFG), sandbox)
+    assert r.returncode == 0
+    s = json.loads(r.stdout.strip())
+    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_var_select.json"
+    assert s["summary"] == {"selected": 3, "dropped": 4}
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["step"] == "var_select" and env["tool"] == "tools/var_select.py"
+    assert env["params"] == {"screen_rules": RULES, "screen_options": {"drop_low_importance": False},
+                             "corr.cluster_representative": "iv"}
+    assert env["results"]["user_confirmed"] is False
+
+
+def test_cli_invalid_data(sandbox, envelope, cfg):
+    """CLI 缺补齐列:exit 4,失败信封落 errors/,code=invalid_data"""
+    _setup(sandbox, envelope, wide=GOLDEN.drop(columns=["cluster_id"]))
+    r = _cli(cfg(**CFG), sandbox)
+    assert r.returncode == 4
+    s = json.loads(r.stdout.strip())
+    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}_var_select.json"
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["error"]["code"] == "invalid_data" and env["results"] == {}
