@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # tools/mocks/bayes_search.py — MOCK:贝叶斯寻参(bayes_search),口径见 AGENT/modeling_agent.md
-# 确定性假 trials:参数按 search_space 尺度采样(seed=search.sampler_seed),指标由同一 rng 派生
+# 确定性假 trials:参数按 search_space 尺度采样(seed=search.TPE_seed),指标由同一 rng 派生
 # 目标值按 search.objective 计算,|train_auc-test_auc|>auc_gap_max 判过拟合施加惩罚;按目标值降序,trials[0] 最优
 import math
 import sys
@@ -29,7 +29,7 @@ def bayes_search(cfg, run_id):
     """MOCK 寻参:特征=指标终筛(var_select)selected;产 best_params/top_n trials/study 摘要"""
     feats = read_latest(run_id, "var_select")["results"]["selected"]
     scfg = cfg["search"]
-    rng = np.random.default_rng(scfg["sampler_seed"])
+    rng = np.random.default_rng(scfg["TPE_seed"])
     trials = []
     for i in range(scfg["n_trials"]):
         params = {k: _sample(rng, spec) for k, spec in scfg["search_space"].items()}
@@ -51,7 +51,7 @@ def bayes_search(cfg, run_id):
     best = trials[0]
     results = {"features": feats, "best_params": best["params"], "trials": top,
                "study": {"n_trials": scfg["n_trials"], "objective": scfg["objective"],
-                         "sampler_seed": scfg["sampler_seed"],
+                         "TPE_seed": scfg["TPE_seed"],
                          "best_trial_id": best["trial_id"], "best_value": best["objective_value"]}}
     summary = {"features": len(feats), "n_trials": scfg["n_trials"], "top_n": len(top),
                "best_trial_id": best["trial_id"], "best_value": best["objective_value"]}
@@ -61,4 +61,4 @@ def bayes_search(cfg, run_id):
 if __name__ == "__main__":
     cli_main("bayes_search", TOOL, bayes_search,
              param_keys=["search.n_trials", "search.objective", "search.auc_gap_max",
-                         "search.sampler_seed", "search.search_space", "top_n_trials"])
+                         "search.TPE_seed", "search.search_space", "top_n_trials"])
