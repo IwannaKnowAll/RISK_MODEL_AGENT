@@ -349,12 +349,12 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 ### 14. 贝叶斯寻参(bayes_search)
 
 - 步骤名:贝叶斯寻参(bayes_search);建模 Agent;tools/bayes_search.py
-- 输入:var_select selected 指标;config search(n_trials 默认 100、objective 默认 0.5*test_auc+0.5*test_ks、auc_gap_max 默认 0.05、search_space)、top_n_trials(默认 20)
-- 处理:Optuna TPE;搜索空间与采样尺度(int/log/uniform)读 config,sampler_seed 作为搜索维度参与寻参;train 训练/test 早停与选参/oot 不参与寻参;|train_auc−test_auc|>auc_gap_max 判过拟合,该 trial 目标值施加惩罚
-- 输出:{run_id}_bayes_search.json,results={best_params, trials:[{trial_id, params, metrics:{train_auc, test_auc, test_ks, gap}}](top top_n_trials), study}
+- 输入:var_select selected 指标;config search(n_trials 默认 100、objective 默认 0.5*test_auc+0.5*test_ks、auc_gap_max 默认 0.05、TPE_seed 默认 42、num_boost_round 默认 200、early_stopping_rounds 默认 10、lift_points 默认 [0.01,0.05,0.1,0.9,0.95,0.99]、search_space 含必需维度 random_state)、data.model_split.test_size(默认 0.3)、binning.psi_bins
+- 处理:Optuna TPE(sampler 种子 TPE_seed,与 random_state 不联动);base_data 行 train_test_split(test_size, random_state=trial 采样值)→train/test,test_data→oot 仅报告;random_state 同值两用:划分种子+该 trial LightGBM seed;lgb.train 以 test 早停,best_iteration 预测算指标;|train_auc−test_auc|>auc_gap_max 判过拟合,该 trial 目标值减 1.0
+- 输出:{run_id}_bayes_search.json,results={features, best_params, trials(全部 n_trials 行扁平 dict:trial_id+参数列+importance_features+n_trees+{train,test,oot}_ks/_auc+LIFT 18 列+psi_train_test/psi_train_oot/psi_test_oot+objective_value+overfit,目标值降序), study{n_trials, objective, TPE_seed, best_trial_id, best_value}, warning?}
 - 失败:通用协议;依赖缺失(optuna/lightgbm)→ tool_missing 提示安装命令
 - 真实样例:未执行,无真实样例
-- 禁止项:oot 不得参与寻参;目标函数/约束/搜索空间不得硬编码;划分口径 train/test/oot 为占位语义(派生映射待定义),与统计口径不共通;测试场景固定 sampler_seed 与超参保证复现(L3)
+- 禁止项:oot 不得参与寻参;目标函数/约束/搜索空间不得硬编码;划分口径见 AGENT/modeling_agent.md「划分口径」,与统计口径不共通;测试场景固定 TPE_seed 与超参保证复现(L3)
 
 ### 15. 超参挑选(hyperparam_choose)
 

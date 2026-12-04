@@ -29,22 +29,28 @@
 
 【数据规范(占位)】
 
-【划分口径(占位)】
+【划分口径】
 
-- 本 Agent 建模口径:train 训练、test 早停与选参、oot 最终评估;本文涉及 train/test/oot 处均为占位语义
-- train/test/oot 的派生映射待定义(见 todo_list.md);本口径与统计 Agent 的划分口径相互独立,不共通
+- 本 Agent 建模划分:base_data 行经 sklearn train_test_split(test_size=data.model_split.test_size, random_state=trial 采样值)划为 train/test;test_data → oot
+- train 训练、test 早停与选参、oot 不参与寻参仅报告(正式建模评估(model_train_eval)最终评估口径)
+- random_state 为 search_space 搜索维度,同值两用:划分洗牌种子 + 该 trial LightGBM seed;与 search.TPE_seed(Optuna TPE sampler 种子,默认 42)不联动
+- 本口径与统计 Agent 的划分口径相互独立,不共通
 
 【config 片段(本 Agent 相关键)】
 
 ```json
 {
-  "binning": {"eval_bins": 10},
+  "data": {"model_split": {"test_size": 0.3}},
+  "binning": {"eval_bins": 10, "psi_bins": 10},
   "search": {
     "n_trials": 100,
     "objective": "0.5*test_auc + 0.5*test_ks",
     "auc_gap_max": 0.05,
+    "TPE_seed": 42,
+    "num_boost_round": 200,
+    "early_stopping_rounds": 10,
+    "lift_points": [0.01, 0.05, 0.1, 0.9, 0.95, 0.99],
     "search_space": {
-      "sampler_seed": [0, 2**31-1],
       "num_leaves": [15, 127, "int"],
       "max_depth": [3, 8, "int"],
       "learning_rate": [0.01, 0.15, "log"],
@@ -53,7 +59,8 @@
       "bagging_fraction": [0.5, 1.0, "uniform"],
       "bagging_freq": [1, 7, "int"],
       "reg_alpha": [1e-8, 10, "log"],
-      "reg_lambda": [1e-8, 10, "log"]
+      "reg_lambda": [1e-8, 10, "log"],
+      "random_state": [0, 2147483647, "int"]
     }
   },
   "top_n_trials": 20
@@ -63,12 +70,14 @@
 【步骤详细口径】
 
 **贝叶斯寻参(bayes_search,tools/bayes_search.py,建模 Agent)**
-- 库:Optuna TPE;trial 数「n_trials」(默认 100)
-- 搜索空间:取 config「search.search_space」,各参数默认范围与采样尺度(int=整数、log=对数、uniform=均匀)见本文件「config 片段」
-- sampler_seed:业务流程作为搜索维度参与寻参(范围见 config「search.search_space」);测试场景固定 seed 与超参数保证复现(见 AGENTS.md「测试方案」L3)
-- 目标函数:取 config「search.objective」(默认 0.5*test_auc + 0.5*test_ks);约束 |train_auc − test_auc| >「auc_gap_max」(默认 0.05)判过拟合,该 trial 目标值施加惩罚
-- 数据:train 训练 / test 早停与选参 / oot 不参与寻参,仅留作正式建模评估(model_train_eval)最终评估;特征 = 指标终筛(var_select)selected
-- 产物:{run_id}_bayes_search.json,best_params、top「top_n_trials」(默认 20)trials(参数+各 split 指标)、study 摘要
+- 库:Optuna TPE,sampler 种子「search.TPE_seed」(默认 42,与 random_state 不联动);trial 数「n_trials」(默认 100)
+- 搜索空间:取 config「search.search_space」,采样尺度 int=整数、log=对数、uniform=均匀;random_state 为必需维度(缺失 → missing_param),同值两用见「划分口径」
+- 划分:见「划分口径」;lgb.train 以 test 集早停(「num_boost_round」默认 200、「early_stopping_rounds」默认 10),以 best_iteration 预测算指标
+- 参数别名:reg_alpha→lambda_l1、reg_lambda→lambda_l2、min_child_samples→min_data_in_leaf、random_state→seed;固定 objective=binary、metric=auc、verbosity=-1、num_threads=1、n_jobs=1、deterministic=True
+- 目标函数:取 config「search.objective」(默认 0.5*test_auc + 0.5*test_ks),以 trial 行指标求值;|train_auc − test_auc| >「auc_gap_max」(默认 0.05)判过拟合,该 trial 目标值减 1.0
+- trials:全部 n_trials 行扁平 dict(可直接转 DataFrame),列 = trial_id + 参数列 + importance_features(gain>0 变量个数)+ n_trees(=best_iteration)+ {train,test,oot}_ks/_auc + LIFT 18 列(「lift_points」默认 [0.01,0.05,0.1,0.9,0.95,0.99],top p% 坏率/整体坏率,k=max(1,ceil(p*n)))+ PSI 3 列(psi_train_test/psi_train_oot/psi_test_oot,train 分数等频「binning.psi_bins」箱边界套各群体逐箱计数)+ objective_value + overfit;按目标值降序稳定排序
+- oot 不参与寻参仅报告;oot 空集或标签单一类别 → oot 指标与含 oot 的 PSI 置 null + warning
+- 产物:{run_id}_bayes_search.json,results={features, best_params(=首行参数列), trials, study{n_trials, objective, TPE_seed, best_trial_id, best_value}, warning?}
 
 **超参挑选(hyperparam_choose,建模 Agent 解读,无计算)**
 - 呈现 top「top_n_trials」(默认 20)候选的「参数组 × test AUC × test KS × train-test gap」对比表并给出推荐
