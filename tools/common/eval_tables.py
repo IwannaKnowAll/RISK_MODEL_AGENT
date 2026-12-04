@@ -6,7 +6,7 @@ import math
 import numpy as np
 from scipy.stats import skew as _skew
 
-from common.artifact import BusinessError
+from .artifact import BusinessError  # 相对导入:异常类身份跟随导入方命名空间(common.* / tools.common.*),跨层捕获不失配
 from common.binning import apply_bins, equal_freq_bins
 from common.metrics import auc, ks
 
