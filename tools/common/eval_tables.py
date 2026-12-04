@@ -6,8 +6,33 @@ import math
 import numpy as np
 from scipy.stats import skew as _skew
 
+from common.artifact import BusinessError
 from common.binning import apply_bins, equal_freq_bins
 from common.metrics import auc, ks
+
+
+def rank_trials(trials, sort_rules, top_n):
+    """超参评价(hyperparam_choose,口径见 AGENT/modeling_agent.md「超参评价规则」):
+    每行加 status 列(overfit=true→Fail 否则 Success,无硬淘汰);
+    综合分 = Σ weight × metric 列值,降序,并列按 trial_id 升序;取前 top_n 行。
+    排序 metric 列缺失或任一行该列值为 null → BusinessError(退出码 2),不猜默认值。
+    返回候选行 = trials 全列纯抽取 + status,不改入参"""
+    for rule in sort_rules:
+        metric = rule["metric"]
+        for row in trials:
+            if metric not in row or row[metric] is None:
+                raise BusinessError(
+                    message=f"排序指标 {metric} 在 trial_id={row.get('trial_id')} 行缺失或为 null",
+                    hint="检查 params_sort_rules 的 metric 列名与 bayes_search trials 指标列后重跑",
+                )
+    rows = []
+    for row in trials:
+        r = dict(row)  # 拷贝,不污染上游信封 trials
+        r["status"] = "Fail" if row.get("overfit") else "Success"
+        composite = sum(rule["weight"] * row[rule["metric"]] for rule in sort_rules)
+        rows.append((composite, r))
+    rows.sort(key=lambda t: (-t[0], t[1]["trial_id"]))  # 综合分降序,并列 trial_id 升序
+    return [r for _, r in rows[:top_n]]
 
 
 def lift(y_arr, score, points):
