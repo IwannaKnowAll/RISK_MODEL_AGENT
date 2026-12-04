@@ -20,11 +20,11 @@ WORKFLOW = [
     {"step": "iv_decay_stats",       "agent": "stats_agent",      "decision": False},
     {"step": "psi_stats",            "agent": "stats_agent",      "decision": False},
     {"step": "stat_wide_merge",      "agent": "stats_agent",      "decision": False},
-    {"step": "rule_screen",          "agent": "screen_agent",     "decision": False},
+    {"step": "fst_var_select",          "agent": "screen_agent",     "decision": False},
     {"step": "correlation_cluster",  "agent": "stats_agent",      "decision": False},
     {"step": "pre_model_importance", "agent": "stats_agent",      "decision": False},
     {"step": "stat_wide_complete",   "agent": "stats_agent",      "decision": False},
-    {"step": "var_select",           "agent": "screen_agent",     "decision": True},
+    {"step": "final_var_select",           "agent": "screen_agent",     "decision": True},
     {"step": "bayes_search",         "agent": "modeling_agent",   "decision": False},
     {"step": "hyperparam_choose",    "agent": "modeling_agent",   "decision": True},
     {"step": "model_train_eval",     "agent": "modeling_agent",   "decision": False},
@@ -44,9 +44,9 @@ def _read_envelope(run_id, step):
 
 
 def _step_done(run_id, step):
-    """步骤完成判定。特判(AGENTS.md 2.4):规则初筛(rule_screen)无自身信封,
+    """步骤完成判定。特判(AGENTS.md 2.4):规则初筛(fst_var_select)无自身信封,
     统计量宽表合并(stat_wide_merge)信封 results.waterfall 键存在即已完成"""
-    if step == "rule_screen":
+    if step == "fst_var_select":
         env = _read_envelope(run_id, "stat_wide_merge")
         return bool(env and "waterfall" in (env.get("results") or {}))
     return _read_envelope(run_id, step) is not None

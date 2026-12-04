@@ -11,11 +11,11 @@ from agents.tool_runner import run_tool
 
 @register_tool("screen_agent")
 class ScreenAgent(BaseTool):
-    description = "筛选 Agent:规则初筛与指标终筛。step=rule_screen 规则初筛(无新增 artifact,kept/reason 写回宽表);step=var_select 指标终筛(需用户确认)"
+    description = "筛选 Agent:规则初筛与指标终筛。step=fst_var_select 规则初筛(无新增 artifact,kept/reason 写回宽表);step=final_var_select 指标终筛(需用户确认)"
     parameters = {
         "type": "object",
         "properties": {
-            "step": {"type": "string", "enum": ["rule_screen", "var_select"], "description": "执行步骤"},
+            "step": {"type": "string", "enum": ["fst_var_select", "final_var_select"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
             "config": {"type": "string", "description": "配置文件路径,默认 config/runs/{run_id}.json(run 级 config)"},
         },
@@ -26,8 +26,8 @@ class ScreenAgent(BaseTool):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
         cfg = p.get("config") or f"config/runs/{run_id}.json"
-        if step == "rule_screen":
-            return run_tool("tools/rule_screen.py", run_id, step, cfg)
-        if step == "var_select":
-            return run_tool("tools/var_select.py", run_id, step, cfg)
+        if step == "fst_var_select":
+            return run_tool("tools/fst_var_select.py", run_id, step, cfg)
+        if step == "final_var_select":
+            return run_tool("tools/final_var_select.py", run_id, step, cfg)
         raise ValueError(f"未知步骤:{step}")
