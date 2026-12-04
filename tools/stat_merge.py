@@ -43,7 +43,7 @@ def stat_merge(cfg, run_id):
     out = Path("data") / f"{run_id}_stat_wide.csv"
     wide.to_csv(out, index=False)
     stat_columns = [c for c in wide.columns if c not in KEY]
-    # waterfall 键不预留:调度器以「键存在」判规则初筛完成,须由 rule_screen 写回(scheduler._step_done 特判)
+    # waterfall 键不预留:调度器以「键存在」判规则初筛完成,须由 fst_var_select 写回(scheduler._step_done 特判)
     results = {"wide_path": str(out), "n_rows": len(wide), "stat_columns": stat_columns}
     return results, {"n_rows": len(wide), "stat_columns": len(stat_columns)}
 
@@ -55,7 +55,7 @@ def stat_complete(cfg, run_id):
     wide = load_table(env["results"]["wide_path"])
     if "kept" not in wide.columns:
         raise InvalidDataError("统计宽表缺少 kept 列,规则初筛尚未执行",
-                               "先执行规则初筛(rule_screen,tools/rule_screen.py)后再重跑本步")
+                               "先执行规则初筛(fst_var_select,tools/fst_var_select.py)后再重跑本步")
     clusters = read_latest(run_id, "correlation_cluster")["results"]["feature_clusters"]
     importance = read_latest(run_id, "pre_model_importance")["results"]["importance"]
     cmap = {r["feature"]: r["cluster_id"] for r in clusters}
