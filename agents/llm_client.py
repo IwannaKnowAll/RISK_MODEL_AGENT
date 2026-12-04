@@ -21,10 +21,13 @@ LLM_config = {  # LLM 连接配置:模型名/服务地址/API Key,供主 Agent �
 
 def call_llm(messages):
     """同步调用一次 LLM:messages 为 [{role, content}] 列表,返回最终回复文本(str)。
-    仅做语义归属等文本任务,数值计算一律走 tools/(红线 3.1)"""
+    仅做语义归属等文本任务,数值计算一律走 tools/(红线 3.1)。
+    use_raw_api=True 时框架仅支持全流(stream=True 且非 delta),消费生成器取末块完整内容"""
     llm = get_chat_model(LLM_config)  # 按配置实例化 LLM(oai_toolfix 已注册)
-    responses = llm.chat(messages=messages, stream=False)  # 非流式:一次返回完整消息列表
-    content = responses[-1]["content"]  # 末条 assistant 消息内容
+    responses = None
+    for chunk in llm.chat(messages=messages, stream=True):  # 全流:每块为累积完整消息列表
+        responses = chunk
+    content = responses[-1]["content"]  # 末块末条 assistant 消息内容
     if isinstance(content, list):  # 多模态分片形态:拼接全部 text 分片
         content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
     return content
