@@ -25,9 +25,9 @@ def load_stat_wide(run_id):
 
 def survivors(run_id):
     """初筛存活指标:统计宽表 kept==True 的 feature 列表(规则初筛写回后可用);
-    kept 列缺失 → invalid_data,提示先执行规则初筛(rule_screen)"""
+    kept 列缺失 → invalid_data,提示先执行规则初筛(fst_var_select)"""
     df = load_stat_wide(run_id)
     if "kept" not in df.columns:
         raise InvalidDataError("统计宽表缺少 kept 列,规则初筛尚未执行",
-                               "先执行规则初筛(rule_screen,tools/rule_screen.py)后再重跑本步")
+                               "先执行规则初筛(fst_var_select,tools/fst_var_select.py)后再重跑本步")
     return df.loc[df["kept"].astype(str) == "True", "feature"].tolist()
