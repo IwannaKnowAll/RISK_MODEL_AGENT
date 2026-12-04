@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/rule_screen.py — 规则初筛(rule_screen),口径见 AGENT/screen_agent.md「步骤详细口径」
+# tools/fst_var_select.py — 规则初筛(fst_var_select),口径见 AGENT/screen_agent.md「步骤详细口径」
 # 成功路径不新增 artifact:kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封 results.waterfall
 # 规则一律解析 config screen_rules(保留条件语义),禁止写死阈值
 # 裁决(2026-12-03):初筛存活 0 个指标 → business_error(退出码 2),提示调整阈值后重跑,不写回宽表/信封
@@ -16,11 +16,11 @@ import pandas as pd
 from common.artifact import BusinessError, InvalidDataError, print_status, read_latest, write_artifact
 from common.rules import rule_passes, validate_rules
 
-STEP = "rule_screen"
-TOOL = "tools/rule_screen.py"
+STEP = "fst_var_select"
+TOOL = "tools/fst_var_select.py"
 
 
-def rule_screen(cfg, run_id):
+def fst_var_select(cfg, run_id):
     """逐规则顺序评估仍存活指标;null 跳过+预警,warn 仅标记,exclude 剔除。
     gain_ratio 规则跳过(受 drop_low_importance 开关控制,仅指标终筛执行)。
     kept/reason 写回宽表 csv,瀑布表写回 stat_wide_merge 信封;存活 0 → business_error"""
@@ -83,7 +83,7 @@ if __name__ == "__main__":
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     params = {"screen_rules": cfg.get("screen_rules"), "screen_options": cfg.get("screen_options")}
     try:
-        results, summary = rule_screen(cfg, args.run_id)
+        results, summary = fst_var_select(cfg, args.run_id)
     except (NotImplementedError, ImportError) as e:
         out = write_artifact(args.run_id, STEP, TOOL, params=params, status="tool_missing",
                              error={"code": "tool_missing", "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},

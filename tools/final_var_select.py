@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tools/var_select.py — 指标终筛(var_select),口径见 AGENT/screen_agent.md「步骤详细口径」
+# tools/final_var_select.py — 指标终筛(final_var_select),口径见 AGENT/screen_agent.md「步骤详细口径」
 # 读 stat_wide_complete 后的完整统计宽表:簇内代表 + 可选 gain_ratio 剔除;产出保留/剔除全清单
 # 决策点:工具产出 user_confirmed=False,确认交互走调度 paused 机制
 # 裁决(2026-12-04):终筛 selected==0 正常落库空清单,交决策点裁决
@@ -14,8 +14,8 @@ from common.artifact import BusinessError, InvalidDataError, cli_main
 from common.rules import rule_passes, validate_rules
 from common.stats_io import load_stat_wide
 
-STEP = "var_select"
-TOOL = "tools/var_select.py"
+STEP = "final_var_select"
+TOOL = "tools/final_var_select.py"
 _REP_ENUM = ("iv", "importance")
 _COMPLETE_COLS = ("cluster_id", "gain", "gain_ratio", "rank")
 
@@ -34,7 +34,7 @@ def _options(cfg):
     return rep, drop
 
 
-def var_select(cfg, run_id):
+def final_var_select(cfg, run_id):
     """完整统计宽表终筛:初筛剔除沿用 reason;存活指标簇内按 rep_stat 降序取代表,其余去重剔除;
     drop_low_importance=true 时执行 gain_ratio exclude 规则(null 跳过);selected==0 正常落库交决策点"""
     validate_rules(cfg)
@@ -42,7 +42,7 @@ def var_select(cfg, run_id):
     wide = load_stat_wide(run_id)
     if "kept" not in wide.columns:
         raise InvalidDataError("统计宽表缺少 kept 列,规则初筛尚未执行",
-                               "先执行规则初筛(rule_screen,tools/rule_screen.py)后再重跑本步")
+                               "先执行规则初筛(fst_var_select,tools/fst_var_select.py)后再重跑本步")
     missing = [c for c in _COMPLETE_COLS if c not in wide.columns]
     if missing:
         raise InvalidDataError(f"统计宽表缺少补齐列 {missing},统计量宽表补齐尚未执行",
@@ -74,5 +74,5 @@ def var_select(cfg, run_id):
 
 
 if __name__ == "__main__":
-    cli_main(STEP, TOOL, var_select,
+    cli_main(STEP, TOOL, final_var_select,
              param_keys=["screen_rules", "screen_options", "corr.cluster_representative"])
