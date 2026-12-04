@@ -87,9 +87,9 @@ HEADER = """# 分层文档包:L0 意图 / L1 事实表 / L2 步骤契约
 事实源:AGENTS.md、项目文档.md、AGENT/*.md、todo_list.md;本包不新增规则,仅重组照录。
 样例来源:run 20261130_131625 真实落库信封(摘录、脱敏);未执行步骤标「未执行,无真实样例」。"""
 
-IMPLEMENT_STATE = """实现状态注(2026-12-03 核验,随分支实现进度手工更新):
-- 本分支 tools/*.py 均为框架 stub(计算逻辑待实现)
-- tools/stat_merge.py、tools/var_screen.py、tools/model_save.py、tools/common/list_files.py 脚本骨架未创建;对应步骤 stat_wide_merge、rule_screen、stat_wide_complete、model_save 与通用工具 list_files 执行前按缺工具协议落 tool_missing"""
+IMPLEMENT_STATE = """实现状态注(2026-12-04 核验,随分支实现进度手工更新):
+- 确定性节点 16 项真实工具全部已实现(进度与口径见 确定性节点list.md);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
+- 通用工具文件清单(list_files)脚本 tools/common/list_files.py 未创建,执行前按缺工具协议落 tool_missing"""
 
 L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 
@@ -369,22 +369,22 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 ### 16. 正式建模评估(model_train_eval)
 
 - 步骤名:正式建模评估(model_train_eval);建模 Agent;tools/model_train.py
-- 输入:var_select selected 指标;hyperparam_choose 选定超参;config binning.eval_bins(默认 10)
-- 处理:选定超参 train 训练、test 早停;模型对象交 model_save 落盘;评估 train/test/oot 各自 AUC/KS(test 参与过早停/选参,指标受选参影响,oot 为最终评估口径);oot 等频 eval_bins 箱 bad rate 表(箱、样本、坏数、坏率、累计占比、lift);PSI(train+test vs oot,模型分数口径)
-- 输出:{run_id}_model_train_eval.json,{metrics_by_split, oot_bin_table, score_psi, summary}
-- 失败:通用协议
+- 输入:var_select selected 指标;hyperparam_choose chosen_params(必含 random_state);config search.num_boost_round/early_stopping_rounds/lift_points、data.model_split.test_size、binning.eval_bins/psi_bins
+- 处理:训练口径与 bayes_search 完全一致(base_data 行 train_test_split(random_state=chosen_params 值)划 train/test、test 早停、best_iteration 预测,oot 仅报告);训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path 交 model_save 登记保存校验;评估指标对齐 bayes_search trials 行口径(importance_features/n_trees/train/test/oot KS/AUC/LIFT 18 列/PSI 3 列);oot 等频 eval_bins 箱 bad rate 表(箱、区间、样本、坏数、坏率、累计占比、lift);score_psi(base 全体分数 vs oot,等频 psi_bins)
+- 输出:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, oot_bin_table, score_psi, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
+- 失败:通用协议;oot 空集/单类 → oot 指标、含 oot 的 PSI、oot_bin_table、score_psi 置 null+warning 正常落库
 - 真实样例:未执行,无真实样例
-- 禁止项:oot 不得参与训练/早停/选参;评估指标只能由 tools/ 计算;划分口径占位语义同建模 Agent
+- 禁止项:oot 不得参与训练/早停;评估指标只能由 tools/ 计算;划分口径见建模 Agent「划分口径」
 
 ### 17. 模型保存(model_save)
 
 - 步骤名:模型保存(model_save);建模 Agent;tools/model_save.py
-- 输入:model_train_eval 训练出的模型对象
-- 处理:保存 LightGBM 模型至 models/{run_id}_model.txt
-- 输出:{run_id}_model_save.json,{model_path, summary} + 模型文件
-- 失败:通用协议;工具未实现(tools/ 下无 model_save.py)→ tool_missing
+- 输入:model_train_eval 信封 model_path;var_select selected
+- 处理:模型登记保存校验——模型文件由 model_train_eval 训练后落盘,本步不重复保存;校验文件存在 + lgb.Booster 可加载 + 特征名与 var_select selected 一致
+- 输出:{run_id}_model_save.json,{model_path, summary};本步零 config 键
+- 失败:通用协议;任一校验失败 → business_error,hint 提示重跑 model_train_eval
 - 真实样例:未执行,无真实样例
-- 禁止项:缺工具严禁现场编写替代保存代码;模型文件不入 git(models/ 在 .gitignore)
+- 禁止项:模型文件不入 git(models/ 在 .gitignore)
 
 ### 18. 最终报告(final_report)
 

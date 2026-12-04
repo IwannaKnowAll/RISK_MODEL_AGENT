@@ -2,7 +2,7 @@
 
 - 日期:2026-12-03 | 对应 todo_list.md 第 5、6 项
 - 范围:WORKFLOW 18 步中可替换 Mock 的确定性工具节点;顺序事实源见 项目文档.md WORKFLOW,命名事实源见 AGENTS.md 2.4
-- 现状:真实工具全部为 stub(NotImplementedError);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
+- 现状:确定性节点 16 项真实工具全部已实现(2026-12-04);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
 
 ## 一、节点分类(18 步)
 
@@ -23,8 +23,8 @@
 | 指标终筛 | var_select | 确定性(规则型)+决策点 | tools/var_select.py | 已实现(工具部分;确认交互走调度 paused) |
 | 贝叶斯寻参 | bayes_search | 确定性 | tools/bayes_search.py | 已实现 |
 | 超参挑选 | hyperparam_choose | Agent 级(呈现推荐)+决策点 | agents/modeling_agent.py | agent_mocks |
-| 正式建模评估 | model_train_eval | 确定性 | tools/model_train.py | stub |
-| 模型保存 | model_save | 确定性 | tools/model_save.py | stub |
+| 正式建模评估 | model_train_eval | 确定性 | tools/model_train.py | 已实现 |
+| 模型保存 | model_save | 确定性(模型登记保存校验) | tools/model_save.py | 已实现 |
 | 最终报告 | final_report | Agent 级(占位,schema 待定义) | agents/analysis_agent.py | agent_mocks |
 
 - 确定性节点 15 步(14 个工具脚本,stat_merge 承担 2 步);Agent 级 3 步不在本清单替换范围(属 todo 第 7 项与 final_report 占位)
@@ -36,7 +36,7 @@
 |---|---|---|
 | artifact.py | 已实现(信封/退出码/cli_main) | 全部 |
 | io_utils.py | 已实现(加载/run_id/校验) | 数据链各步 |
-| binning.py | 已实现(等频/边界应用/卡方合并) | iv_decay_stats、psi_stats、bayes_search |
+| binning.py | 已实现(等频/边界应用/卡方合并) | iv_decay_stats、psi_stats、bayes_search、model_train_eval |
 | metrics.py | 已实现(WOE/IV、PSI、AUC、KS) | iv_decay_stats、psi_stats、pre_model_importance、bayes_search、model_train_eval |
 | rules.py | 已实现(screen_rules 保留条件判定 rule_passes + 参数校验 validate_rules,源自 mocks/_helpers 与 var_screen 迁移) | rule_screen、var_select |
 
@@ -92,6 +92,10 @@
 进度:第 13 项 var_select(工具部分)已完成(2026-12-04,74ff362):copy mock 判定逻辑(初筛剔除沿用 reason、簇内按 rep_stat 降序稳定排序取代表、drop_low_importance=true 时 gain_ratio exclude 规则 null 跳过);validate_rules 迁 tools/common/rules.py(var_screen 改引用);新增校验:cluster_representative 枚举 iv/importance、drop_low_importance 须 bool、缺 kept/补齐列→invalid_data;裁决落地:selected==0 正常落库空清单(user_confirmed=false)交决策点裁决;L1 金样本 15 例、全量门禁 211 例通过;真实数据沙箱验证:阈值 0.8 全单例 selected 19/dropped 6,降阈值 0.5/0.1 仍全单例(真实特征最大 |r|≤0.1),簇内去重路径由 L1 合成场景覆盖,selected 与独立重算逐位一致。决策点确认交互仍走调度 paused 机制,不在本项。
 
 进度:第 14 项 bayes_search 已完成(2026-12-04,0b5f62f):Optuna TPE 真实实现;裁决落地:base_data 行 train_test_split(test_size=data.model_split.test_size, random_state=trial 采样值)→train/test,test_data→oot 仅报告不入目标函数;random_state 为 search_space 必需维度,同值两用(划分种子+LightGBM seed),TPE_seed 独立默认 42;lgb.train 以 test 早停(num_boost_round=200/early_stopping_rounds=10),best_iteration 预测;trials=全部 n_trials 行扁平 dict(参数+importance_features+n_trees+train/test/oot KS/AUC/LIFT 18 列+PSI 3 列+objective_value+overfit),目标值降序稳定排序,best_params=首行;过拟合目标值减 1.0;oot 空/单类→null+warning;config 改名 sampler_seed→TPE_seed、新增 model_split/num_boost_round/early_stopping_rounds/lift_points,mocks 同步;L1 金样本 38 例(trial0 独立重训对照 KS/AUC/LIFT/PSI 手算 1e-6、重跑逐位一致 L3)、全量门禁 249 例通过;真实数据沙箱验证:19.5w 行 12 步全链 exit 0,19 特征 6 trials 表列齐全排序正常。
+
+进度:第 15 项 model_train_eval 已完成(2026-12-04,9ecc91d):训练口径与 bayes_search 完全一致(复用其 ALIAS/FIXED/_lift/校验),chosen_params 必含 random_state;base_data 划分 train/test、test 早停、best_iteration 预测;裁决 A 案落地:训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path;评估指标对齐寻参 trials 行口径(importance_features/n_trees/KS/AUC/LIFT 18 列/PSI 3 列,无 trial_id/objective_value/overfit),保留 oot_bin_table(oot 分数自身等频 eval_bins 箱)与 score_psi(base 全体分数 vs oot,等频 psi_bins);oot 空/单类→相关全 null+warning;L1 金样本 34 例(同参独立重训对照 1e-6、模型文件加载/树数/预测逐位一致、重跑逐位一致 L3)、全量门禁 283 例通过;真实数据沙箱验证:19.5w 行 13 步全链 exit 0,19 特征 185 树,oot_auc=0.6704/oot_ks=0.2514/score_psi=0.000335。
+
+进度:第 16 项 model_save 已完成(2026-12-04,1412ee1):裁决 A 案落地,措辞改「模型登记保存校验」——模型文件由 model_train_eval 落盘,本步读上游信封 model_path,校验文件存在+lgb.Booster 可加载+特征名与 var_select selected 一致,任一失败 business_error 提示重跑上游;落库 {model_path, summary},本步零 config 键;L1 金样本 9 例(文件缺失/损坏/特征名不一致/上游缺失)、全量门禁 292 例通过;真实数据沙箱验证:14 步全链 exit 0,登记 model_path 与上游信封一致、模型可加载特征名一致。确定性节点 16 项全部完成,待 mock_mode=false 全链路 L2 回归。
 
 ## 四、mock 路由(已确认:保留全局开关)
 

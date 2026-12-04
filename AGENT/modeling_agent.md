@@ -6,12 +6,12 @@
 - 贝叶斯寻参(bayes_search):调用 tools/bayes_search.py
 - 超参挑选(hyperparam_choose):呈现 top 候选超参组合的指标对比表,根据超参评价规则对超参数做出推荐;决策点等用户挑选
 - 正式建模评估(model_train_eval):调用 tools/model_train.py
-- 模型保存(model_save):调用 tools/model_save.py
+- 模型保存(model_save,模型登记保存校验):调用 tools/model_save.py
 - 职责边界未提到的操作禁止执行
 
 上下游接口:
 - 输入:指标终筛(var_select)selected、config 寻参配置、用户挑选的超参(hyperparam_choose)
-- 输出:bayes_search 寻参结果、hyperparam_choose 选定超参、model_train_eval 评估产物、model_save 落库信封与模型文件 models/{run_id}_model.txt
+- 输出:bayes_search 寻参结果、hyperparam_choose 选定超参、model_train_eval 评估产物与模型文件 models/{run_id}_model.txt、model_save 登记保存校验信封
 
 【缺参引导】
 
@@ -85,10 +85,13 @@
 - 产物:{run_id}_hyperparam_choose.json,{chosen_params, chosen_by: "user", trial_id, user_confirmed}
 
 **正式建模评估(model_train_eval,tools/model_train.py,建模 Agent)**
-- 用超参挑选(hyperparam_choose)参数在 train 训练、test 早停;模型对象交模型保存(model_save)落盘
-- 评估:train/test/oot 各自 AUC、KS(test 参与过早停/选参,其指标受选参影响,oot 为最终评估口径);oot 等频「eval_bins」箱(默认 10)bad rate 表(箱、样本、坏数、坏率、累计占比、lift);PSI(train+test vs oot,模型分数口径)
-- 产物:{run_id}_model_train_eval.json,{metrics_by_split, oot_bin_table, score_psi, summary}
+- 用超参挑选(hyperparam_choose)用户确认的参数(chosen_params,必含 random_state,缺失 → missing_param)训练;训练口径与贝叶斯寻参(bayes_search)完全一致:base_data 行 train_test_split(random_state=chosen_params 值)划 train/test,lgb.train 以 test 早停(「search.num_boost_round」「search.early_stopping_rounds」),best_iteration 预测算指标;参数别名/固定参数同 bayes_search;oot 仅报告
+- 训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path,交模型保存(model_save)登记保存校验
+- 评估指标口径对齐 bayes_search trials 行(裁决 2026-12-04,后续再优化):importance_features(gain>0 变量个数)+ n_trees(=best_iteration)+ {train,test,oot}_ks/_auc + LIFT 18 列(「search.lift_points」)+ PSI 3 列(train 分数等频「binning.psi_bins」箱边界);无 trial_id/objective_value/overfit
+- oot 等频「binning.eval_bins」(默认 10)箱 bad rate 表(箱、区间、样本、坏数、坏率、累计占比、lift);score_psi(base 全体分数 vs oot,base 分数等频「binning.psi_bins」箱)
+- oot 空集或标签单一类别 → oot 指标、含 oot 的 PSI、oot_bin_table、score_psi 置 null 附 warning,正常落库
+- 产物:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, oot_bin_table, score_psi, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
 
-**模型保存(model_save,tools/model_save.py,建模 Agent)**
-- 接收正式建模评估(model_train_eval)训练出的模型对象,保存 LightGBM 模型至 models/{run_id}_model.txt
-- 产物:{run_id}_model_save.json,{model_path, summary}
+**模型保存(model_save,tools/model_save.py,建模 Agent)——模型登记保存校验**
+- 模型文件由正式建模评估(model_train_eval)训练后落盘,本步不重复保存,只做登记保存校验:读上游信封 model_path,校验文件存在 + lgb.Booster 可加载 + 特征名与指标终筛(var_select)selected 一致;任一失败 → business_error,hint 提示重跑 model_train_eval
+- 产物:{run_id}_model_save.json,{model_path, summary};本步零 config 键
