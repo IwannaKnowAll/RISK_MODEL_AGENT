@@ -32,7 +32,7 @@ def _psi(base_score, oot_score, k):
 def model_train(cfg, run_id):
     """MOCK 建模评估:metrics_by_split 固定假值 + oot 等频分箱表 + 分数 PSI"""
     chosen = read_latest(run_id, "hyperparam_choose")["results"]["chosen_params"]
-    feats = read_latest(run_id, "var_select")["results"]["selected"]
+    feats = read_latest(run_id, "final_var_select")["results"]["selected"]
     wide = load_wide(run_id)
     dcfg = cfg["data"]
     score = wide[feats].rank(pct=True).mean(axis=1)  # 确定性假分数

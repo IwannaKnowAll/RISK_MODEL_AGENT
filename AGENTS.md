@@ -42,11 +42,11 @@
   | IV衰减率统计 | iv_decay_stats | 统计 | artifact |
   | PSI统计 | psi_stats | 统计 | artifact |
   | 统计量宽表合并 | stat_wide_merge | 统计 | artifact + data/{run_id}_stat_wide.csv |
-  | 规则初筛 | rule_screen | 筛选 | 不新增 artifact:kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封 |
+  | 规则初筛 | fst_var_select | 筛选 | 不新增 artifact:kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封 |
   | 相关性聚簇 | correlation_cluster | 统计 | artifact(仅初筛存活指标) |
   | 预模型重要度 | pre_model_importance | 统计 | artifact(仅初筛存活指标) |
   | 统计量宽表补齐 | stat_wide_complete | 统计 | artifact:簇号/gain 并入宽表,被初筛剔除指标填 null |
-  | 指标终筛 | var_select | 筛选(用户确认) | artifact |
+  | 指标终筛 | final_var_select | 筛选(用户确认) | artifact |
   | 贝叶斯寻参 | bayes_search | 建模 | artifact |
   | 超参挑选 | hyperparam_choose | 建模(用户确认) | artifact |
   | 正式建模评估 | model_train_eval | 建模 | artifact |

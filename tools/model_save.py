@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # tools/model_save.py — 模型登记保存校验(model_save),口径见 AGENT/modeling_agent.md「步骤详细口径」
 # 裁决(2026-12-04,A 案):模型文件由正式建模评估(model_train_eval)训练后落盘,本步只做登记保存校验:
-# 读上游信封 model_path,校验文件存在 + lgb.Booster 可加载 + 特征名与指标终筛(var_select)selected 一致
+# 读上游信封 model_path,校验文件存在 + lgb.Booster 可加载 + 特征名与指标终筛(final_var_select)selected 一致
 import sys
 from pathlib import Path
 
@@ -32,9 +32,9 @@ def model_save(cfg, run_id):
     except lgb.basic.LightGBMError as e:
         raise BusinessError(f"模型文件无法加载: {model_path},{e}",
                             "重跑正式建模评估(model_train_eval,tools/model_train.py)重新生成模型文件后再重跑本步")
-    selected = read_latest(run_id, "var_select")["results"]["selected"]
+    selected = read_latest(run_id, "final_var_select")["results"]["selected"]
     if booster.feature_name() != list(selected):
-        raise BusinessError(f"模型特征名与指标终筛(var_select)保留清单不一致: "
+        raise BusinessError(f"模型特征名与指标终筛(final_var_select)保留清单不一致: "
                             f"模型 {booster.feature_name()} vs 清单 {selected}",
                             "重跑正式建模评估(model_train_eval,tools/model_train.py)后再重跑本步")
     results = {"model_path": str(path)}

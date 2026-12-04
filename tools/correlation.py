@@ -30,7 +30,7 @@ def _threshold(cfg):
 
 def correlation(cfg, run_id):
     """初筛存活指标两两皮尔森(成对完整观测);退化对跳过;|r|>阈值并查集合并。
-    簇号按首现顺序 1..n,单例自成一簇;输出相关矩阵摘要 + 簇列表,供指标终筛(var_select)决策"""
+    簇号按首现顺序 1..n,单例自成一簇;输出相关矩阵摘要 + 簇列表,供指标终筛(final_var_select)决策"""
     thr = _threshold(cfg)
     feats = survivors(run_id)
     wide = load_wide(run_id)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tests/test_var_select.py — L1 金样本:指标终筛(var_select)真实实现 tools/var_select.py
+# tests/test_final_var_select.py — L1 金样本:指标终筛(final_var_select)真实实现 tools/final_var_select.py
 # 金样本为手工构造合成完整统计宽表(AGENTS.md 8.2):簇内代表/去重/低重要度剔除逐条手算
 # 裁决(2026-12-04):selected==0 正常落库空清单交决策点;缺 kept/补齐列 → invalid_data
 import json
@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from conftest import ROOT, RUN
-from var_select import var_select
+from final_var_select import final_var_select
 from common.artifact import BusinessError, InvalidDataError
 
 RULES = [{"stat": "gain_ratio", "op": ">=", "value": 0.001, "level": "exclude"}]
@@ -48,7 +48,7 @@ def _cfg(rep="iv", drop_low=False):
 def test_golden_iv_mode(sandbox, envelope):
     """金样本 iv 模式:簇内留 IV 最高;初筛剔除沿用 reason;user_confirmed=False 交决策点"""
     _setup(sandbox, envelope)
-    results, summary = var_select(CFG, RUN)
+    results, summary = final_var_select(CFG, RUN)
     assert results["selected"] == ["f1", "f9", "f5"]
     assert results["user_confirmed"] is False
     d = {r["feature"]: r["reason"] for r in results["dropped"]}
@@ -62,7 +62,7 @@ def test_golden_iv_mode(sandbox, envelope):
 def test_importance_mode(sandbox, envelope):
     """importance 模式:簇2 留 gain 最高的 f3(而非 iv 最高的 f9)"""
     _setup(sandbox, envelope)
-    results, _ = var_select(_cfg(rep="importance"), RUN)
+    results, _ = final_var_select(_cfg(rep="importance"), RUN)
     assert results["selected"] == ["f1", "f3", "f5"]
     d = {r["feature"]: r["reason"] for r in results["dropped"]}
     assert "f3" in d["f9"]
@@ -75,7 +75,7 @@ def test_tie_stable_first(sandbox, envelope):
         "cluster_id": [4.0, 4.0], "gain": [5.0, 5.0], "gain_ratio": [0.5, 0.5], "rank": [1.0, 2.0],
     })
     _setup(sandbox, envelope, wide=wide)
-    results, _ = var_select(CFG, RUN)
+    results, _ = final_var_select(CFG, RUN)
     assert results["selected"] == ["f7"]
     assert results["dropped"][0]["feature"] == "f8"
 
@@ -83,7 +83,7 @@ def test_tie_stable_first(sandbox, envelope):
 def test_drop_low_importance(sandbox, envelope):
     """drop_low_importance=true:f5 gain_ratio=0 不满足 >=0.001 → 低重要度剔除"""
     _setup(sandbox, envelope)
-    results, summary = var_select(_cfg(drop_low=True), RUN)
+    results, summary = final_var_select(_cfg(drop_low=True), RUN)
     assert results["selected"] == ["f1", "f9"]
     d = {r["feature"]: r["reason"] for r in results["dropped"]}
     assert "低重要度剔除" in d["f5"]
@@ -95,7 +95,7 @@ def test_drop_low_null_skip(sandbox, envelope):
     wide = GOLDEN.copy()
     wide.loc[wide["feature"] == "f5", "gain_ratio"] = np.nan
     _setup(sandbox, envelope, wide=wide)
-    results, _ = var_select(_cfg(drop_low=True), RUN)
+    results, _ = final_var_select(_cfg(drop_low=True), RUN)
     assert "f5" in results["selected"]
 
 
@@ -105,7 +105,7 @@ def test_empty_selected_normal(sandbox, envelope):
     wide["kept"] = False
     wide["reason"] = "初筛剔除"
     _setup(sandbox, envelope, wide=wide)
-    results, summary = var_select(CFG, RUN)
+    results, summary = final_var_select(CFG, RUN)
     assert results["selected"] == [] and results["user_confirmed"] is False
     assert summary == {"selected": 0, "dropped": 7}
 
@@ -114,21 +114,21 @@ def test_kept_column_missing(sandbox, envelope):
     """缺 kept 列(初筛未跑)→ invalid_data"""
     _setup(sandbox, envelope, wide=GOLDEN.drop(columns=["kept", "reason"]))
     with pytest.raises(InvalidDataError, match="kept"):
-        var_select(CFG, RUN)
+        final_var_select(CFG, RUN)
 
 
 def test_complete_columns_missing(sandbox, envelope):
     """缺补齐列(补齐未跑)→ invalid_data,提示先跑 stat_wide_complete"""
     _setup(sandbox, envelope, wide=GOLDEN.drop(columns=["cluster_id", "gain"]))
     with pytest.raises(InvalidDataError, match="补齐"):
-        var_select(CFG, RUN)
+        final_var_select(CFG, RUN)
 
 
 def test_missing_screen_rules(sandbox, envelope):
     """screen_rules 缺失 → missing_param"""
     _setup(sandbox, envelope)
     with pytest.raises(BusinessError) as ei:
-        var_select({"screen_options": {"drop_low_importance": False}}, RUN)
+        final_var_select({"screen_options": {"drop_low_importance": False}}, RUN)
     assert ei.value.code == "missing_param"
 
 
@@ -137,7 +137,7 @@ def test_invalid_rule(sandbox, envelope):
     _setup(sandbox, envelope)
     cfg = dict(CFG, screen_rules=[{"stat": "gain_ratio", "op": "!=", "value": 0.001, "level": "exclude"}])
     with pytest.raises(BusinessError) as ei:
-        var_select(cfg, RUN)
+        final_var_select(cfg, RUN)
     assert ei.value.code == "invalid_param"
 
 
@@ -150,19 +150,19 @@ def test_invalid_options(sandbox, envelope, cfg_patch):
     _setup(sandbox, envelope)
     cfg = dict(CFG, **cfg_patch)
     with pytest.raises(BusinessError) as ei:
-        var_select(cfg, RUN)
+        final_var_select(cfg, RUN)
     assert ei.value.code == "invalid_param"
 
 
 def test_upstream_missing(sandbox, envelope):
     """stat_wide_merge 信封缺失 → BusinessError"""
     with pytest.raises(BusinessError, match="stat_wide_merge"):
-        var_select(CFG, RUN)
+        final_var_select(CFG, RUN)
 
 
 def _cli(cfg_path, sandbox):
     return subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "var_select.py"), "--config", cfg_path, "--run-id", RUN],
+        [sys.executable, str(ROOT / "tools" / "final_var_select.py"), "--config", cfg_path, "--run-id", RUN],
         cwd=sandbox, capture_output=True, text=True, timeout=30)
 
 
@@ -172,10 +172,10 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_var_select.json"
+    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_final_var_select.json"
     assert s["summary"] == {"selected": 3, "dropped": 4}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
-    assert env["step"] == "var_select" and env["tool"] == "tools/var_select.py"
+    assert env["step"] == "final_var_select" and env["tool"] == "tools/final_var_select.py"
     assert env["params"] == {"screen_rules": RULES, "screen_options": {"drop_low_importance": False},
                              "corr.cluster_representative": "iv"}
     assert env["results"]["user_confirmed"] is False
@@ -187,6 +187,6 @@ def test_cli_invalid_data(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 4
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}_var_select.json"
+    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}_final_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "invalid_data" and env["results"] == {}

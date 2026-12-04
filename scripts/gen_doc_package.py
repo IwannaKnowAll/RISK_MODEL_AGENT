@@ -291,30 +291,30 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 - 步骤名:统计量宽表合并(stat_wide_merge);统计 Agent;tools/stat_merge.py(第一次调用)
 - 输入:missing_single_stats、iv_decay_stats、psi_stats 三个 artifact(按英文名检索)
 - 处理:按 file_name + 指标名 merge 为一张「指标×统计量」宽表(DataFrame)
-- 输出:data/{run_id}_stat_wide.csv + {run_id}_stat_wide_merge.json;results 含宽表路径、行数、统计量列清单,预留筛选瀑布表字段供 rule_screen 写回
+- 输出:data/{run_id}_stat_wide.csv + {run_id}_stat_wide_merge.json;results 含宽表路径、行数、统计量列清单,预留筛选瀑布表字段供 fst_var_select 写回
 - 失败:通用协议;工具未实现(目录树有列,tools/ 下无 stat_merge.py)→ 执行前检查落 tool_missing,停止提示用户
 - 真实样例:未执行,无真实样例
 - 禁止项:只合并不判定;缺工具严禁现场编写替代合并代码
 
-### 9. 规则初筛(rule_screen)
+### 9. 规则初筛(fst_var_select)
 
-- 步骤名:规则初筛(rule_screen);筛选 Agent;tools/rule_screen.py;不新增 artifact
+- 步骤名:规则初筛(fst_var_select);筛选 Agent;tools/fst_var_select.py;不新增 artifact
 - 输入:config screen_rules;统计宽表 data/{run_id}_stat_wide.csv
-- 处理:逐规则三要素(stat/op/value)判定,满足保留条件通过,不满足按级别 exclude 剔除/warn 预警;只评估宽表已合并统计量对应的规则;「psi_*」通配行对四项 PSI 生效;gain_ratio 规则受 screen_options.drop_low_importance 开关控制(默认 false,开启时仅在 var_select 执行);统计量 null 跳过判定标记预警;输出瀑布表 {rule, dropped_count, remaining_count, cumulative_dropped_ratio}
+- 处理:逐规则三要素(stat/op/value)判定,满足保留条件通过,不满足按级别 exclude 剔除/warn 预警;只评估宽表已合并统计量对应的规则;「psi_*」通配行对四项 PSI 生效;gain_ratio 规则受 screen_options.drop_low_importance 开关控制(默认 false,开启时仅在 final_var_select 执行);统计量 null 跳过判定标记预警;输出瀑布表 {rule, dropped_count, remaining_count, cumulative_dropped_ratio}
 - 输出:kept/reason 写回宽表 csv;瀑布表写入 stat_wide_merge 信封 results;初筛存活指标进入 correlation_cluster 与 pre_model_importance
-- 失败:通用协议;工具未实现(tools/ 下无 rule_screen.py)→ tool_missing
+- 失败:通用协议;工具未实现(tools/ 下无 fst_var_select.py)→ tool_missing
 - 真实样例:未执行,无真实样例
 - 禁止项:禁止在工具或提示词中写死阈值,一律解析 config;null 不剔除不报错;不新增 artifact;统计 Agent 不得代做筛选
 
 ### 10. 相关性聚簇(correlation_cluster)
 
 - 步骤名:相关性聚簇(correlation_cluster);统计 Agent;tools/correlation.py
-- 输入:建模宽表;规则初筛(rule_screen)存活指标(读宽表 kept);config corr.corr_cluster_r(默认 0.8)
+- 输入:建模宽表;规则初筛(fst_var_select)存活指标(读宽表 kept);config corr.corr_cluster_r(默认 0.8)
 - 处理:存活指标两两皮尔森系数(成对完整观测),|r|>corr_cluster_r 用并查集归簇
 - 输出:{run_id}_correlation_cluster.json,相关矩阵摘要 + 簇列表
 - 失败:通用协议
 - 真实样例:未执行,无真实样例
-- 禁止项:仅初筛存活指标;不直接剔除(供 var_select 决策);不做筛选判定
+- 禁止项:仅初筛存活指标;不直接剔除(供 final_var_select 决策);不做筛选判定
 
 ### 11. 预模型重要度(pre_model_importance)
 
@@ -330,18 +330,18 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 
 - 步骤名:统计量宽表补齐(stat_wide_complete);统计 Agent;tools/stat_merge.py(第二次调用)
 - 输入:统计宽表;correlation_cluster、pre_model_importance artifact
-- 处理:簇号 cluster_id、gain/gain_ratio/rank 并入宽表;被 rule_screen 剔除指标对应字段填 null
-- 输出:更新 data/{run_id}_stat_wide.csv + {run_id}_stat_wide_complete.json;补齐后完整统计宽表是 var_select 直接上游
+- 处理:簇号 cluster_id、gain/gain_ratio/rank 并入宽表;被 fst_var_select 剔除指标对应字段填 null
+- 输出:更新 data/{run_id}_stat_wide.csv + {run_id}_stat_wide_complete.json;补齐后完整统计宽表是 final_var_select 直接上游
 - 失败:通用协议;工具未实现(stat_merge.py 缺失)→ tool_missing
 - 真实样例:未执行,无真实样例
 - 禁止项:只补齐不判定;缺工具严禁现场编写替代代码
 
-### 13. 指标终筛(var_select)
+### 13. 指标终筛(final_var_select)
 
-- 步骤名:指标终筛(var_select);筛选 Agent(用户确认);tools/var_select.py
+- 步骤名:指标终筛(final_var_select);筛选 Agent(用户确认);tools/final_var_select.py
 - 输入:完整统计宽表(stat_wide_complete 产出);config screen_rules/screen_options/corr.cluster_representative
 - 处理:综合 IV、衰减率、PSI、重要度、簇内代表(默认 "iv" 簇内保留 IV 最高,可配 "importance");drop_low_importance=true 时执行 gain_ratio 规则剔除;输出保留/剔除全清单与逐条理由;决策点呈现清单,用户确认或手工增删后写回 config 覆盖项再落库
-- 输出:{run_id}_var_select.json,results={selected:[...], dropped:[{feature, reason}], user_confirmed};decisions 形状 {selected, dropped}
+- 输出:{run_id}_final_var_select.json,results={selected:[...], dropped:[{feature, reason}], user_confirmed};decisions 形状 {selected, dropped}
 - 失败:通用协议;user_confirmed=false 主 Agent 停止调度等确认,禁止代填
 - 真实样例:未执行,无真实样例
 - 禁止项:阈值不得硬编码;未经用户确认不得进入下游;每条判定须附规则依据(stat/op/value/级别)
@@ -349,7 +349,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 ### 14. 贝叶斯寻参(bayes_search)
 
 - 步骤名:贝叶斯寻参(bayes_search);建模 Agent;tools/bayes_search.py
-- 输入:var_select selected 指标;config search(n_trials 默认 100、objective 默认 0.5*test_auc+0.5*test_ks、auc_gap_max 默认 0.05、TPE_seed 默认 42、num_boost_round 默认 200、early_stopping_rounds 默认 10、lift_points 默认 [0.01,0.05,0.1,0.9,0.95,0.99]、search_space 含必需维度 random_state)、data.model_split.test_size(默认 0.3)、binning.psi_bins/eval_bins、score(expn/intv/eps)、shape_rules
+- 输入:final_var_select selected 指标;config search(n_trials 默认 100、objective 默认 0.5*test_auc+0.5*test_ks、auc_gap_max 默认 0.05、TPE_seed 默认 42、num_boost_round 默认 200、early_stopping_rounds 默认 10、lift_points 默认 [0.01,0.05,0.1,0.9,0.95,0.99]、search_space 含必需维度 random_state)、data.model_split.test_size(默认 0.3)、binning.psi_bins/eval_bins、score(expn/intv/eps)、shape_rules
 - 处理:Optuna TPE(sampler 种子 TPE_seed,与 random_state 不联动);base_data 行 train_test_split(test_size, random_state=trial 采样值)→train/test,test_data→oot 仅报告;random_state 同值两用:划分种子+该 trial LightGBM seed;lgb.train 以 test 早停,best_iteration 预测概率转 score 算指标(score 口径与分布形态/排序性判断见 AGENT/modeling_agent.md「score 口径」);|train_auc−test_auc|>auc_gap_max 判过拟合,该 trial 目标值减 1.0
 - 输出:{run_id}_bayes_search.json,results={features, best_params, trials(全部 n_trials 行扁平 dict:trial_id+参数列+importance_features+n_trees+{train,test,oot}_ks/_auc+LIFT 18 列+psi_train_test/psi_train_oot/psi_test_oot+{train,test,oot}_shape/_rank 6 判断列+objective_value+overfit,目标值降序;KS/AUC/LIFT/PSI 统一在 score 上算,分箱/分布明细表不入信封), study{n_trials, objective, TPE_seed, best_trial_id, best_value}, warning?}
 - 失败:通用协议;依赖缺失(optuna/lightgbm)→ tool_missing 提示安装命令
@@ -369,7 +369,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 ### 16. 正式建模评估(model_train_eval)
 
 - 步骤名:正式建模评估(model_train_eval);建模 Agent;tools/model_train.py
-- 输入:var_select selected 指标;hyperparam_choose chosen_params(必含 random_state);config search.num_boost_round/early_stopping_rounds/lift_points、data.model_split.test_size、binning.eval_bins/psi_bins、score、shape_rules
+- 输入:final_var_select selected 指标;hyperparam_choose chosen_params(必含 random_state);config search.num_boost_round/early_stopping_rounds/lift_points、data.model_split.test_size、binning.eval_bins/psi_bins、score、shape_rules
 - 处理:训练口径与 bayes_search 完全一致(base_data 行 train_test_split(random_state=chosen_params 值)划 train/test、test 早停、best_iteration 预测概率转 score,oot 仅报告);训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path 交 model_save 登记保存校验;评估指标对齐 bayes_search trials 行口径(importance_features/n_trees/三群体 KS/AUC/LIFT 18 列/PSI 3 列/shape/rank 6 判断列,统一在 score 上算,见 AGENT/modeling_agent.md「score 口径」);bin_tables{train,test,oot} 等频 eval_bins 箱表(箱、区间、样本、坏数、坏率、累计占比、lift);distribution_stats(三群体分位数/跨度/偏度/堆积占比/shape 与 rank 标签);score_psi(base 全体分数 vs oot,等频 psi_bins)
 - 输出:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, bin_tables, distribution_stats, score_psi, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
 - 失败:通用协议;oot 空集/单类 → oot 指标、含 oot 的 PSI、bin_tables.oot、distribution_stats.oot、score_psi 置 null+warning 正常落库
@@ -379,8 +379,8 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 ### 17. 模型保存(model_save)
 
 - 步骤名:模型保存(model_save);建模 Agent;tools/model_save.py
-- 输入:model_train_eval 信封 model_path;var_select selected
-- 处理:模型登记保存校验——模型文件由 model_train_eval 训练后落盘,本步不重复保存;校验文件存在 + lgb.Booster 可加载 + 特征名与 var_select selected 一致
+- 输入:model_train_eval 信封 model_path;final_var_select selected
+- 处理:模型登记保存校验——模型文件由 model_train_eval 训练后落盘,本步不重复保存;校验文件存在 + lgb.Booster 可加载 + 特征名与 final_var_select selected 一致
 - 输出:{run_id}_model_save.json,{model_path, summary};本步零 config 键
 - 失败:通用协议;任一校验失败 → business_error,hint 提示重跑 model_train_eval
 - 真实样例:未执行,无真实样例
@@ -402,7 +402,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 
 - 已完成:data_peek、column_role_infer(已确认)、pre_join_clean(重跑成功)、data_join(重跑成功);宽表 1498997 行 × 32 列,month 202505~202604
 - 待用户关注:X-X 匹配率 99.9333%(1000 行未匹配,占 0.0667%);默认 clean_rules 未命中任何列,-999 等特殊值未清洗,需客户输入匹配实际列名的规则
-- 未执行:missing_single_stats 起全部下游步骤;其中 stat_wide_merge/rule_screen/stat_wide_complete/model_save 对应工具未实现
+- 未执行:missing_single_stats 起全部下游步骤;其中 stat_wide_merge/fst_var_select/stat_wide_complete/model_save 对应工具未实现
 - 旧编号文件 20261122_195550_01_peek.json 违反命名协议(禁止编号),不作为样例,待清理
 """
 

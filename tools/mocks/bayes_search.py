@@ -26,8 +26,8 @@ def _sample(rng, spec):
 
 
 def bayes_search(cfg, run_id):
-    """MOCK 寻参:特征=指标终筛(var_select)selected;产 best_params/top_n trials/study 摘要"""
-    feats = read_latest(run_id, "var_select")["results"]["selected"]
+    """MOCK 寻参:特征=指标终筛(final_var_select)selected;产 best_params/top_n trials/study 摘要"""
+    feats = read_latest(run_id, "final_var_select")["results"]["selected"]
     scfg = cfg["search"]
     rng = np.random.default_rng(scfg["TPE_seed"])
     trials = []

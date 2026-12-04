@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tests/test_scheduler.py — scheduler 调度层单测:定位/决策暂停恢复/rule_screen 特判/推进停止/入口一致性
+# tests/test_scheduler.py — scheduler 调度层单测:定位/决策暂停恢复/fst_var_select 特判/推进停止/入口一致性
 from agents import scheduler
 from agents.scheduler import WORKFLOW, advance, locate_next
 from conftest import RUN
@@ -30,23 +30,23 @@ def test_decision_pause_and_resume(envelope):
     assert loc["state"] == "pending" and loc["step"] == "pre_join_clean"
 
 
-def test_rule_screen_special_case(envelope):
-    """规则初筛(rule_screen)无自身信封:stat_wide_merge 信封含 waterfall 视为已完成,否则待执行"""
+def test_fst_var_select_special_case(envelope):
+    """规则初筛(fst_var_select)无自身信封:stat_wide_merge 信封含 waterfall 视为已完成,否则待执行"""
     for step in ("data_peek", "column_role_infer", "pre_join_clean", "data_join",
                  "missing_single_stats", "iv_decay_stats", "psi_stats"):
         envelope(step, {"user_confirmed": True})
     envelope("stat_wide_merge", {})
     loc = locate_next(RUN)
-    assert loc["state"] == "pending" and loc["step"] == "rule_screen" and loc["agent"] == "screen_agent"
+    assert loc["state"] == "pending" and loc["step"] == "fst_var_select" and loc["agent"] == "screen_agent"
     envelope("stat_wide_merge", {"waterfall": []})
     loc = locate_next(RUN)
     assert loc["state"] == "pending" and loc["step"] == "correlation_cluster"
 
 
 def test_locate_all_done(envelope):
-    """18 步全完成(rule_screen 由 waterfall 特判)→ done"""
+    """18 步全完成(fst_var_select 由 waterfall 特判)→ done"""
     for s in WORKFLOW:
-        if s["step"] == "rule_screen":
+        if s["step"] == "fst_var_select":
             continue
         results = {"user_confirmed": True} if s["decision"] else {}
         if s["step"] == "stat_wide_merge":

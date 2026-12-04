@@ -67,11 +67,11 @@ def test_l2_mock_end_to_end(sandbox):
     _update_cfg(column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
                 x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
 
-    # 推进至指标终筛(var_select)决策暂停:初筛存活 7,簇内去重后保留 6
+    # 推进至指标终筛(final_var_select)决策暂停:初筛存活 7,簇内去重后保留 6
     r = advance(RUN, config=CFG)
-    assert r["state"] == "paused" and r["step"] == "var_select"
+    assert r["state"] == "paused" and r["step"] == "final_var_select"
     assert set(r["results"]["selected"]) == {"f0_01", "f0_02", "f0_04", "score_01", "score_02", "score_03"}
-    _confirm("var_select")
+    _confirm("final_var_select")
 
     # 推进至超参挑选(hyperparam_choose)决策暂停
     r = advance(RUN, config=CFG)
@@ -83,10 +83,10 @@ def test_l2_mock_end_to_end(sandbox):
     r = advance(RUN, config=CFG)
     assert r["state"] == "done"
 
-    # 断言 1:artifact 全生成(18 步减规则初筛 rule_screen 无自身信封 = 17)
+    # 断言 1:artifact 全生成(18 步减规则初筛 fst_var_select 无自身信封 = 17)
     files = sorted(Path("artifacts").glob(f"{RUN}_*.json"))
     assert len(files) == 17
-    assert {f.stem.removeprefix(f"{RUN}_") for f in files} == {s["step"] for s in WORKFLOW} - {"rule_screen"}
+    assert {f.stem.removeprefix(f"{RUN}_") for f in files} == {s["step"] for s in WORKFLOW} - {"fst_var_select"}
 
     # 断言 2:信封 schema 合法(协议 5.2 字段齐全,run_id/step 与文件名一致,全 success)
     for f in files:
@@ -99,7 +99,7 @@ def test_l2_mock_end_to_end(sandbox):
     n_join = _read_env("data_join")["results"]["n_features"]
     waterfall = _read_env("stat_wide_merge")["results"]["waterfall"]
     n_screen = waterfall[-1]["remaining_count"]
-    n_select = len(_read_env("var_select")["results"]["selected"])
+    n_select = len(_read_env("final_var_select")["results"]["selected"])
     assert (n_join, n_screen, n_select) == (12, 7, 6)
     assert n_join >= n_screen >= n_select
 

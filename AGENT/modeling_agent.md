@@ -10,7 +10,7 @@
 - 职责边界未提到的操作禁止执行
 
 上下游接口:
-- 输入:指标终筛(var_select)selected、config 寻参配置、用户挑选的超参(hyperparam_choose)
+- 输入:指标终筛(final_var_select)selected、config 寻参配置、用户挑选的超参(hyperparam_choose)
 - 输出:bayes_search 寻参结果、hyperparam_choose 选定超参、model_train_eval 评估产物与模型文件 models/{run_id}_model.txt、model_save 登记保存校验信封
 
 【缺参引导】
@@ -103,5 +103,5 @@
 - 产物:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, bin_tables, distribution_stats, score_psi, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
 
 **模型保存(model_save,tools/model_save.py,建模 Agent)——模型登记保存校验**
-- 模型文件由正式建模评估(model_train_eval)训练后落盘,本步不重复保存,只做登记保存校验:读上游信封 model_path,校验文件存在 + lgb.Booster 可加载 + 特征名与指标终筛(var_select)selected 一致;任一失败 → business_error,hint 提示重跑 model_train_eval
+- 模型文件由正式建模评估(model_train_eval)训练后落盘,本步不重复保存,只做登记保存校验:读上游信封 model_path,校验文件存在 + lgb.Booster 可加载 + 特征名与指标终筛(final_var_select)selected 一致;任一失败 → business_error,hint 提示重跑 model_train_eval
 - 产物:{run_id}_model_save.json,{model_path, summary};本步零 config 键
