@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tests/test_rule_screen.py — L1 金样本:规则初筛(rule_screen)真实实现 tools/rule_screen.py
+# tests/test_fst_var_select.py — L1 金样本:规则初筛(fst_var_select)真实实现 tools/fst_var_select.py
 # 金样本为手工预置统计宽表(合成数据,AGENTS.md 8.2),默认规则取 config/default_config.json,瀑布/kept/reason 逐格断言
 # 裁决(2026-12-03):存活 0 → business_error(退出码 2),不写回宽表/信封
 import json
@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from conftest import ROOT, RUN
-from rule_screen import rule_screen
+from fst_var_select import fst_var_select
 from common.artifact import BusinessError
 
 DEFAULT_RULES = json.loads((ROOT / "config" / "default_config.json").read_text(encoding="utf-8"))["screen_rules"]
@@ -71,7 +71,7 @@ def _setup(sandbox, envelope, rows=None):
 def test_golden_waterfall(sandbox, envelope):
     """金样本:默认 12 规则产 11 条瀑布(gain_ratio 跳过),逐条计数/比例手算一致"""
     _setup(sandbox, envelope)
-    results, summary = rule_screen({"screen_rules": DEFAULT_RULES}, RUN)
+    results, summary = fst_var_select({"screen_rules": DEFAULT_RULES}, RUN)
     assert results["waterfall"] == GOLDEN_WATERFALL
     assert summary == {"input_features": 3, "survivors": 1}
 
@@ -79,7 +79,7 @@ def test_golden_waterfall(sandbox, envelope):
 def test_golden_kept_reason(sandbox, envelope):
     """kept/reason 写回宽表:已剔除指标不再参与后续规则(x1f2 仅 missing_rate 一条理由)"""
     wide_path = _setup(sandbox, envelope)
-    rule_screen({"screen_rules": DEFAULT_RULES}, RUN)
+    fst_var_select({"screen_rules": DEFAULT_RULES}, RUN)
     wide = pd.read_csv(wide_path)
     assert wide["kept"].tolist() == [True, False, False]
     assert wide["reason"].fillna("").tolist() == [
@@ -91,13 +91,13 @@ def test_golden_kept_reason(sandbox, envelope):
 
 
 def test_envelope_writeback_no_new_artifact(sandbox, envelope):
-    """瀑布写回 stat_wide_merge 信封 results,原键保留;不新增 rule_screen artifact"""
+    """瀑布写回 stat_wide_merge 信封 results,原键保留;不新增 fst_var_select artifact"""
     _setup(sandbox, envelope)
-    results, _ = rule_screen({"screen_rules": DEFAULT_RULES}, RUN)
+    results, _ = fst_var_select({"screen_rules": DEFAULT_RULES}, RUN)
     env = json.loads((sandbox / "artifacts" / f"{RUN}_stat_wide_merge.json").read_text(encoding="utf-8"))
     assert env["results"]["waterfall"] == results["waterfall"]
     assert env["results"]["wide_path"] == f"data/{RUN}_stat_wide.csv"
-    assert not (sandbox / "artifacts" / f"{RUN}_rule_screen.json").exists()
+    assert not (sandbox / "artifacts" / f"{RUN}_fst_var_select.json").exists()
 
 
 def test_null_skip_warn(sandbox, envelope):
@@ -105,7 +105,7 @@ def test_null_skip_warn(sandbox, envelope):
     rows = [{"file_name": "x1", "feature": "f1", "iv_decay_rate": None}]
     wide_path = _setup(sandbox, envelope, rows)
     rules = [{"stat": "iv_decay_rate", "op": "<=", "value": 0.5, "level": "exclude"}]
-    _, summary = rule_screen({"screen_rules": rules}, RUN)
+    _, summary = fst_var_select({"screen_rules": rules}, RUN)
     assert summary["survivors"] == 1
     wide = pd.read_csv(wide_path)
     assert wide["kept"].tolist() == [True]
@@ -118,7 +118,7 @@ def test_wildcard_psi(sandbox, envelope):
              "psi_adjacent_month_max": 0.15, "psi_vs_first_month_max": 0.02, "psi_vs_last_month_max": 0.03}]
     wide_path = _setup(sandbox, envelope, rows)
     rules = [{"stat": "psi_*", "op": "<=", "value": 0.1, "level": "warn"}]
-    results, summary = rule_screen({"screen_rules": rules}, RUN)
+    results, summary = fst_var_select({"screen_rules": rules}, RUN)
     assert summary["survivors"] == 1
     assert results["waterfall"] == [{"rule": "psi_* <= 0.1 (warn)", "dropped_count": 0,
                                      "remaining_count": 1, "cumulative_dropped_ratio": 0.0}]
@@ -130,7 +130,7 @@ def test_unknown_stat_skipped(sandbox, envelope):
     """宽表无对应统计量列的规则跳过,不入瀑布"""
     _setup(sandbox, envelope)
     rules = [{"stat": "nonexist_stat", "op": ">=", "value": 1, "level": "exclude"}]
-    results, summary = rule_screen({"screen_rules": rules}, RUN)
+    results, summary = fst_var_select({"screen_rules": rules}, RUN)
     assert results["waterfall"] == [] and summary["survivors"] == 3
 
 
@@ -139,7 +139,7 @@ def test_zero_survivors_error(sandbox, envelope):
     wide_path = _setup(sandbox, envelope)
     rules = [{"stat": "iv_total", "op": ">=", "value": 99, "level": "exclude"}]
     with pytest.raises(BusinessError, match="存活指标为 0"):
-        rule_screen({"screen_rules": rules}, RUN)
+        fst_var_select({"screen_rules": rules}, RUN)
     wide = pd.read_csv(wide_path)
     assert not {"kept", "reason"} & set(wide.columns)
     env = json.loads((sandbox / "artifacts" / f"{RUN}_stat_wide_merge.json").read_text(encoding="utf-8"))
@@ -150,7 +150,7 @@ def test_missing_screen_rules(sandbox, envelope):
     """screen_rules 缺失 → missing_param"""
     _setup(sandbox, envelope)
     with pytest.raises(BusinessError) as ei:
-        rule_screen({}, RUN)
+        fst_var_select({}, RUN)
     assert ei.value.code == "missing_param"
 
 
@@ -165,19 +165,19 @@ def test_invalid_rule(sandbox, envelope, rule):
     """非法规则(op/value/level/缺键)→ invalid_param"""
     _setup(sandbox, envelope)
     with pytest.raises(BusinessError) as ei:
-        rule_screen({"screen_rules": [rule]}, RUN)
+        fst_var_select({"screen_rules": [rule]}, RUN)
     assert ei.value.code == "invalid_param"
 
 
 def test_upstream_missing(sandbox, envelope):
     """stat_wide_merge 信封缺失 → BusinessError"""
     with pytest.raises(BusinessError, match="stat_wide_merge"):
-        rule_screen({"screen_rules": DEFAULT_RULES}, RUN)
+        fst_var_select({"screen_rules": DEFAULT_RULES}, RUN)
 
 
 def _cli(cfg_path, sandbox):
     return subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "rule_screen.py"), "--config", cfg_path, "--run-id", RUN],
+        [sys.executable, str(ROOT / "tools" / "fst_var_select.py"), "--config", cfg_path, "--run-id", RUN],
         cwd=sandbox, capture_output=True, text=True, timeout=30)
 
 
@@ -200,9 +200,9 @@ def test_cli_zero_survivors(sandbox, envelope, cfg):
     r = _cli(cfg(screen_rules=rules), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}_rule_screen.json"
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}_fst_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
-    assert env["step"] == "rule_screen" and env["tool"] == "tools/rule_screen.py"
+    assert env["step"] == "fst_var_select" and env["tool"] == "tools/fst_var_select.py"
     assert env["error"]["code"] == "business_error" and env["results"] == {}
     assert env["params"]["screen_rules"] == rules
 
@@ -213,6 +213,6 @@ def test_cli_missing_param(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}_rule_screen.json"
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}_fst_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "missing_param"
