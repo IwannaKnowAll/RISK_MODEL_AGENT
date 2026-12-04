@@ -3,6 +3,7 @@ artifacts/
 errors/
 cache/
 models/
+reports/
 __pycache__/
 *.log
 .pytest_cache/

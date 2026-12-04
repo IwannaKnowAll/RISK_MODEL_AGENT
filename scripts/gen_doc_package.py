@@ -272,7 +272,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 - 输入:建模宽表;config binning.iv_init_bins(默认 100)/iv_max_bins(默认 6)
 - 处理:分箱边界仅在基准群体 train+test 非空样本上确定——等频 iv_init_bins 箱→卡方合并至 iv_max_bins 箱;同一套边界套用全量/train+test/oot;空值单独 missing 箱参与 IV 计算且始终呈现;WOE_i=ln((bad_i/Bad)/(good_i/Good)),IV=Σ(bad_i/Bad−good_i/Good)×WOE_i,占比 1e-6 平滑;三口径 iv_total/iv_train_test/iv_oot;iv_decay_rate=(iv_oot−iv_train_test)/iv_train_test,iv_train_test≈0 置 null 并预警
 - 输出:{run_id}_iv_decay_stats.json,每指标 {file_name, feature, iv_total, iv_train_test, iv_oot, iv_decay_rate, bins:[{bin, range, total, bad, good, woe, iv_part}]}
-- 失败:通用协议;划分口径 train/test/oot 为占位语义,派生映射待定义(见 todo_list.md)
+- 失败:通用协议;划分口径 train/test/oot 映射见 AGENT/stats_agent.md「划分口径」
 - 真实样例:未执行,无真实样例
 - 禁止项:missing 箱不参与卡方合并;分箱参数不得硬编码;不做筛选判定;统计口径(基准 train+test,对比 oot)与建模口径相互独立不共通
 
@@ -349,9 +349,9 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 ### 14. 贝叶斯寻参(bayes_search)
 
 - 步骤名:贝叶斯寻参(bayes_search);建模 Agent;tools/bayes_search.py
-- 输入:var_select selected 指标;config search(n_trials 默认 100、objective 默认 0.5*test_auc+0.5*test_ks、auc_gap_max 默认 0.05、TPE_seed 默认 42、num_boost_round 默认 200、early_stopping_rounds 默认 10、lift_points 默认 [0.01,0.05,0.1,0.9,0.95,0.99]、search_space 含必需维度 random_state)、data.model_split.test_size(默认 0.3)、binning.psi_bins
-- 处理:Optuna TPE(sampler 种子 TPE_seed,与 random_state 不联动);base_data 行 train_test_split(test_size, random_state=trial 采样值)→train/test,test_data→oot 仅报告;random_state 同值两用:划分种子+该 trial LightGBM seed;lgb.train 以 test 早停,best_iteration 预测算指标;|train_auc−test_auc|>auc_gap_max 判过拟合,该 trial 目标值减 1.0
-- 输出:{run_id}_bayes_search.json,results={features, best_params, trials(全部 n_trials 行扁平 dict:trial_id+参数列+importance_features+n_trees+{train,test,oot}_ks/_auc+LIFT 18 列+psi_train_test/psi_train_oot/psi_test_oot+objective_value+overfit,目标值降序), study{n_trials, objective, TPE_seed, best_trial_id, best_value}, warning?}
+- 输入:var_select selected 指标;config search(n_trials 默认 100、objective 默认 0.5*test_auc+0.5*test_ks、auc_gap_max 默认 0.05、TPE_seed 默认 42、num_boost_round 默认 200、early_stopping_rounds 默认 10、lift_points 默认 [0.01,0.05,0.1,0.9,0.95,0.99]、search_space 含必需维度 random_state)、data.model_split.test_size(默认 0.3)、binning.psi_bins/eval_bins、score(expn/intv/eps)、shape_rules
+- 处理:Optuna TPE(sampler 种子 TPE_seed,与 random_state 不联动);base_data 行 train_test_split(test_size, random_state=trial 采样值)→train/test,test_data→oot 仅报告;random_state 同值两用:划分种子+该 trial LightGBM seed;lgb.train 以 test 早停,best_iteration 预测概率转 score 算指标(score 口径与分布形态/排序性判断见 AGENT/modeling_agent.md「score 口径」);|train_auc−test_auc|>auc_gap_max 判过拟合,该 trial 目标值减 1.0
+- 输出:{run_id}_bayes_search.json,results={features, best_params, trials(全部 n_trials 行扁平 dict:trial_id+参数列+importance_features+n_trees+{train,test,oot}_ks/_auc+LIFT 18 列+psi_train_test/psi_train_oot/psi_test_oot+{train,test,oot}_shape/_rank 6 判断列+objective_value+overfit,目标值降序;KS/AUC/LIFT/PSI 统一在 score 上算,分箱/分布明细表不入信封), study{n_trials, objective, TPE_seed, best_trial_id, best_value}, warning?}
 - 失败:通用协议;依赖缺失(optuna/lightgbm)→ tool_missing 提示安装命令
 - 真实样例:未执行,无真实样例
 - 禁止项:oot 不得参与寻参;目标函数/约束/搜索空间不得硬编码;划分口径见 AGENT/modeling_agent.md「划分口径」,与统计口径不共通;测试场景固定 TPE_seed 与超参保证复现(L3)
@@ -360,7 +360,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 
 - 步骤名:超参挑选(hyperparam_choose);建模 Agent(用户确认);无计算,建模 Agent 解读
 - 输入:bayes_search 信封 trials(webui 确认卡读 bayes_search 信封,非自身)
-- 处理:呈现 top top_n_trials 候选「参数组 × test AUC × test KS × train-test gap」对比表,按超参评价规则(占位)给出推荐;决策点用户指定一组或要求微调
+- 处理:呈现 top top_n_trials 候选多张结构化对比表(核心指标表:参数组×三群体 AUC/KS×train-test gap×分布形态/排序性 6 判断列×objective_value/overfit;LIFT 表 18 列;PSI 表 3 列),全取 trials 行零计算,按超参评价规则(占位)给出推荐;决策点用户指定一组或要求微调
 - 输出:{run_id}_hyperparam_choose.json,{chosen_params, chosen_by:"user", trial_id, user_confirmed};decisions 形状 {trial_id, chosen_params}
 - 失败:通用协议;user_confirmed=false 停止等确认
 - 真实样例:未执行,无真实样例
@@ -369,10 +369,10 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 ### 16. 正式建模评估(model_train_eval)
 
 - 步骤名:正式建模评估(model_train_eval);建模 Agent;tools/model_train.py
-- 输入:var_select selected 指标;hyperparam_choose chosen_params(必含 random_state);config search.num_boost_round/early_stopping_rounds/lift_points、data.model_split.test_size、binning.eval_bins/psi_bins
-- 处理:训练口径与 bayes_search 完全一致(base_data 行 train_test_split(random_state=chosen_params 值)划 train/test、test 早停、best_iteration 预测,oot 仅报告);训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path 交 model_save 登记保存校验;评估指标对齐 bayes_search trials 行口径(importance_features/n_trees/train/test/oot KS/AUC/LIFT 18 列/PSI 3 列);oot 等频 eval_bins 箱 bad rate 表(箱、区间、样本、坏数、坏率、累计占比、lift);score_psi(base 全体分数 vs oot,等频 psi_bins)
-- 输出:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, oot_bin_table, score_psi, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
-- 失败:通用协议;oot 空集/单类 → oot 指标、含 oot 的 PSI、oot_bin_table、score_psi 置 null+warning 正常落库
+- 输入:var_select selected 指标;hyperparam_choose chosen_params(必含 random_state);config search.num_boost_round/early_stopping_rounds/lift_points、data.model_split.test_size、binning.eval_bins/psi_bins、score、shape_rules
+- 处理:训练口径与 bayes_search 完全一致(base_data 行 train_test_split(random_state=chosen_params 值)划 train/test、test 早停、best_iteration 预测概率转 score,oot 仅报告);训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path 交 model_save 登记保存校验;评估指标对齐 bayes_search trials 行口径(importance_features/n_trees/三群体 KS/AUC/LIFT 18 列/PSI 3 列/shape/rank 6 判断列,统一在 score 上算,见 AGENT/modeling_agent.md「score 口径」);bin_tables{train,test,oot} 等频 eval_bins 箱表(箱、区间、样本、坏数、坏率、累计占比、lift);distribution_stats(三群体分位数/跨度/偏度/堆积占比/shape 与 rank 标签);score_psi(base 全体分数 vs oot,等频 psi_bins)
+- 输出:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, bin_tables, distribution_stats, score_psi, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
+- 失败:通用协议;oot 空集/单类 → oot 指标、含 oot 的 PSI、bin_tables.oot、distribution_stats.oot、score_psi 置 null+warning 正常落库
 - 真实样例:未执行,无真实样例
 - 禁止项:oot 不得参与训练/早停;评估指标只能由 tools/ 计算;划分口径见建模 Agent「划分口径」
 
@@ -388,13 +388,13 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 
 ### 18. 最终报告(final_report)
 
-- 步骤名:最终报告(final_report);分析 Agent;占位:schema 细节待定义(见 todo_list.md)
-- 输入:各步骤产物与各分析结论(只读 artifacts/ 与宽表)
-- 处理:占位——汇总输出最终报告;分析必须基于项目落库文件内容生成
-- 输出:{run_id}_final_report.json(artifact,占位);区别于分析文件 {run_id}_analysis_<步骤英文名>.json(后者不入 WORKFLOW、不作任何步骤上游依赖)
-- 失败:通用协议
+- 步骤名:最终报告(final_report);分析 Agent;tools/final_report.py(实现轮新建)
+- 输入:model_train_eval 信封(按英文名检索)
+- 处理:分 sheet 整合评估表与图(表+图):参数与特征/指标总览/LIFT/PSI/分箱排序(bin_tables)/分布统计(distribution_stats)/score_psi;LLM 解读=临时分析(用户请求驱动,可新建 tools/ 函数承载计算,数值仍出自 tools/,结论不落库,固定标注「仅临时分析，结论仅作参考」,AGENTS.md 3.1 例外)
+- 输出:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx;区别于分析文件 {run_id}_analysis_<步骤英文名>.json(后者不入 WORKFLOW、不作任何步骤上游依赖)
+- 失败:通用协议;依赖缺失(xlsxwriter)→ tool_missing 提示安装命令
 - 真实样例:未执行,无真实样例
-- 禁止项:禁止凭空捏造和假设;不做任何数值计算;schema 未定义前不得虚构报告结构
+- 禁止项:禁止凭空捏造和假设;数值只能由 tools/ 计算;临时分析结论禁止落库
 
 ***
 

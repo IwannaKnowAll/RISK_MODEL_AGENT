@@ -128,6 +128,18 @@
     "psi_bins": 10,
     "eval_bins": 10
   },
+  "score": {
+    "expn": 150,
+    "intv": 300,
+    "eps": 1e-6
+  },
+  "shape_rules": {
+    "q_low": 0.1,
+    "q_high": 0.9,
+    "spread_min": 50,
+    "pile_max": 0.05,
+    "skew_max": 2
+  },
   "corr": {
     "corr_cluster_r": 0.8,
     "cluster_representative": "iv"
