@@ -21,9 +21,17 @@ def git_commit():
     try:
         ref = (ROOT / ".git" / "HEAD").read_text(encoding="utf-8").strip()
         if ref.startswith("ref: "):
-            path = ROOT / ".git" / ref[5:]
+            name = ref[5:]
+            path = ROOT / ".git" / name
             if path.exists():
                 return path.read_text(encoding="utf-8").strip()[:7]
+            # loose ref 不存在时查 packed-refs(git gc/push 后分支 ref 会被打包)
+            packed = ROOT / ".git" / "packed-refs"
+            if packed.exists():
+                for line in packed.read_text(encoding="utf-8").splitlines():
+                    if line.endswith(" " + name):
+                        return line.split()[0][:7]
+            return "未知 commit"
         return ref[:7]
     except Exception:
         return "无 git 仓库"
@@ -88,7 +96,8 @@ HEADER = """# 分层文档包:L0 意图 / L1 事实表 / L2 步骤契约
 样例来源:run 20261130_131625 真实落库信封(摘录、脱敏);未执行步骤标「未执行,无真实样例」。"""
 
 IMPLEMENT_STATE = """实现状态注(2026-12-04 核验,随分支实现进度手工更新):
-- 确定性节点 16 项真实工具全部已实现(进度与口径见 确定性节点list.md);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
+- WORKFLOW 确定性节点全部已实现(含 final_report,进度与口径见 确定性节点list.md);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
+- score 评估体系已落地:calc_score/eval_tables 通用函数,寻参与建模评估指标统一 score 口径(expn=150/intv=300/eps=1e-6),final_report 产 7 sheet xlsx
 - 通用工具文件清单(list_files)脚本 tools/common/list_files.py 未创建,执行前按缺工具协议落 tool_missing"""
 
 L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
@@ -388,7 +397,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 
 ### 18. 最终报告(final_report)
 
-- 步骤名:最终报告(final_report);分析 Agent;tools/final_report.py(实现轮新建)
+- 步骤名:最终报告(final_report);分析 Agent;tools/final_report.py
 - 输入:model_train_eval 信封(按英文名检索)
 - 处理:分 sheet 整合评估表与图(表+图):参数与特征/指标总览/LIFT/PSI/分箱排序(bin_tables)/分布统计(distribution_stats)/score_psi;LLM 解读=临时分析(用户请求驱动,可新建 tools/ 函数承载计算,数值仍出自 tools/,结论不落库,固定标注「仅临时分析，结论仅作参考」,AGENTS.md 3.1 例外)
 - 输出:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx;区别于分析文件 {run_id}_analysis_<步骤英文名>.json(后者不入 WORKFLOW、不作任何步骤上游依赖)

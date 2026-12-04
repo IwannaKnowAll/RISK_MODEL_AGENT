@@ -1,0 +1,214 @@
+# -*- coding: utf-8 -*-
+# tests/test_final_report.py — L1:最终报告(final_report)真实实现 tools/final_report.py
+# fixture 手工预置 model_train_eval 信封(结构照真实产物:扁平 metrics/bin_tables/distribution_stats/score_psi)
+# xlsx 断言只用标准库 zipfile + ElementTree 解包(禁引入 openpyxl 等新依赖);测试只用合成数据(AGENTS.md 8.2)
+import builtins
+import json
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+
+import pytest
+
+from conftest import ROOT, RUN
+from final_report import SHEETS, final_report
+
+NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+LIFT_PCT = ["5pct", "10pct", "20pct"]
+XLSX = f"reports/{RUN}_final_report.xlsx"
+
+
+def _bin_rows():
+    """3 箱确定性分箱表(字段与 common.eval_tables.bin_table 一致)"""
+    return [{"bin": i + 1, "range": f"[{i * 100},{(i + 1) * 100})", "total": 10, "bad": 5 - i,
+             "bad_rate": round((5 - i) / 10, 6), "cum_sample_ratio": round((i + 1) / 3, 6),
+             "lift": round((5 - i) / 2.5, 6)} for i in range(3)]
+
+
+def _dist():
+    """确定性分布统计(字段与 common.eval_tables.dist_stats 一致)"""
+    return {"q_low": 300.0, "q_high": 600.0, "spread": 300.0, "skew": 0.1,
+            "pile_ratio": 0.02, "shape": "正常", "rank": "单调递减"}
+
+
+def _results(oot=True):
+    """model_train_eval 信封 results:oot=False 时 oot 相关全 null(真实实现的 oot 不可用口径)"""
+    metrics = {"importance_features": 2, "n_trees": 10}
+    for s, base in (("train", 0.5), ("test", 0.45), ("oot", 0.4)):
+        ok = oot or s != "oot"
+        metrics[f"{s}_ks"] = base if ok else None
+        metrics[f"{s}_auc"] = base + 0.3 if ok else None
+        for i, pct in enumerate(LIFT_PCT):
+            metrics[f"{s}_lift_{pct}"] = 3.0 - i * 0.5 if ok else None
+        metrics[f"{s}_shape"] = "正常" if ok else None
+        metrics[f"{s}_rank"] = "单调递减" if ok else None
+    metrics["psi_train_test"] = 0.01
+    metrics["psi_train_oot"] = 0.02 if oot else None
+    metrics["psi_test_oot"] = 0.03 if oot else None
+    return {"chosen_params": {"num_leaves": 4, "learning_rate": 0.1, "random_state": 7},
+            "features": ["f_signal", "f_noise"],
+            "metrics": metrics,
+            "model_path": f"models/{RUN}_model.txt",
+            "bin_tables": {"train": _bin_rows(), "test": _bin_rows(), "oot": _bin_rows() if oot else None},
+            "distribution_stats": {"train": _dist(), "test": _dist(), "oot": _dist() if oot else None},
+            "score_psi": 0.015 if oot else None}
+
+
+def _sheet_names(path):
+    """标准库解 xl/workbook.xml:按序返回 sheet 名"""
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("xl/workbook.xml"))
+    return [s.attrib["name"] for s in root.find(NS + "sheets")]
+
+
+def _chart_count(path):
+    with zipfile.ZipFile(path) as z:
+        return sum(1 for n in z.namelist() if n.startswith("xl/charts/chart") and n.endswith(".xml"))
+
+
+def _sheet_rows(path, idx):
+    """标准库解第 idx 个 sheet(1 基):返回 {列字母: 单元格文本} 行列表"""
+    with zipfile.ZipFile(path) as z:
+        shared = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            shared = ["".join(t.text or "" for t in si.iter(NS + "t")) for si in root]
+        root = ET.fromstring(z.read(f"xl/worksheets/sheet{idx}.xml"))
+    rows = []
+    for row in root.iter(NS + "row"):
+        cells = {}
+        for c in row.iter(NS + "c"):
+            col = "".join(ch for ch in c.attrib["r"] if ch.isalpha())
+            v = c.find(NS + "v")
+            text = v.text if v is not None else ""
+            if c.attrib.get("t") == "s":
+                text = shared[int(text)]
+            cells[col] = text
+        rows.append(cells)
+    return rows
+
+
+def test_xlsx_sheets_and_charts(sandbox, envelope):
+    """xlsx 生成,7 sheet 名与顺序固定;LIFT/PSI/分箱排序/分布统计 4 图,score_psi 无图"""
+    envelope("model_train_eval", _results())
+    results, _ = final_report({}, RUN)
+    path = sandbox / results["xlsx_path"]
+    assert path.exists()
+    assert _sheet_names(path) == SHEETS == ["参数与特征", "指标总览", "LIFT", "PSI", "分箱排序", "分布统计", "score_psi"]
+    assert _chart_count(path) == 4
+
+
+def test_results_summary_schema(sandbox, envelope):
+    """results={xlsx_path,sheets,source_artifacts};summary={sheets,xlsx_path}"""
+    envelope("model_train_eval", _results())
+    results, summary = final_report({}, RUN)
+    assert set(results) == {"xlsx_path", "sheets", "source_artifacts"}
+    assert results["xlsx_path"] == XLSX
+    assert results["sheets"] == SHEETS
+    assert results["source_artifacts"] == [f"artifacts/{RUN}_model_train_eval.json"]
+    assert summary == {"sheets": 7, "xlsx_path": XLSX}
+
+
+def test_table_contents(sandbox, envelope):
+    """参数与特征/指标总览(去 lift_*)/LIFT/PSI/score_psi 表内容与信封一致"""
+    res = _results()
+    envelope("model_train_eval", res)
+    final_report({}, RUN)
+    path = sandbox / XLSX
+    # 参数与特征:参数/值两列 + 特征清单
+    rows = _sheet_rows(path, 1)
+    assert rows[0] == {"A": "参数", "B": "值"}
+    assert rows[1] == {"A": "num_leaves", "B": "4"}
+    assert {"A": "特征清单"} in rows and {"A": "f_signal"} in rows and {"A": "f_noise"} in rows
+    # 指标总览:无 lift 键,逐行 指标/值
+    rows = _sheet_rows(path, 2)
+    keys = [r["A"] for r in rows[1:]]
+    assert keys == [k for k in res["metrics"] if "_lift_" not in k]
+    # LIFT:行=群体,列=百分位
+    rows = _sheet_rows(path, 3)
+    assert rows[0] == {"A": "群体", "B": "5pct", "C": "10pct", "D": "20pct"}
+    assert rows[1]["A"] == "train" and float(rows[1]["B"]) == 3.0
+    assert rows[3]["A"] == "oot" and float(rows[3]["D"]) == 2.0
+    # PSI:3 行表
+    rows = _sheet_rows(path, 4)
+    assert [r["A"] for r in rows[1:]] == ["psi_train_test", "psi_train_oot", "psi_test_oot"]
+    assert float(rows[1]["B"]) == 0.01
+    # score_psi:单行表
+    rows = _sheet_rows(path, 7)
+    assert rows[1] == {"A": "score_psi", "B": "0.015"}
+
+
+def test_oot_null(sandbox, envelope):
+    """oot 全 null:不崩;LIFT/PSI/分布统计/score_psi 写 "null",分箱排序跳过 oot 群体"""
+    envelope("model_train_eval", _results(oot=False))
+    results, summary = final_report({}, RUN)
+    assert summary["sheets"] == 7
+    path = sandbox / results["xlsx_path"]
+    assert _sheet_names(path) == SHEETS
+    lift = _sheet_rows(path, 3)
+    assert lift[3]["A"] == "oot" and all(lift[3][c] == "null" for c in ("B", "C", "D"))
+    psi = _sheet_rows(path, 4)
+    assert psi[2]["B"] == "null" and psi[3]["B"] == "null"
+    bins = _sheet_rows(path, 5)
+    assert "oot" not in [r.get("A") for r in bins[1:]]
+    assert [r["A"] for r in bins[1:]].count("train") == 3
+    dist = _sheet_rows(path, 6)
+    assert dist[3]["A"] == "oot" and all(dist[3][c] == "null" for c in "BCDEFGH")
+    assert _sheet_rows(path, 7)[1]["B"] == "null"
+
+
+def _cli(cfg_path, sandbox):
+    return subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "final_report.py"), "--config", cfg_path, "--run-id", RUN],
+        cwd=sandbox, capture_output=True, text=True, timeout=60)
+
+
+def test_cli_success(sandbox, envelope, cfg):
+    """CLI 成功:exit 0,stdout 单行 JSON,信封 step/tool 合法,params=={}(零 config 键)"""
+    envelope("model_train_eval", _results())
+    r = _cli(cfg(), sandbox)
+    assert r.returncode == 0
+    assert len(r.stdout.strip().splitlines()) == 1
+    s = json.loads(r.stdout.strip())
+    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_final_report.json"
+    assert s["summary"] == {"sheets": 7, "xlsx_path": XLSX}
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["step"] == "final_report" and env["tool"] == "tools/final_report.py"
+    assert env["params"] == {}
+    assert env["results"]["xlsx_path"] == XLSX
+    assert (sandbox / XLSX).exists()
+
+
+def test_cli_upstream_missing(sandbox, cfg):
+    """上游 model_train_eval 信封缺失:exit 2,失败信封落 errors/"""
+    r = _cli(cfg(), sandbox)
+    assert r.returncode == 2
+    s = json.loads(r.stdout.strip())
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}_final_report.json"
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["error"]["code"] == "business_error" and env["results"] == {}
+
+
+def test_xlsxwriter_missing(sandbox, envelope, monkeypatch, capsys):
+    """缺 xlsxwriter:tool_missing 信封落 errors/,hint 给 pip install xlsxwriter,退出码 3"""
+    envelope("model_train_eval", _results())
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "xlsxwriter":
+            raise ImportError("No module named 'xlsxwriter'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(SystemExit) as ei:
+        final_report({}, RUN)
+    assert ei.value.code == 3
+    out = capsys.readouterr().out.strip()
+    assert len(out.splitlines()) == 1
+    s = json.loads(out)
+    assert s["status"] == "tool_missing" and s["out"] == f"errors/{RUN}_final_report.json"
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["status"] == "tool_missing" and env["results"] == {}
+    assert env["error"]["code"] == "tool_missing"
+    assert "pip install xlsxwriter" in env["error"]["hint"]

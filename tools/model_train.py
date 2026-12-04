@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 # tools/model_train.py — 正式建模评估(model_train_eval),口径见 AGENT/modeling_agent.md「步骤详细口径」
 # 训练口径与贝叶斯寻参(bayes_search)完全一致:base_data 行 train_test_split(random_state=chosen_params 值)→train/test
-# test_data→oot 仅报告;lgb.train 以 test 集早停,best_iteration 预测算指标
+# test_data→oot 仅报告;lgb.train 以 test 集早停,best_iteration 预测概率转 score 算指标
+# KS/AUC/LIFT/PSI 统一在 score 上计算,bin_tables/distribution_stats 三群体明细(见 AGENT/modeling_agent.md「score 口径」)
 # 裁决(2026-12-04):训练后 booster.save_model 落 models/{run_id}_model.txt,信封登记 model_path,交模型登记保存校验(model_save)
 import sys
 from pathlib import Path
@@ -12,10 +13,12 @@ import lightgbm as lgb
 import numpy as np
 from sklearn.model_selection import train_test_split
 
-from bayes_search import ALIAS, FIXED, _lift, _need, _pos_int  # 复用寻参的别名/固定参数/LIFT/校验,不重复造轮子
+from bayes_search import ALIAS, FIXED, _need, _pos_int, _score_cfg, _shape_cfg  # 复用寻参的别名/固定参数/校验,不重复造轮子
 from common.artifact import BusinessError, InvalidDataError, cli_main, read_latest
 from common.binning import apply_bins, equal_freq_bins
-from common.metrics import auc, ks, psi
+from common.eval_tables import bin_table, dist_stats, metric_cols, rank_label, shape_stats
+from common.metrics import psi
+from common.score import calc_score
 from common.stats_io import load_wide
 
 STEP = "model_train_eval"
@@ -40,25 +43,8 @@ def _params(cfg):
     eval_bins = _pos_int(_need(cfg.get("binning"), "eval_bins", "binning.eval_bins"), "binning.eval_bins")
     psi_bins = _pos_int(_need(cfg.get("binning"), "psi_bins", "binning.psi_bins"), "binning.psi_bins")
     return {"num_boost_round": n_rounds, "early_stopping_rounds": esr, "lift_points": points,
-            "test_size": float(ts), "eval_bins": eval_bins, "psi_bins": psi_bins}
-
-
-def _bin_table(y_oot, score, n_bins):
-    """oot 分数自身等频 n_bins 箱:箱号/区间/样本/坏数/坏率/累计占比/lift(坏率/整体坏率)"""
-    edges = equal_freq_bins(score, n_bins)
-    codes = apply_bins(score, edges)
-    overall = float(y_oot.mean())
-    rows, cum = [], 0
-    for i in range(len(edges) - 1):
-        mask = codes == i
-        total, bad = int(mask.sum()), int(y_oot[mask].sum())
-        cum += total
-        bad_rate = bad / total if total else 0.0
-        rows.append({"bin": i + 1, "range": f"[{edges[i]:.4f},{edges[i + 1]:.4f})",
-                     "total": total, "bad": bad, "bad_rate": round(bad_rate, 6),
-                     "cum_sample_ratio": round(cum / len(y_oot), 6),
-                     "lift": round(bad_rate / overall, 6)})
-    return rows
+            "test_size": float(ts), "eval_bins": eval_bins, "psi_bins": psi_bins,
+            "score": _score_cfg(cfg), "shape_rules": _shape_cfg(cfg)}
 
 
 def model_train(cfg, run_id):
@@ -118,39 +104,44 @@ def model_train(cfg, run_id):
     splits = [("train", X_tr, y_tr), ("test", X_te, y_te)]
     if oot_ok:
         splits.append(("oot", X_oot, y_oot))
-    scores = {}
+    scores, ys = {}, {}
     for split, X, yy in splits:
         pred = booster.predict(X, num_iteration=best_it)
-        scores[split] = pred
-        metrics[f"{split}_ks"] = ks(yy, pred)
-        metrics[f"{split}_auc"] = auc(yy, pred)
-        for pct, v in _lift(yy, pred, p["lift_points"]).items():
-            metrics[f"{split}_lift_{pct}"] = v
+        score = calc_score(pred, **p["score"])
+        scores[split], ys[split] = score, yy
+        for col, v in metric_cols(yy, score, p["lift_points"]).items():
+            metrics[f"{split}_{col}"] = v
+        metrics[f"{split}_shape"] = shape_stats(score, p["shape_rules"])["shape"]
+        metrics[f"{split}_rank"] = rank_label(yy, score, p["eval_bins"])
     if not oot_ok:
         metrics["oot_ks"] = None
         metrics["oot_auc"] = None
         for pt in p["lift_points"]:
             metrics[f"oot_lift_{int(round(pt * 100))}pct"] = None
+        metrics["oot_shape"] = None
+        metrics["oot_rank"] = None
     edges = equal_freq_bins(scores["train"], p["psi_bins"])
     k = len(edges) - 1
     counts = {s: np.bincount(apply_bins(v, edges), minlength=k) for s, v in scores.items()}
     metrics["psi_train_test"] = psi(counts["train"], counts["test"])
     metrics["psi_train_oot"] = psi(counts["train"], counts["oot"]) if oot_ok else None
     metrics["psi_test_oot"] = psi(counts["test"], counts["oot"]) if oot_ok else None
-    # oot 等频分箱表与模型分数 PSI(base 全体分数 vs oot);oot 不可用时置 null
+    # 三群体等频分箱表与分布统计;模型分数 PSI(base 全体分数 vs oot);oot 不可用时置 null
+    bin_tables = {s: bin_table(ys[s], scores[s], p["eval_bins"]) for s in scores}
+    distribution_stats = {s: dist_stats(ys[s], scores[s], p["shape_rules"], p["eval_bins"]) for s in scores}
     if oot_ok:
-        oot_bin_table = _bin_table(y_oot, scores["oot"], p["eval_bins"])
-        base_score = booster.predict(X_base, num_iteration=best_it)
+        base_score = calc_score(booster.predict(X_base, num_iteration=best_it), **p["score"])
         edges_b = equal_freq_bins(base_score, p["psi_bins"])
         kb = len(edges_b) - 1
         score_psi = psi(np.bincount(apply_bins(base_score, edges_b), minlength=kb),
                         np.bincount(apply_bins(scores["oot"], edges_b), minlength=kb))
     else:
-        oot_bin_table, score_psi = None, None
+        bin_tables["oot"], distribution_stats["oot"], score_psi = None, None, None
     results = {"chosen_params": params, "features": feats, "metrics": metrics,
-               "model_path": str(model_path), "oot_bin_table": oot_bin_table, "score_psi": score_psi}
+               "model_path": str(model_path), "bin_tables": bin_tables,
+               "distribution_stats": distribution_stats, "score_psi": score_psi}
     if not oot_ok:
-        results["warning"] = "oot 空集或标签单一类别,oot 指标/含 oot 的 PSI/oot_bin_table/score_psi 置 null"
+        results["warning"] = "oot 空集或标签单一类别,oot 指标/含 oot 的 PSI/bin_tables.oot/distribution_stats.oot/score_psi 置 null"
     summary = {"oot_auc": metrics["oot_auc"], "oot_ks": metrics["oot_ks"],
                "score_psi": score_psi, "oot_rows": int(len(y_oot))}
     return results, summary
@@ -159,4 +150,4 @@ def model_train(cfg, run_id):
 if __name__ == "__main__":
     cli_main(STEP, TOOL, model_train,
              param_keys=["search.num_boost_round", "search.early_stopping_rounds", "search.lift_points",
-                         "data.model_split", "binning.eval_bins", "binning.psi_bins"])
+                         "data.model_split", "binning.eval_bins", "binning.psi_bins", "score", "shape_rules"])

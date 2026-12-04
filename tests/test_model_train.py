@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 # tests/test_model_train.py — L1 金样本:正式建模评估(model_train_eval)真实实现 tools/model_train.py
-# 金样本为手工构造合成宽表(AGENTS.md 8.2):同 chosen_params 独立重训对照 KS/AUC/LIFT/PSI(1e-6)
+# 金样本为手工构造合成宽表(AGENTS.md 8.2):同 chosen_params 独立重训,预测经手写公式转 int score
+# 后对照 KS/AUC/LIFT/PSI(1e-6);KS/AUC/LIFT/PSI 统一在 score 上计算(AGENT/modeling_agent.md「score 口径」)
 # 裁决(2026-12-04):指标口径对齐 bayes_search trials 行;训练后落 models/{run_id}_model.txt 信封登记 model_path;
-# oot 空/单类 → oot 指标/含 oot 的 PSI/oot_bin_table/score_psi null+warning
+# oot 空/单类 → oot 指标/含 oot 的 PSI/bin_tables.oot/distribution_stats.oot/score_psi null+warning
 import copy
 import json
 import math
@@ -13,6 +14,7 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import skew as scipy_skew
 from sklearn.metrics import roc_auc_score, roc_curve
 from sklearn.model_selection import train_test_split
 
@@ -26,6 +28,8 @@ CHOSEN = {"num_leaves": 4, "learning_rate": 0.1, "random_state": 7}
 CFG = {
     "data": {"target_col": "target", "model_split": {"test_size": 0.3}},
     "binning": {"eval_bins": 5, "psi_bins": 5},
+    "score": {"expn": 150, "intv": 300, "eps": 1e-6},
+    "shape_rules": {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": 2},
     "search": {"num_boost_round": 30, "early_stopping_rounds": 5, "lift_points": POINTS},
 }
 
@@ -77,9 +81,15 @@ def _ref_train(wide):
     return booster, idx_tr, idx_te, X_base, y_base
 
 
+def _ref_score(pred):
+    """概率转分数手算(独立于 calc_score):clip [1e-6,1-1e-6],ln((1-p)/p)*150/ln2-300,向零截断"""
+    p = np.clip(pred, 1e-6, 1 - 1e-6)
+    return np.array([math.trunc(math.log((1 - v) / v) * 150 / math.log(2) - 300) for v in p], dtype=np.int64)
+
+
 def _ref_lift(y, score):
-    """LIFT 手算:降序取前 k=max(1,ceil(p*n)),lift=子集坏率/整体坏率"""
-    ys = y[np.argsort(-score, kind="stable")]
+    """LIFT 手算:分数升序取前 k=max(1,ceil(p*n))(分数最低=风险最高),lift=子集坏率/整体坏率"""
+    ys = y[np.argsort(score, kind="stable")]
     out = {}
     for p in POINTS:
         k = max(1, math.ceil(p * len(y)))
@@ -104,15 +114,65 @@ def _metric_keys():
     expected = {"importance_features", "n_trees"}
     for s in ("train", "test", "oot"):
         expected |= {f"{s}_ks", f"{s}_auc"} | {f"{s}_lift_{int(round(p * 100))}pct" for p in POINTS}
+        expected |= {f"{s}_shape", f"{s}_rank"}
     return expected | {"psi_train_test", "psi_train_oot", "psi_test_oot"}
 
 
+def _ref_bins(y, score):
+    """分箱表手算:分数自身等频 eval_bins=5 箱边界,逐箱样本/坏数/坏率/累计占比/lift"""
+    edges = np.unique(np.quantile(score, np.linspace(0, 1, 6)))
+    codes = np.searchsorted(edges[1:-1], score, side="right")
+    overall = float(y.mean())
+    rows, cum = [], 0
+    for i in range(len(edges) - 1):
+        mask = codes == i
+        total, bad = int(mask.sum()), int(y[mask].sum())
+        cum += total
+        bad_rate = bad / total if total else 0.0
+        rows.append({"bin": i + 1, "range": f"[{edges[i]:.4f},{edges[i + 1]:.4f})",
+                     "total": total, "bad": bad, "bad_rate": round(bad_rate, 6),
+                     "cum_sample_ratio": round(cum / len(y), 6),
+                     "lift": round(bad_rate / overall, 6)})
+    return rows
+
+
+def _ref_dist(y, score):
+    """分布统计手算:分位/偏度(scipy 交叉基准)/堆积占比 + shape/rank 标签,数值 round 6"""
+    q_low = float(np.quantile(score, 0.1))
+    q_high = float(np.quantile(score, 0.9))
+    spread = q_high - q_low
+    sk = float(scipy_skew(score))
+    _, cnt = np.unique(score, return_counts=True)
+    pile = float(cnt.max()) / len(score)
+    labels = []
+    if spread < 50:
+        labels.append("高度集中")
+    if pile > 0.05:
+        labels.append("边界堆积")
+    if abs(sk) > 2:
+        labels.append("长尾偏斜")
+    edges = np.unique(np.quantile(score, np.linspace(0, 1, 6)))
+    codes = np.searchsorted(edges[1:-1], score, side="right")
+    rates = []
+    for i in range(len(edges) - 1):
+        mask = codes == i
+        rates.append(float(y[mask].sum()) / mask.sum() if mask.sum() else 0.0)
+    n = sum(1 for i in range(len(rates) - 1) if rates[i + 1] > rates[i])
+    return {"q_low": round(q_low, 6), "q_high": round(q_high, 6), "spread": round(spread, 6),
+            "skew": round(sk, 6), "pile_ratio": round(pile, 6),
+            "shape": "|".join(labels) if labels else "正常",
+            "rank": "单调递减" if n == 0 else f"共{n}箱不单调"}
+
+
 def test_results_shape_and_summary(sandbox, envelope):
-    """results={chosen_params,features,metrics,model_path,oot_bin_table,score_psi};
+    """results={chosen_params,features,metrics,model_path,bin_tables,distribution_stats,score_psi};
     metrics 扁平行口径对齐寻参 trials 行(无 trial_id/objective_value/overfit);summary 四键"""
     _setup(sandbox, envelope, _golden_wide())
     results, summary = model_train(CFG, RUN)
-    assert set(results) == {"chosen_params", "features", "metrics", "model_path", "oot_bin_table", "score_psi"}
+    assert set(results) == {"chosen_params", "features", "metrics", "model_path",
+                            "bin_tables", "distribution_stats", "score_psi"}
+    assert set(results["bin_tables"]) == {"train", "test", "oot"}
+    assert set(results["distribution_stats"]) == {"train", "test", "oot"}
     assert results["chosen_params"] == CHOSEN and results["features"] == FEATS
     assert set(results["metrics"]) == _metric_keys()
     assert results["model_path"] == f"models/{RUN}_model.txt"
@@ -123,8 +183,8 @@ def test_results_shape_and_summary(sandbox, envelope):
 
 
 def test_golden_metrics_crosscheck(sandbox, envelope):
-    """同 chosen_params 独立重训:KS/AUC 与 sklearn 对照、LIFT/PSI 手算对照,1e-6 内一致;
-    n_trees=best_iteration、importance_features=gain>0 个数"""
+    """同 chosen_params 独立重训,预测手写公式转 int score:KS/AUC 与 sklearn(-score)对照、
+    LIFT 升序/PSI 手算对照,1e-6 内一致;n_trees=best_iteration、importance_features=gain>0 个数"""
     wide = _setup(sandbox, envelope, _golden_wide())
     results, _ = model_train(CFG, RUN)
     m = results["metrics"]
@@ -140,11 +200,12 @@ def test_golden_metrics_crosscheck(sandbox, envelope):
     scores = {}
     for split, (X, y) in parts.items():
         pred = booster.predict(X, num_iteration=best_it)
-        scores[split] = pred
-        fpr, tpr, _ = roc_curve(y, pred)
-        assert m[f"{split}_auc"] == pytest.approx(roc_auc_score(y, pred), abs=1e-6)
+        score = _ref_score(pred)
+        scores[split] = score
+        fpr, tpr, _ = roc_curve(y, -score)
+        assert m[f"{split}_auc"] == pytest.approx(roc_auc_score(y, -score), abs=1e-6)
         assert m[f"{split}_ks"] == pytest.approx(float(np.max(tpr - fpr)), abs=1e-6)
-        for pct, v in _ref_lift(y, pred).items():
+        for pct, v in _ref_lift(y, score).items():
             assert m[f"{split}_lift_{pct}"] == pytest.approx(v, abs=1e-6)
     edges = np.unique(np.quantile(scores["train"], np.linspace(0, 1, 6)))
     assert m["psi_train_test"] == pytest.approx(_ref_psi(edges, scores["train"], scores["test"]), abs=1e-6)
@@ -167,34 +228,27 @@ def test_model_file(sandbox, envelope):
     np.testing.assert_array_equal(loaded.predict(X_base.iloc[idx_te]), pred_ref)
 
 
-def test_oot_bin_table_and_score_psi(sandbox, envelope):
-    """oot_bin_table:oot 分数自身等频 eval_bins 箱,逐箱手算对照;
+def test_bin_tables_dist_stats_and_score_psi(sandbox, envelope):
+    """bin_tables/distribution_stats:三群体分数自身等频 eval_bins 箱,逐箱/逐项手算对照;
     score_psi:base 全体分数等频 psi_bins 箱边界套 oot,手算对照"""
     wide = _setup(sandbox, envelope, _golden_wide())
     results, _ = model_train(CFG, RUN)
     booster, idx_tr, idx_te, X_base, y_base = _ref_train(wide)
     best_it = booster.best_iteration
     is_oot = (wide["split"] == "test_data").to_numpy()
-    y_oot = wide.loc[is_oot, "target"].to_numpy(dtype=float)
-    oot_score = booster.predict(wide.loc[is_oot, FEATS], num_iteration=best_it)
-    edges = np.unique(np.quantile(oot_score, np.linspace(0, 1, 6)))
-    codes = np.searchsorted(edges[1:-1], oot_score, side="right")
-    overall = float(y_oot.mean())
-    rows, cum = [], 0
-    for i in range(len(edges) - 1):
-        mask = codes == i
-        total, bad = int(mask.sum()), int(y_oot[mask].sum())
-        cum += total
-        bad_rate = bad / total if total else 0.0
-        rows.append({"bin": i + 1, "range": f"[{edges[i]:.4f},{edges[i + 1]:.4f})",
-                     "total": total, "bad": bad, "bad_rate": round(bad_rate, 6),
-                     "cum_sample_ratio": round(cum / len(y_oot), 6),
-                     "lift": round(bad_rate / overall, 6)})
-    assert results["oot_bin_table"] == rows
-    assert sum(r["total"] for r in rows) == 60
-    base_score = booster.predict(X_base, num_iteration=best_it)
+    parts = {"train": (X_base.iloc[idx_tr], y_base[idx_tr]),
+             "test": (X_base.iloc[idx_te], y_base[idx_te]),
+             "oot": (wide.loc[is_oot, FEATS], wide.loc[is_oot, "target"].to_numpy(dtype=float))}
+    scores = {}
+    for split, (X, y) in parts.items():
+        score = _ref_score(booster.predict(X, num_iteration=best_it))
+        scores[split] = score
+        assert results["bin_tables"][split] == _ref_bins(y, score)
+        assert results["distribution_stats"][split] == _ref_dist(y, score)
+    assert sum(r["total"] for r in results["bin_tables"]["oot"]) == 60
+    base_score = _ref_score(booster.predict(X_base, num_iteration=best_it))
     edges_b = np.unique(np.quantile(base_score, np.linspace(0, 1, 6)))
-    assert results["score_psi"] == pytest.approx(_ref_psi(edges_b, base_score, oot_score), abs=1e-6)
+    assert results["score_psi"] == pytest.approx(_ref_psi(edges_b, base_score, scores["oot"]), abs=1e-6)
 
 
 def test_reproducible(sandbox, envelope):
@@ -212,7 +266,11 @@ def _assert_oot_null(results, summary, oot_rows):
         assert m[f"oot_lift_{int(round(p * 100))}pct"] is None
     assert m["psi_train_oot"] is None and m["psi_test_oot"] is None
     assert isinstance(m["psi_train_test"], float)
-    assert results["oot_bin_table"] is None and results["score_psi"] is None
+    assert m["oot_shape"] is None and m["oot_rank"] is None
+    assert results["bin_tables"]["oot"] is None and results["distribution_stats"]["oot"] is None
+    assert isinstance(results["bin_tables"]["train"], list)
+    assert isinstance(results["distribution_stats"]["train"], dict)
+    assert results["score_psi"] is None
     assert "warning" in results
     assert summary == {"oot_auc": None, "oot_ks": None, "score_psi": None, "oot_rows": oot_rows}
 
@@ -269,6 +327,16 @@ def test_chosen_invalid(sandbox, envelope):
     lambda c: c["data"]["model_split"].pop("test_size"),
     lambda c: c["binning"].pop("eval_bins"),
     lambda c: c["binning"].pop("psi_bins"),
+    lambda c: c.pop("score"),
+    lambda c: c["score"].pop("expn"),
+    lambda c: c["score"].pop("intv"),
+    lambda c: c["score"].pop("eps"),
+    lambda c: c.pop("shape_rules"),
+    lambda c: c["shape_rules"].pop("q_low"),
+    lambda c: c["shape_rules"].pop("q_high"),
+    lambda c: c["shape_rules"].pop("spread_min"),
+    lambda c: c["shape_rules"].pop("pile_max"),
+    lambda c: c["shape_rules"].pop("skew_max"),
 ])
 def test_missing_params(sandbox, mutate):
     """必填键缺失 → missing_param(校验先于上游检索,无需预置信封)"""
@@ -294,9 +362,19 @@ def test_invalid_search_params(sandbox, overrides):
     {"data": {"target_col": "target", "model_split": {"test_size": 1.2}}},
     {"binning": {"eval_bins": 0, "psi_bins": 5}},
     {"binning": {"eval_bins": 5, "psi_bins": 0}},
+    {"score": {"expn": 0, "intv": 300, "eps": 1e-6}},
+    {"score": {"expn": True, "intv": 300, "eps": 1e-6}},
+    {"score": {"expn": 150, "intv": "300", "eps": 1e-6}},
+    {"score": {"expn": 150, "intv": 300, "eps": 0}},
+    {"score": {"expn": 150, "intv": 300, "eps": 0.5}},
+    {"shape_rules": {"q_low": 0, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": 2}},
+    {"shape_rules": {"q_low": 0.9, "q_high": 0.1, "spread_min": 50, "pile_max": 0.05, "skew_max": 2}},
+    {"shape_rules": {"q_low": 0.1, "q_high": 0.9, "spread_min": -1, "pile_max": 0.05, "skew_max": 2}},
+    {"shape_rules": {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 1, "skew_max": 2}},
+    {"shape_rules": {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": -1}},
 ])
 def test_invalid_other_params(sandbox, cfg_patch):
-    """model_split.test_size / binning 非法 → invalid_param"""
+    """model_split.test_size / binning / score / shape_rules 非法 → invalid_param"""
     c = copy.deepcopy(CFG)
     c.update(cfg_patch)
     with pytest.raises(BusinessError) as ei:
@@ -352,7 +430,7 @@ def _cli(cfg_path, sandbox):
 
 
 def test_cli_success(sandbox, envelope, cfg):
-    """CLI 成功:exit 0,信封 step/tool/params(6 键)/summary 合法"""
+    """CLI 成功:exit 0,信封 step/tool/params(8 键)/summary 合法"""
     _setup(sandbox, envelope, _golden_wide())
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 0
@@ -364,7 +442,8 @@ def test_cli_success(sandbox, envelope, cfg):
     assert env["params"] == {
         "search.num_boost_round": 30, "search.early_stopping_rounds": 5,
         "search.lift_points": POINTS, "data.model_split": {"test_size": 0.3},
-        "binning.eval_bins": 5, "binning.psi_bins": 5}
+        "binning.eval_bins": 5, "binning.psi_bins": 5,
+        "score": CFG["score"], "shape_rules": CFG["shape_rules"]}
     assert env["results"]["model_path"] == f"models/{RUN}_model.txt"
 
 

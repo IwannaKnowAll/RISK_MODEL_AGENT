@@ -98,16 +98,17 @@ def hyperparam_choose_mock(p):
 
 
 def final_report_mock(p):
-    """MOCK 最终报告:汇总本 run 全部 artifact 的 step/status/summary,最小占位 schema"""
+    """MOCK 最终报告:读 model_train_eval 信封,登记报告路径与 sheet 清单(不产 xlsx),schema 与真实实现对齐"""
     run_id = p["run_id"]
-    steps = []
-    for f in sorted(Path("artifacts").glob(f"{run_id}_*.json")):
-        env = json.loads(f.read_text(encoding="utf-8"))
-        if env["step"] == "final_report":
-            continue
-        steps.append({"step": env["step"], "status": env["status"], "summary": env.get("summary", {})})
-    results = {"steps": steps}
-    summary = {"steps": len(steps)}
+    try:
+        read_latest(run_id, "model_train_eval")
+    except BusinessError as e:
+        return _upstream_error(p, "final_report", e)
+    from tools.final_report import SHEETS  # sheet 清单单一事实源,避免与真实实现漂移
+    xlsx_path = f"reports/{run_id}_final_report.xlsx"
+    results = {"xlsx_path": xlsx_path, "sheets": SHEETS,
+               "source_artifacts": [f"artifacts/{run_id}_model_train_eval.json"]}
+    summary = {"sheets": len(SHEETS), "xlsx_path": xlsx_path}
     out = write_artifact(run_id, "final_report", TOOL, params=p, status="success",
                          results=results, summary=summary)
     return _line(out, "success", summary)

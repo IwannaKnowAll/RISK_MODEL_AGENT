@@ -6,13 +6,14 @@ from pathlib import Path
 
 from qwen_agent.tools.base import BaseTool, register_tool
 
+from agents.tool_runner import run_tool
 from tools.common.artifact import write_artifact
 
 #============== function 注册 ===============
 
 @register_tool("analysis_agent")
 class AnalysisAgent(BaseTool):
-    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;另执行 WORKFLOW 步骤最终报告(final_report),产出报告 artifact(占位,schema 待定义)"
+    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与报告 artifact"
     parameters = {
         "type": "object",
         "properties": {
@@ -48,16 +49,16 @@ class AnalysisAgent(BaseTool):
         return self._stub_return(p, "分析建议待实现", "补齐分析建议实现后再继续")
 
     def final_report(self, p):
-        """最终报告(final_report,WORKFLOW 步骤,口径见 AGENT/analysis_agent.md【职责边界】):
-        汇总各步骤产物与各分析结论,产出 {run_id}_final_report.json artifact,
-        区别于 analysis 文件。占位:schema 细节待定义,见 todo_list.md。待实现"""
+        """最终报告(final_report,WORKFLOW 步骤,口径见 AGENT/analysis_agent.md「步骤详细口径」):
+        读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,
+        产出 reports/{run_id}_final_report.xlsx 与 {run_id}_final_report.json artifact,区别于 analysis 文件"""
         cfg_path = p.get("config") or f"config/runs/{p['run_id']}.json"
         cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
         if cfg.get("mock_mode"):
-            # MOCK 通路:汇总各步骤信封 step/status/summary,最小占位 schema
+            # MOCK 通路:schema 与真实实现对齐,不产 xlsx
             from tools.mocks.agent_mocks import final_report_mock
             return final_report_mock(p)
-        return self._stub_return(p, "最终报告待实现,schema 待定义见 todo_list.md", "补齐最终报告实现后再继续")
+        return run_tool("tools/final_report.py", p["run_id"], "final_report", cfg_path)
 
     def _stub_return(self, p, message, hint):
         """协议 4.5:未实现步骤统一 tool_missing 直返,信封 step=入参步骤英文名,落 errors/"""

@@ -2,7 +2,7 @@
 
 - 日期:2026-12-03 | 对应 todo_list.md 第 5、6 项
 - 范围:WORKFLOW 18 步中可替换 Mock 的确定性工具节点;顺序事实源见 项目文档.md WORKFLOW,命名事实源见 AGENTS.md 2.4
-- 现状:确定性节点 16 项真实工具全部已实现(2026-12-04);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
+- 现状:WORKFLOW 确定性节点全部已实现(16 步 15 个工具脚本,stat_merge 承担 2 步,含 final_report;2026-12-04);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
 
 ## 一、节点分类(18 步)
 
@@ -25,9 +25,9 @@
 | 超参挑选 | hyperparam_choose | Agent 级(呈现推荐)+决策点 | agents/modeling_agent.py | agent_mocks |
 | 正式建模评估 | model_train_eval | 确定性 | tools/model_train.py | 已实现 |
 | 模型保存 | model_save | 确定性(模型登记保存校验) | tools/model_save.py | 已实现 |
-| 最终报告 | final_report | Agent 级(占位,schema 待定义) | agents/analysis_agent.py | agent_mocks |
+| 最终报告 | final_report | 确定性(xlsx 打包;LLM 解读=临时分析,不入本步计算) | tools/final_report.py | 已实现 |
 
-- 确定性节点 15 步(14 个工具脚本,stat_merge 承担 2 步);Agent 级 3 步不在本清单替换范围(属 todo 第 7 项与 final_report 占位)
+- 确定性节点 16 步(15 个工具脚本,stat_merge 承担 2 步);Agent 级 2 步(column_role_infer/hyperparam_choose)不在本清单替换范围(属 todo 第 7 项)
 - 决策点 3 处:列角色推断、指标终筛、超参挑选;其中指标终筛的工具计算部分属确定性,确认交互仍走调度 paused 机制
 
 ## 二、公共模块现状(tools/common/)
@@ -39,6 +39,8 @@
 | binning.py | 已实现(等频/边界应用/卡方合并) | iv_decay_stats、psi_stats、bayes_search、model_train_eval |
 | metrics.py | 已实现(WOE/IV、PSI、AUC、KS) | iv_decay_stats、psi_stats、pre_model_importance、bayes_search、model_train_eval |
 | rules.py | 已实现(screen_rules 保留条件判定 rule_passes + 参数校验 validate_rules,源自 mocks/_helpers 与 fst_var_select 迁移) | fst_var_select、final_var_select |
+| score.py | 已实现(calc_score 概率转分数:clip[eps,1−eps] 后 int 向零截断) | bayes_search、model_train_eval |
+| eval_tables.py | 已实现(lift/metric_cols/shape_stats/rank_label/bin_table/dist_stats) | bayes_search、model_train_eval、final_report |
 
 ## 三、替换顺序(已确认:按 WORKFLOW 上游顺序,保证下游消费真实产物)
 
@@ -97,10 +99,12 @@
 
 进度:第 16 项 model_save 已完成(2026-12-04,1412ee1):裁决 A 案落地,措辞改「模型登记保存校验」——模型文件由 model_train_eval 落盘,本步读上游信封 model_path,校验文件存在+lgb.Booster 可加载+特征名与 var_select selected 一致,任一失败 business_error 提示重跑上游;落库 {model_path, summary},本步零 config 键;L1 金样本 9 例(文件缺失/损坏/特征名不一致/上游缺失)、全量门禁 292 例通过;真实数据沙箱验证:14 步全链 exit 0,登记 model_path 与上游信封一致、模型可加载特征名一致。确定性节点 16 项全部完成,mock_mode=false 全链路 L2 回归已通过(见第四节)。
 
+进度:score 评估体系实现轮完成(2026-12-04,feature/score-eval-impl):新建 tools/common/score.py+eval_tables.py;bayes_search/model_train_eval 指标统一 score 口径(expn=150/intv=300/eps=1e-6,用户裁决),trials 加 {train,test,oot}_shape/_rank 6 判断列,model_train_eval oot_bin_table 扩展为 bin_tables{train,test,oot}+distribution_stats;final_report 实现(tools/final_report.py,读 model_train_eval 信封产 reports/{run_id}_final_report.xlsx,7 sheet:参数与特征/指标总览/LIFT/PSI/分箱排序/分布统计/score_psi,4 图,零 config 键,xlsxwriter 缺失→tool_missing);agents/analysis_agent.py 接 run_tool 真实路径,final_report_mock schema 对齐;L1 金样本按 score 口径重核算(int 截断 ties),新增 test_score_eval/test_final_report,全量门禁 354 例通过。
+
 ## 四、mock 路由(已确认:保留全局开关)
 
 - mock_mode 全局布尔不改,tool_runner 路由零改动
 - 逐节点验证方式:真实工具以 CLI 直调(AGENTS 4.1),上游依赖用已落地真实 artifact/csv;不依赖调度路由
 - 16 项全部实现并单测通过后,mock_mode=false 整体切换,跑 L2 全链路回归
 
-进度:mock_mode=false 全链路 L2 回归已通过(2026-12-04):临时沙箱脚本(验后已删),1000 行合成数据固定 seed42、6 特征、跨年月份,n_trials=6;沙箱放宽 iv 类阈值至 0.0001、psi 类 exclude 至 10.0(每月仅 100 行月份 PSI 噪声大,非代码问题)。data_peek 真实 CLI 逐文件→scheduler.advance 推进:第一次 advance 正确 paused 于 var_select(selected=6);模拟用户确认写回信封 user_confirmed=true(与 tests/test_l2_workflow.py _confirm 同源);hyperparam_choose 以 bayes best_params 模拟确认;最终 stopped 于 final_report tool_missing(占位 stub,范围外)。断言全过:16 项信封 success+schema 合法、waterfall 存在、特征数单调 6>=6>=6==6==6、模型文件可加载且特征名/树数与信封一致、model_save 与 model_train_eval model_path 一致、errors/ 仅 hyperparam_choose+final_report 两个范围外 stub。回归指标:24 树,oot_auc=0.9927/oot_ks=0.9298(合成强信号)。Agent 级三步(column_role_infer/hyperparam_choose/final_report)真实实现仍属 todo 项 7/final_report 占位,不在本回归范围。
+进度:mock_mode=false 全链路 L2 回归已通过(2026-12-04):临时沙箱脚本(验后已删),1000 行合成数据固定 seed42、6 特征、跨年月份,n_trials=6;沙箱放宽 iv 类阈值至 0.0001、psi 类 exclude 至 10.0(每月仅 100 行月份 PSI 噪声大,非代码问题)。data_peek 真实 CLI 逐文件→scheduler.advance 推进:第一次 advance 正确 paused 于 var_select(selected=6);模拟用户确认写回信封 user_confirmed=true(与 tests/test_l2_workflow.py _confirm 同源);hyperparam_choose 以 bayes best_params 模拟确认;最终 stopped 于 final_report tool_missing(占位 stub,范围外)。断言全过:16 项信封 success+schema 合法、waterfall 存在、特征数单调 6>=6>=6==6==6、模型文件可加载且特征名/树数与信封一致、model_save 与 model_train_eval model_path 一致、errors/ 仅 hyperparam_choose+final_report 两个范围外 stub。回归指标:24 树,oot_auc=0.9927/oot_ks=0.9298(合成强信号)。Agent 级两步(column_role_infer/hyperparam_choose)真实实现仍属 todo 项 7;final_report 已于 score 评估体系实现轮落地(见第三节末进度)。

@@ -1,0 +1,104 @@
+# -*- coding: utf-8 -*-
+# tests/test_score_eval.py — L1 金样本:概率转分数(calc_score)与 score 评估共用函数(common.eval_tables)
+# 口径见 AGENT/modeling_agent.md「score 口径」;手算金样本容差 1e-6,AUC/KS ties 与 sklearn 对照
+import numpy as np
+import pytest
+from sklearn.metrics import roc_auc_score, roc_curve
+
+from common.eval_tables import bin_table, dist_stats, lift, metric_cols, rank_label, shape_stats
+from common.score import calc_score
+
+RULES = {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": 2}
+
+
+def test_calc_score_golden():
+    """手算金样本(expn=150,intv=300,eps=1e-6):0.5→-300、0.25→-62、0.75→-537;
+    0/1 触发 eps clip→2689/-3289(浮点 1-(1-eps)≠eps,非对称);0.51→-308 验证负值向零截断(非向下取整)"""
+    pred = np.array([0.5, 0.25, 0.75, 0.0, 1.0, 0.51])
+    got = calc_score(pred, expn=150, intv=300, eps=1e-6)
+    assert got.dtype == np.int64
+    np.testing.assert_array_equal(got, [-300, -62, -537, 2689, -3289, -308])
+
+
+def test_calc_score_monotone():
+    """分数越大预测坏率越低:pred 升序 → score 非增"""
+    pred = np.linspace(0.01, 0.99, 50)
+    score = calc_score(pred, expn=150, intv=300, eps=1e-6)
+    assert np.all(np.diff(score) <= 0)
+
+
+def test_metric_cols_ties_sklearn():
+    """int 截断同分 ties:AUC/KS 与 sklearn 对 -score 对照(1e-6)"""
+    y = np.array([0, 1, 0, 1, 1, 0], dtype=float)
+    score = np.array([100, 100, 200, 200, 300, 300], dtype=np.int64)
+    got = metric_cols(y, score, [0.5])
+    fpr, tpr, _ = roc_curve(y, -score)
+    assert got["auc"] == pytest.approx(roc_auc_score(y, -score), abs=1e-6)
+    assert got["ks"] == pytest.approx(float(np.max(tpr - fpr)), abs=1e-6)
+    assert set(got) == {"ks", "auc", "lift_50pct"}
+
+
+def test_lift_ascending_golden():
+    """LIFT 手算:分数升序取 top(分数最低=风险最高);整体坏率 3/8,
+    top25%=前 2 行(坏率 1)→8/3,top50%=前 4 行(坏率 0.5)→4/3"""
+    y = np.array([1, 1, 0, 0, 1, 0, 0, 0], dtype=float)
+    score = np.array([10, 20, 30, 40, 50, 60, 70, 80], dtype=np.int64)
+    got = lift(y, score, [0.25, 0.5])
+    assert got == {"25pct": pytest.approx(8 / 3, abs=1e-6), "50pct": pytest.approx(4 / 3, abs=1e-6)}
+
+
+def test_lift_ties_stable():
+    """同分 stable 排序保持原行序:全同分取首行(坏)→lift=1/0.25=4"""
+    y = np.array([1, 0, 0, 0], dtype=float)
+    score = np.array([5, 5, 5, 5], dtype=np.int64)
+    assert lift(y, score, [0.25]) == {"25pct": pytest.approx(4.0, abs=1e-6)}
+
+
+@pytest.mark.parametrize("score,shape", [
+    (300 + np.arange(20), "高度集中"),                                # spread=15.2<50,pile=0.05 未超,skew=0
+    (np.array([0] * 45 + [100] * 10 + [200] * 45), "边界堆积"),        # pile=0.45>0.05,spread=200,skew=0
+    (np.concatenate([np.arange(100), [10000]]), "长尾偏斜"),           # skew≈9.89>2,spread=80,pile≈0.0099
+    (np.array([0] * 95 + [1000] * 5), "高度集中|边界堆积|长尾偏斜"),    # spread=0,pile=0.95,skew≈4.13
+    (300 + np.arange(100) * 2, "正常"),                               # spread=158.4,pile=0.01,skew=0
+])
+def test_shape_labels(score, shape):
+    """三标签单独/并存/正常:阈值 spread_min=50、pile_max=0.05、skew_max=2"""
+    got = shape_stats(score, RULES)
+    assert got["shape"] == shape
+    assert got["spread"] == pytest.approx(got["q_high"] - got["q_low"], abs=1e-6)
+
+
+def test_rank_label_golden():
+    """排序性:10 箱坏率随分数上升严格递减 → 单调递减;4 箱坏率 [0.8,0.2,0.5,0.1] → 共1箱不单调"""
+    score = np.repeat(np.arange(10) * 10, 10)
+    y = np.concatenate([[1.0] * (9 - i) + [0.0] * (i + 1) for i in range(10)])
+    assert rank_label(y, score, 10) == "单调递减"
+    score2 = np.repeat([10, 20, 30, 40], 10)
+    y2 = np.concatenate([[1.0] * 8 + [0.0] * 2, [1.0] * 2 + [0.0] * 8,
+                         [1.0] * 5 + [0.0] * 5, [1.0] * 1 + [0.0] * 9])
+    assert rank_label(y2, score2, 4) == "共1箱不单调"
+
+
+def test_bin_table_golden():
+    """分箱表手算:4 样本 2 箱,边界 [10,25,40];箱1 坏率 1/lift 2,箱2 坏率 0/lift 0"""
+    y = np.array([1, 1, 0, 0], dtype=float)
+    score = np.array([10, 20, 30, 40], dtype=np.int64)
+    assert bin_table(y, score, 2) == [
+        {"bin": 1, "range": "[10.0000,25.0000)", "total": 2, "bad": 2,
+         "bad_rate": 1.0, "cum_sample_ratio": 0.5, "lift": 2.0},
+        {"bin": 2, "range": "[25.0000,40.0000)", "total": 2, "bad": 0,
+         "bad_rate": 0.0, "cum_sample_ratio": 1.0, "lift": 0.0},
+    ]
+
+
+def test_dist_stats_round_and_rank():
+    """dist_stats=shape_stats 数值(round 6)+rank 标签;键集合固定"""
+    y = np.array([1, 1, 0, 0, 1, 0, 0, 0], dtype=float)
+    score = np.array([10, 20, 30, 40, 50, 60, 70, 80], dtype=np.int64)
+    got = dist_stats(y, score, RULES, 2)
+    assert set(got) == {"q_low", "q_high", "spread", "skew", "pile_ratio", "shape", "rank"}
+    st = shape_stats(score, RULES)
+    for k in ("q_low", "q_high", "spread", "skew", "pile_ratio"):
+        assert got[k] == round(st[k], 6)
+    assert got["shape"] == st["shape"]
+    assert got["rank"] == rank_label(y, score, 2)

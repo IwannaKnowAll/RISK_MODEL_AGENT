@@ -2,8 +2,8 @@
 # tools/bayes_search.py — 贝叶斯寻参(bayes_search),口径见 AGENT/modeling_agent.md「步骤详细口径」
 # 划分:base_data 行 sklearn train_test_split(test_size=data.model_split.test_size, random_state=trial 采样值)→train/test
 # random_state 为 search_space 维度,同值两用:划分洗牌种子 + 该 trial LightGBM seed;与 TPE_seed 不联动
-# test_data→oot 仅报告,不入目标函数、不早停;lgb.train 以 test 集早停,best_iteration 预测算指标
-import math
+# test_data→oot 仅报告,不入目标函数、不早停;lgb.train 以 test 集早停,best_iteration 预测概率转 score 算指标
+# KS/AUC/LIFT/PSI 统一在 score 上计算,分布形态/排序性判断列入 trials(见 AGENT/modeling_agent.md「score 口径」)
 import sys
 from pathlib import Path
 
@@ -16,7 +16,9 @@ from sklearn.model_selection import train_test_split
 
 from common.artifact import BusinessError, InvalidDataError, cli_main, read_latest
 from common.binning import apply_bins, equal_freq_bins
-from common.metrics import auc, ks, psi
+from common.eval_tables import metric_cols, rank_label, shape_stats
+from common.metrics import psi
+from common.score import calc_score
 from common.stats_io import load_wide
 
 STEP = "bayes_search"
@@ -42,8 +44,54 @@ def _pos_int(v, path):
     return v
 
 
+def _score_cfg(cfg):
+    """score 段校验:expn>0、intv 任意数值、0<eps<0.5(model_train 复用)"""
+    scfg = _need(cfg, "score", "score")
+    expn = _need(scfg, "expn", "score.expn")
+    if isinstance(expn, bool) or not isinstance(expn, (int, float)) or expn <= 0:
+        raise BusinessError(f"score.expn 非法:{expn!r},须为正数值",
+                            "修正 run config 的 score.expn 后重跑本步", code="invalid_param")
+    intv = _need(scfg, "intv", "score.intv")
+    if isinstance(intv, bool) or not isinstance(intv, (int, float)):
+        raise BusinessError(f"score.intv 非法:{intv!r},须为数值",
+                            "修正 run config 的 score.intv 后重跑本步", code="invalid_param")
+    eps = _need(scfg, "eps", "score.eps")
+    if isinstance(eps, bool) or not isinstance(eps, (int, float)) or not 0 < eps < 0.5:
+        raise BusinessError(f"score.eps 非法:{eps!r},须在 (0,0.5) 内",
+                            "修正 run config 的 score.eps 后重跑本步", code="invalid_param")
+    return {"expn": float(expn), "intv": float(intv), "eps": float(eps)}
+
+
+def _shape_cfg(cfg):
+    """shape_rules 段校验:0<q_low<q_high<1、spread_min≥0、0<pile_max<1、skew_max≥0(model_train 复用)"""
+    rcfg = _need(cfg, "shape_rules", "shape_rules")
+    q_low = _need(rcfg, "q_low", "shape_rules.q_low")
+    q_high = _need(rcfg, "q_high", "shape_rules.q_high")
+    for name, v in (("q_low", q_low), ("q_high", q_high)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1:
+            raise BusinessError(f"shape_rules.{name} 非法:{v!r},须在 (0,1) 内",
+                                f"修正 run config 的 shape_rules.{name} 后重跑本步", code="invalid_param")
+    if q_low >= q_high:
+        raise BusinessError(f"shape_rules.q_low 须小于 q_high:{q_low!r} >= {q_high!r}",
+                            "修正 run config 的 shape_rules.q_low/q_high 后重跑本步", code="invalid_param")
+    spread_min = _need(rcfg, "spread_min", "shape_rules.spread_min")
+    if isinstance(spread_min, bool) or not isinstance(spread_min, (int, float)) or spread_min < 0:
+        raise BusinessError(f"shape_rules.spread_min 非法:{spread_min!r},须为非负数值",
+                            "修正 run config 的 shape_rules.spread_min 后重跑本步", code="invalid_param")
+    pile_max = _need(rcfg, "pile_max", "shape_rules.pile_max")
+    if isinstance(pile_max, bool) or not isinstance(pile_max, (int, float)) or not 0 < pile_max < 1:
+        raise BusinessError(f"shape_rules.pile_max 非法:{pile_max!r},须在 (0,1) 内",
+                            "修正 run config 的 shape_rules.pile_max 后重跑本步", code="invalid_param")
+    skew_max = _need(rcfg, "skew_max", "shape_rules.skew_max")
+    if isinstance(skew_max, bool) or not isinstance(skew_max, (int, float)) or skew_max < 0:
+        raise BusinessError(f"shape_rules.skew_max 非法:{skew_max!r},须为非负数值",
+                            "修正 run config 的 shape_rules.skew_max 后重跑本步", code="invalid_param")
+    return {"q_low": float(q_low), "q_high": float(q_high), "spread_min": float(spread_min),
+            "pile_max": float(pile_max), "skew_max": float(skew_max)}
+
+
 def _params(cfg):
-    """search 段与 data.model_split 校验,失败落 errors/ 退出码 2"""
+    """search 段与 data.model_split/score/shape_rules/binning 校验,失败落 errors/ 退出码 2"""
     scfg = _need(cfg, "search", "search")
     n_trials = _pos_int(_need(scfg, "n_trials", "search.n_trials"), "search.n_trials")
     objective = _need(scfg, "objective", "search.objective")
@@ -88,26 +136,16 @@ def _params(cfg):
         raise BusinessError(f"data.model_split.test_size 非法:{ts!r},须在 (0,1) 内",
                             "修正 run config 的 data.model_split.test_size 后重跑本步", code="invalid_param")
     psi_bins = _pos_int(_need(cfg.get("binning"), "psi_bins", "binning.psi_bins"), "binning.psi_bins")
+    eval_bins = _pos_int(_need(cfg.get("binning"), "eval_bins", "binning.eval_bins"), "binning.eval_bins")
     return {"n_trials": n_trials, "objective": objective, "auc_gap_max": float(gap), "TPE_seed": tpe_seed,
             "num_boost_round": n_rounds, "early_stopping_rounds": esr, "lift_points": points,
-            "search_space": space, "test_size": float(ts), "psi_bins": psi_bins}
-
-
-def _lift(y_arr, score, points):
-    """top p% 提升度:按分数降序取前 k=max(1,ceil(p*n)) 个,lift=子集坏率/整体坏率"""
-    y_sorted = y_arr[np.argsort(-score, kind="stable")]
-    base_rate = float(y_arr.mean())
-    n = len(y_arr)
-    out = {}
-    for p in points:
-        k = max(1, math.ceil(p * n))
-        out[f"{int(round(p * 100))}pct"] = float(y_sorted[:k].mean()) / base_rate
-    return out
+            "search_space": space, "test_size": float(ts), "psi_bins": psi_bins, "eval_bins": eval_bins,
+            "score": _score_cfg(cfg), "shape_rules": _shape_cfg(cfg)}
 
 
 def bayes_search(cfg, run_id):
     """Optuna TPE 寻参:train 训练 / test 早停与选参 / oot 仅报告。
-    trials 为全部 n_trials 行扁平 dict(可直接 DataFrame):参数列+入模变量数+树数+KS/AUC/LIFT/PSI+目标值。
+    trials 为全部 n_trials 行扁平 dict(可直接 DataFrame):参数列+入模变量数+树数+KS/AUC/LIFT/PSI+形态/排序判断列+目标值。
     返回 (results, summary)"""
     p = _params(cfg)
     feats = read_latest(run_id, "final_var_select")["results"]["selected"]
@@ -165,16 +203,19 @@ def bayes_search(cfg, run_id):
         scores = {}
         for split, X, yy in splits:
             pred = booster.predict(X, num_iteration=best_it)
-            scores[split] = pred
-            row[f"{split}_ks"] = ks(yy, pred)
-            row[f"{split}_auc"] = auc(yy, pred)
-            for pct, v in _lift(yy, pred, p["lift_points"]).items():
-                row[f"{split}_lift_{pct}"] = v
+            score = calc_score(pred, **p["score"])
+            scores[split] = score
+            for col, v in metric_cols(yy, score, p["lift_points"]).items():
+                row[f"{split}_{col}"] = v
+            row[f"{split}_shape"] = shape_stats(score, p["shape_rules"])["shape"]
+            row[f"{split}_rank"] = rank_label(yy, score, p["eval_bins"])
         if not oot_ok:
             row["oot_ks"] = None
             row["oot_auc"] = None
             for pt in p["lift_points"]:
                 row[f"oot_lift_{int(round(pt * 100))}pct"] = None
+            row["oot_shape"] = None
+            row["oot_rank"] = None
         # 分数 PSI:train 分数等频边界套各群体,逐箱计数(expected=前者)
         edges = equal_freq_bins(scores["train"], p["psi_bins"])
         k = len(edges) - 1
@@ -200,7 +241,7 @@ def bayes_search(cfg, run_id):
                "study": {"n_trials": p["n_trials"], "objective": p["objective"], "TPE_seed": p["TPE_seed"],
                          "best_trial_id": best["trial_id"], "best_value": best["objective_value"]}}
     if not oot_ok:
-        results["warning"] = "oot 空集或标签单一类别,oot 指标与含 oot 的 PSI 置 null"
+        results["warning"] = "oot 空集或标签单一类别,oot 指标/含 oot 的 PSI/oot_shape/oot_rank 置 null"
     summary = {"features": len(feats), "n_trials": p["n_trials"],
                "best_trial_id": best["trial_id"], "best_value": best["objective_value"]}
     return results, summary
@@ -210,4 +251,5 @@ if __name__ == "__main__":
     cli_main(STEP, TOOL, bayes_search,
              param_keys=["search.n_trials", "search.objective", "search.auc_gap_max", "search.TPE_seed",
                          "search.search_space", "search.num_boost_round", "search.early_stopping_rounds",
-                         "search.lift_points", "data.model_split"])
+                         "search.lift_points", "data.model_split", "score", "shape_rules",
+                         "binning.eval_bins", "binning.psi_bins"])

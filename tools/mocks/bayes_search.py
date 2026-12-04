@@ -2,6 +2,7 @@
 # tools/mocks/bayes_search.py — MOCK:贝叶斯寻参(bayes_search),口径见 AGENT/modeling_agent.md
 # 确定性假 trials:参数按 search_space 尺度采样(seed=search.TPE_seed),指标由同一 rng 派生
 # 目标值按 search.objective 计算,|train_auc-test_auc|>auc_gap_max 判过拟合施加惩罚;按目标值降序,trials[0] 最优
+# metrics 含形态/排序判断列(常量假值,对齐真实实现 trials 行 schema)
 import math
 import sys
 from pathlib import Path
@@ -39,7 +40,9 @@ def bayes_search(cfg, run_id):
         metrics = {"train_auc": round(min(test_auc + gap, 0.99), 6),
                    "test_auc": test_auc,
                    "train_ks": round(test_ks + gap, 6),
-                   "test_ks": test_ks}
+                   "test_ks": test_ks,
+                   "train_shape": "正常", "test_shape": "正常", "oot_shape": "正常",
+                   "train_rank": "单调递减", "test_rank": "单调递减", "oot_rank": "单调递减"}
         value = eval(scfg["objective"], {"__builtins__": {}}, dict(metrics))
         overfit = abs(metrics["train_auc"] - metrics["test_auc"]) > scfg["auc_gap_max"]
         if overfit:

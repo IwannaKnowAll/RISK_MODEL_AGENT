@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 # tests/test_bayes_search.py — L1 金样本:贝叶斯寻参(bayes_search)真实实现 tools/bayes_search.py
-# 金样本为手工构造合成宽表(AGENTS.md 8.2):trial0 同 random_state 独立重训对照 KS/AUC/LIFT/PSI(1e-6)
+# 金样本为手工构造合成宽表(AGENTS.md 8.2):trial0 同 random_state 独立重训,预测经手写公式转 int score
+# 后对照 KS/AUC/LIFT/PSI(1e-6);KS/AUC/LIFT/PSI 统一在 score 上计算(AGENT/modeling_agent.md「score 口径」)
 # 裁决(2026-12-04):random_state 为搜索维度,同值两用(划分种子+LightGBM seed);TPE_seed 独立默认 42;
 # oot 不参与寻参仅报告,oot 空/单类 → oot 指标与含 oot 的 PSI null+warning
 import copy
@@ -26,7 +27,9 @@ SPACE = {"num_leaves": [2, 8, "int"], "learning_rate": [0.05, 0.2, "log"],
          "random_state": [0, 2147483647, "int"]}
 CFG = {
     "data": {"target_col": "target", "model_split": {"test_size": 0.3}},
-    "binning": {"psi_bins": 5},
+    "binning": {"psi_bins": 5, "eval_bins": 5},
+    "score": {"expn": 150, "intv": 300, "eps": 1e-6},
+    "shape_rules": {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": 2},
     "search": {"n_trials": 6, "objective": "0.5*test_auc + 0.5*test_ks", "auc_gap_max": 0.05,
                "TPE_seed": 42, "num_boost_round": 30, "early_stopping_rounds": 5,
                "lift_points": POINTS, "search_space": SPACE},
@@ -78,9 +81,15 @@ def _ref_trial(wide, row):
     return booster, idx_tr, idx_te, X_base, y_base
 
 
+def _ref_score(pred):
+    """概率转分数手算(独立于 calc_score):clip [1e-6,1-1e-6],ln((1-p)/p)*150/ln2-300,向零截断"""
+    p = np.clip(pred, 1e-6, 1 - 1e-6)
+    return np.array([math.trunc(math.log((1 - v) / v) * 150 / math.log(2) - 300) for v in p], dtype=np.int64)
+
+
 def _ref_lift(y, score):
-    """LIFT 手算:降序取前 k=max(1,ceil(p*n)),lift=子集坏率/整体坏率"""
-    ys = y[np.argsort(-score, kind="stable")]
+    """LIFT 手算:分数升序取前 k=max(1,ceil(p*n))(分数最低=风险最高),lift=子集坏率/整体坏率"""
+    ys = y[np.argsort(score, kind="stable")]
     out = {}
     for p in POINTS:
         k = max(1, math.ceil(p * len(y)))
@@ -102,7 +111,7 @@ def _ref_psi(edges, expected_score, actual_score):
 
 
 def test_trial_columns_and_best(sandbox, envelope):
-    """trials=全部 n_trials 行扁平 dict:参数列+入模变量数+树数+KS/AUC/LIFT(18列)/PSI(3列)+目标值;
+    """trials=全部 n_trials 行扁平 dict:参数列+入模变量数+树数+KS/AUC/LIFT(18列)/PSI(3列)+形态/排序(6列)+目标值;
     降序排列,best_params=首行参数,study/summary 摘要一致"""
     _setup(sandbox, envelope, _golden_wide())
     results, summary = bayes_search(CFG, RUN)
@@ -112,9 +121,12 @@ def test_trial_columns_and_best(sandbox, envelope):
                 "importance_features", "n_trees", "objective_value", "overfit"}
     for s in ("train", "test", "oot"):
         expected |= {f"{s}_ks", f"{s}_auc"} | {f"{s}_lift_{int(round(p * 100))}pct" for p in POINTS}
+        expected |= {f"{s}_shape", f"{s}_rank"}
     expected |= {"psi_train_test", "psi_train_oot", "psi_test_oot"}
     for r in rows:
         assert set(r) == expected
+        for s in ("train", "test", "oot"):
+            assert isinstance(r[f"{s}_shape"], str) and isinstance(r[f"{s}_rank"], str)
     vals = [r["objective_value"] for r in rows]
     assert vals == sorted(vals, reverse=True)
     assert results["best_params"] == {k: rows[0][k] for k in SPACE}
@@ -127,8 +139,8 @@ def test_trial_columns_and_best(sandbox, envelope):
 
 
 def test_golden_metrics_crosscheck(sandbox, envelope):
-    """trial0 同 random_state 独立重训:KS/AUC 与 sklearn 对照、LIFT/PSI 手算对照,1e-6 内一致;
-    n_trees=best_iteration、importance_features=gain>0 个数"""
+    """trial0 同 random_state 独立重训,预测手写公式转 int score:KS/AUC 与 sklearn(-score)对照、
+    LIFT 升序/PSI 手算对照,1e-6 内一致;n_trees=best_iteration、importance_features=gain>0 个数"""
     wide = _setup(sandbox, envelope, _golden_wide())
     results, _ = bayes_search(CFG, RUN)
     row = next(r for r in results["trials"] if r["trial_id"] == 0)
@@ -144,11 +156,12 @@ def test_golden_metrics_crosscheck(sandbox, envelope):
     scores = {}
     for split, (X, y) in parts.items():
         pred = booster.predict(X, num_iteration=best_it)
-        scores[split] = pred
-        fpr, tpr, _ = roc_curve(y, pred)
-        assert row[f"{split}_auc"] == pytest.approx(roc_auc_score(y, pred), abs=1e-6)
+        score = _ref_score(pred)
+        scores[split] = score
+        fpr, tpr, _ = roc_curve(y, -score)
+        assert row[f"{split}_auc"] == pytest.approx(roc_auc_score(y, -score), abs=1e-6)
         assert row[f"{split}_ks"] == pytest.approx(float(np.max(tpr - fpr)), abs=1e-6)
-        for pct, v in _ref_lift(y, pred).items():
+        for pct, v in _ref_lift(y, score).items():
             assert row[f"{split}_lift_{pct}"] == pytest.approx(v, abs=1e-6)
     edges = np.unique(np.quantile(scores["train"], np.linspace(0, 1, 6)))
     assert row["psi_train_test"] == pytest.approx(_ref_psi(edges, scores["train"], scores["test"]), abs=1e-6)
@@ -201,6 +214,7 @@ def _assert_oot_null(results):
             assert r[f"oot_lift_{int(round(p * 100))}pct"] is None
         assert r["psi_train_oot"] is None and r["psi_test_oot"] is None
         assert isinstance(r["psi_train_test"], float)
+        assert r["oot_shape"] is None and r["oot_rank"] is None
     assert "warning" in results
 
 
@@ -237,7 +251,18 @@ def test_selected_empty(sandbox, envelope):
     lambda c: c["data"].pop("model_split"),
     lambda c: c["data"]["model_split"].pop("test_size"),
     lambda c: c["binning"].pop("psi_bins"),
+    lambda c: c["binning"].pop("eval_bins"),
     lambda c: c["search"]["search_space"].pop("random_state"),
+    lambda c: c.pop("score"),
+    lambda c: c["score"].pop("expn"),
+    lambda c: c["score"].pop("intv"),
+    lambda c: c["score"].pop("eps"),
+    lambda c: c.pop("shape_rules"),
+    lambda c: c["shape_rules"].pop("q_low"),
+    lambda c: c["shape_rules"].pop("q_high"),
+    lambda c: c["shape_rules"].pop("spread_min"),
+    lambda c: c["shape_rules"].pop("pile_max"),
+    lambda c: c["shape_rules"].pop("skew_max"),
 ])
 def test_missing_params(sandbox, mutate):
     """必填键缺失 → missing_param(校验先于上游检索,无需预置信封)"""
@@ -266,10 +291,21 @@ def test_invalid_search_params(sandbox, overrides):
 
 @pytest.mark.parametrize("cfg_patch", [
     {"data": {"target_col": "target", "model_split": {"test_size": 1.2}}},
-    {"binning": {"psi_bins": 0}},
+    {"binning": {"psi_bins": 0, "eval_bins": 5}},
+    {"binning": {"psi_bins": 5, "eval_bins": 0}},
+    {"score": {"expn": 0, "intv": 300, "eps": 1e-6}},
+    {"score": {"expn": True, "intv": 300, "eps": 1e-6}},
+    {"score": {"expn": 150, "intv": "300", "eps": 1e-6}},
+    {"score": {"expn": 150, "intv": 300, "eps": 0}},
+    {"score": {"expn": 150, "intv": 300, "eps": 0.5}},
+    {"shape_rules": {"q_low": 0, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": 2}},
+    {"shape_rules": {"q_low": 0.9, "q_high": 0.1, "spread_min": 50, "pile_max": 0.05, "skew_max": 2}},
+    {"shape_rules": {"q_low": 0.1, "q_high": 0.9, "spread_min": -1, "pile_max": 0.05, "skew_max": 2}},
+    {"shape_rules": {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 1, "skew_max": 2}},
+    {"shape_rules": {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": -1}},
 ])
 def test_invalid_other_params(sandbox, cfg_patch):
-    """model_split.test_size / binning.psi_bins 非法 → invalid_param"""
+    """model_split.test_size / binning / score / shape_rules 非法 → invalid_param"""
     c = copy.deepcopy(CFG)
     c.update(cfg_patch)
     with pytest.raises(BusinessError) as ei:
@@ -316,7 +352,7 @@ def _cli(cfg_path, sandbox):
 
 
 def test_cli_success(sandbox, envelope, cfg):
-    """CLI 成功:exit 0,信封 step/tool/params(9 键)/summary 合法"""
+    """CLI 成功:exit 0,信封 step/tool/params(13 键)/summary 合法"""
     _setup(sandbox, envelope, _golden_wide())
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 0
@@ -329,7 +365,9 @@ def test_cli_success(sandbox, envelope, cfg):
         "search.n_trials": 6, "search.objective": CFG["search"]["objective"],
         "search.auc_gap_max": 0.05, "search.TPE_seed": 42, "search.search_space": SPACE,
         "search.num_boost_round": 30, "search.early_stopping_rounds": 5,
-        "search.lift_points": POINTS, "data.model_split": {"test_size": 0.3}}
+        "search.lift_points": POINTS, "data.model_split": {"test_size": 0.3},
+        "score": CFG["score"], "shape_rules": CFG["shape_rules"],
+        "binning.eval_bins": 5, "binning.psi_bins": 5}
     assert len(env["results"]["trials"]) == 6
 
 
