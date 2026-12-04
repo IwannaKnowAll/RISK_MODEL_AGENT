@@ -20,7 +20,7 @@
 | 相关性聚簇 | correlation_cluster | 确定性 | tools/correlation.py | 已实现 |
 | 预模型重要度 | pre_model_importance | 确定性 | tools/lgbm_importance.py | 已实现 |
 | 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | 已实现 |
-| 指标终筛 | var_select | 确定性(规则型)+决策点 | tools/var_select.py | stub |
+| 指标终筛 | var_select | 确定性(规则型)+决策点 | tools/var_select.py | 已实现(工具部分;确认交互走调度 paused) |
 | 贝叶斯寻参 | bayes_search | 确定性 | tools/bayes_search.py | stub |
 | 超参挑选 | hyperparam_choose | Agent 级(呈现推荐)+决策点 | agents/modeling_agent.py | agent_mocks |
 | 正式建模评估 | model_train_eval | 确定性 | tools/model_train.py | stub |
@@ -38,7 +38,7 @@
 | io_utils.py | 已实现(加载/run_id/校验) | 数据链各步 |
 | binning.py | 已实现(等频/边界应用/卡方合并) | iv_decay_stats、psi_stats |
 | metrics.py | 已实现(WOE/IV、PSI、AUC、KS) | iv_decay_stats、psi_stats、pre_model_importance、model_train_eval |
-| rules.py | 已实现(screen_rules 保留条件判定,源自 mocks/_helpers 迁移) | rule_screen、var_select |
+| rules.py | 已实现(screen_rules 保留条件判定 rule_passes + 参数校验 validate_rules,源自 mocks/_helpers 与 var_screen 迁移) | rule_screen、var_select |
 
 ## 三、替换顺序(已确认:按 WORKFLOW 上游顺序,保证下游消费真实产物)
 
@@ -88,6 +88,8 @@
 进度:第 11 项 pre_model_importance 已完成(2026-12-03,ad97c5c):lightgbm 固定 pre_model_params 训练(train+test)/oot 验证,不寻参不早停,NaN 原生处理;gain 归一化降序编 rank(并列按存活顺序),输出 schema 与 mock 同构;裁决落地:num_iterations=200 入 pre_model_params(default_config 同步)、oot 空集或标签单一类别→AUC/KS null+warning、总 gain=0→gain_ratio 全 0 正常落库;L1 金样本 25 例(独立重训 gain 1e-6 对照、sklearn AUC/KS 对照、重跑逐位一致)、全量门禁 185 例通过;真实数据沙箱验证(放宽阈值配方,存活 19):gain 逐列与独立重训 1e-6 内一致,oot_auc=0.5011/oot_ks=0.0093,top3 f7/f8/f15。
 
 进度:第 12 项 stat_wide_complete 已完成(2026-12-04,f99e797):copy mock 补齐逻辑(cluster_id/gain/gain_ratio/rank 按 feature 映射并入,剔除指标自然填 null,原地更新宽表 csv,kept/reason 保留);裁决落地:严格集合校验——correlation_cluster 与 pre_model_importance 的 feature 集合须一致且等于宽表 kept==True 存活集合,不一致→invalid_data(退出码 4),kept 列缺失同 4;本步零 config 键;L1 金样本 12 例(逐格手算、重跑幂等、集合不一致/kept 缺失/信封缺失)、全量门禁 196 例通过(删过时 stub 断言 1 例);真实数据沙箱验证:25 行 19 填值与上游 artifact 逐格一致、6 剔除全 null。
+
+进度:第 13 项 var_select(工具部分)已完成(2026-12-04,74ff362):copy mock 判定逻辑(初筛剔除沿用 reason、簇内按 rep_stat 降序稳定排序取代表、drop_low_importance=true 时 gain_ratio exclude 规则 null 跳过);validate_rules 迁 tools/common/rules.py(var_screen 改引用);新增校验:cluster_representative 枚举 iv/importance、drop_low_importance 须 bool、缺 kept/补齐列→invalid_data;裁决落地:selected==0 正常落库空清单(user_confirmed=false)交决策点裁决;L1 金样本 15 例、全量门禁 211 例通过;真实数据沙箱验证:阈值 0.8 全单例 selected 19/dropped 6,降阈值 0.5/0.1 仍全单例(真实特征最大 |r|≤0.1),簇内去重路径由 L1 合成场景覆盖,selected 与独立重算逐位一致。决策点确认交互仍走调度 paused 机制,不在本项。
 
 ## 四、mock 路由(已确认:保留全局开关)
 

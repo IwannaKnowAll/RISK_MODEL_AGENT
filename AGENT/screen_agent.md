@@ -66,5 +66,8 @@
 
 **指标终筛(var_select,tools/var_select.py,筛选 Agent)**
 - 读取完整统计宽表与 config:综合 IV、衰减率、PSI、重要度、簇内代表;簇内代表按「corr.cluster_representative」(默认 "iv" 簇内保留 IV 最高者,可配 "importance" 重要度优先);「screen_options.drop_low_importance」=true 时执行 gain_ratio 规则剔除;输出保留/剔除全清单与逐条理由
+- 参数校验:screen_rules 缺失/非法 → missing_param/invalid_param(validate_rules 位于 tools/common/rules.py,与规则初筛共用);cluster_representative 须属 iv/importance、drop_low_importance 须为布尔,非法 → invalid_param
+- 数据校验:宽表缺 kept 列(初筛未执行)或缺 cluster_id/gain/gain_ratio/rank 补齐列(补齐未执行)→ invalid_data(退出码 4),提示先执行对应上游步骤
+- 裁决(2026-12-04):终筛 selected==0 正常落库空清单(user_confirmed=false),交决策点裁决,不报 business_error
 - 决策点:AGENT 呈现清单,用户确认或手工增删后写回 config 覆盖项,再落库
 - 产物:{run_id}_var_select.json,{selected:[...], dropped:[{feature, reason}], user_confirmed: true}
