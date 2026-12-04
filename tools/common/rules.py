@@ -21,7 +21,7 @@ def rule_passes(v, op, value):
 
 def validate_rules(cfg):
     """screen_rules 缺参/非法参校验(AGENT/screen_agent.md「缺参引导」),失败落 errors/ 退出码 2;
-    源自 tools/var_screen.py 迁移(第 13 项),规则初筛/指标终筛共用"""
+    源自 tools/rule_screen.py 迁移(第 13 项),规则初筛/指标终筛共用"""
     rules = cfg.get("screen_rules")
     if rules is None:
         raise BusinessError("缺少 screen_rules 参数", "在 run config 补全 screen_rules 后重跑本步",

@@ -42,7 +42,7 @@ def var_select(cfg, run_id):
     wide = load_stat_wide(run_id)
     if "kept" not in wide.columns:
         raise InvalidDataError("统计宽表缺少 kept 列,规则初筛尚未执行",
-                               "先执行规则初筛(rule_screen,tools/var_screen.py)后再重跑本步")
+                               "先执行规则初筛(rule_screen,tools/rule_screen.py)后再重跑本步")
     missing = [c for c in _COMPLETE_COLS if c not in wide.columns]
     if missing:
         raise InvalidDataError(f"统计宽表缺少补齐列 {missing},统计量宽表补齐尚未执行",

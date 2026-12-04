@@ -27,7 +27,7 @@ class ScreenAgent(BaseTool):
         step, run_id = p["step"], p["run_id"]
         cfg = p.get("config") or f"config/runs/{run_id}.json"
         if step == "rule_screen":
-            return run_tool("tools/var_screen.py", run_id, step, cfg)
+            return run_tool("tools/rule_screen.py", run_id, step, cfg)
         if step == "var_select":
             return run_tool("tools/var_select.py", run_id, step, cfg)
         raise ValueError(f"未知步骤:{step}")

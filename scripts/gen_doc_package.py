@@ -298,11 +298,11 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 
 ### 9. 规则初筛(rule_screen)
 
-- 步骤名:规则初筛(rule_screen);筛选 Agent;tools/var_screen.py;不新增 artifact
+- 步骤名:规则初筛(rule_screen);筛选 Agent;tools/rule_screen.py;不新增 artifact
 - 输入:config screen_rules;统计宽表 data/{run_id}_stat_wide.csv
 - 处理:逐规则三要素(stat/op/value)判定,满足保留条件通过,不满足按级别 exclude 剔除/warn 预警;只评估宽表已合并统计量对应的规则;「psi_*」通配行对四项 PSI 生效;gain_ratio 规则受 screen_options.drop_low_importance 开关控制(默认 false,开启时仅在 var_select 执行);统计量 null 跳过判定标记预警;输出瀑布表 {rule, dropped_count, remaining_count, cumulative_dropped_ratio}
 - 输出:kept/reason 写回宽表 csv;瀑布表写入 stat_wide_merge 信封 results;初筛存活指标进入 correlation_cluster 与 pre_model_importance
-- 失败:通用协议;工具未实现(tools/ 下无 var_screen.py)→ tool_missing
+- 失败:通用协议;工具未实现(tools/ 下无 rule_screen.py)→ tool_missing
 - 真实样例:未执行,无真实样例
 - 禁止项:禁止在工具或提示词中写死阈值,一律解析 config;null 不剔除不报错;不新增 artifact;统计 Agent 不得代做筛选
 

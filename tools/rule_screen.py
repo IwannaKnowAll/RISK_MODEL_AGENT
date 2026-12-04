@@ -1,26 +1,30 @@
 # -*- coding: utf-8 -*-
-# tools/mocks/var_screen.py — MOCK:规则初筛(rule_screen),不新增 artifact(AGENTS.md 2.4)
-# kept/reason 写回统计宽表 csv,瀑布表写入 stat_wide_merge 信封 results.waterfall
-# 规则一律解析 config screen_rules(保留条件语义),禁止写死阈值;口径见 AGENT/screen_agent.md
+# tools/rule_screen.py — 规则初筛(rule_screen),口径见 AGENT/screen_agent.md「步骤详细口径」
+# 成功路径不新增 artifact:kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封 results.waterfall
+# 规则一律解析 config screen_rules(保留条件语义),禁止写死阈值
+# 裁决(2026-12-03):初筛存活 0 个指标 → business_error(退出码 2),提示调整阈值后重跑,不写回宽表/信封
 import argparse
 import fnmatch
 import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/ 入 path,供 common.artifact 导入
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))  # tools/ 入 path,供 common.artifact 导入
 
 import pandas as pd
 
 from common.artifact import BusinessError, InvalidDataError, print_status, read_latest, write_artifact
-from common.rules import rule_passes
+from common.rules import rule_passes, validate_rules
 
-TOOL = "tools/mocks/var_screen.py"
+STEP = "rule_screen"
+TOOL = "tools/rule_screen.py"
 
 
 def rule_screen(cfg, run_id):
-    """MOCK 规则初筛:逐规则顺序评估仍存活指标;null 跳过+预警,warn 仅标记,exclude 剔除。
-    gain_ratio 规则跳过(受 drop_low_importance 开关控制,仅指标终筛执行)"""
+    """逐规则顺序评估仍存活指标;null 跳过+预警,warn 仅标记,exclude 剔除。
+    gain_ratio 规则跳过(受 drop_low_importance 开关控制,仅指标终筛执行)。
+    kept/reason 写回宽表 csv,瀑布表写回 stat_wide_merge 信封;存活 0 → business_error"""
+    validate_rules(cfg)
     env = read_latest(run_id, "stat_wide_merge")
     wide = pd.read_csv(env["results"]["wide_path"])
     n0 = len(wide)
@@ -56,13 +60,18 @@ def rule_screen(cfg, run_id):
         waterfall.append({"rule": f"{stat} {op} {value} ({level})",
                           "dropped_count": dropped, "remaining_count": remaining,
                           "cumulative_dropped_ratio": (n0 - remaining) / n0})
+    survivors = sum(kept)
+    if survivors == 0:
+        raise BusinessError(
+            f"规则初筛后存活指标为 0(输入 {n0} 个全部被剔除),下游相关性聚簇/预模型重要度无输入",
+            "调整 run config 的 screen_rules 阈值(如 iv 类阈值)后重跑本步")
     wide["kept"] = kept
     wide["reason"] = [";".join(n) for n in notes]
     wide.to_csv(env["results"]["wide_path"], index=False)
     env["results"]["waterfall"] = waterfall
     env_path = Path("artifacts") / f"{run_id}_stat_wide_merge.json"
     env_path.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"waterfall": waterfall}, {"input_features": n0, "survivors": sum(kept)}
+    return {"waterfall": waterfall}, {"input_features": n0, "survivors": survivors}
 
 
 if __name__ == "__main__":
@@ -76,13 +85,13 @@ if __name__ == "__main__":
     try:
         results, summary = rule_screen(cfg, args.run_id)
     except (NotImplementedError, ImportError) as e:
-        out = write_artifact(args.run_id, "rule_screen", TOOL, params=params, status="tool_missing",
+        out = write_artifact(args.run_id, STEP, TOOL, params=params, status="tool_missing",
                              error={"code": "tool_missing", "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},
                              out_dir="errors")
         print_status(out, "tool_missing", {})
         sys.exit(3)
     except InvalidDataError as e:
-        out = write_artifact(args.run_id, "rule_screen", TOOL, params=params, status="invalid_data",
+        out = write_artifact(args.run_id, STEP, TOOL, params=params, status="invalid_data",
                              error={"code": e.code, "message": e.message, "hint": e.hint},
                              out_dir="errors")
         print_status(out, "invalid_data", {})
@@ -91,7 +100,7 @@ if __name__ == "__main__":
         err = ({"code": e.code, "message": e.message, "hint": e.hint}
                if isinstance(e, BusinessError)
                else {"code": "business_error", "message": str(e), "hint": "检查输入数据与 config 后重跑本步"})
-        out = write_artifact(args.run_id, "rule_screen", TOOL, params=params, status="error",
+        out = write_artifact(args.run_id, STEP, TOOL, params=params, status="error",
                              error=err, out_dir="errors")
         print_status(out, "error", {})
         sys.exit(2)

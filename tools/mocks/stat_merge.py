@@ -28,7 +28,7 @@ def stat_merge(cfg, run_id):
     out = Path("data") / f"{run_id}_stat_wide.csv"
     wide.to_csv(out, index=False)
     stat_columns = [c for c in wide.columns if c not in ("file_name", "feature")]
-    # waterfall 键不预留:调度器以「键存在」判规则初筛完成,须由 var_screen 写回(scheduler._step_done 特判)
+    # waterfall 键不预留:调度器以「键存在」判规则初筛完成,须由 rule_screen 写回(scheduler._step_done 特判)
     results = {"wide_path": str(out), "n_rows": len(wide), "stat_columns": stat_columns}
     return results, {"n_rows": len(wide), "stat_columns": len(stat_columns)}
 

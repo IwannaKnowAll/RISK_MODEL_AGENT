@@ -38,7 +38,7 @@ def check():
     assert not missing, f"未注册的工具 Agent:{missing}"
     scripts = [  # 应存在的 14 个工具脚本路径清单
         "tools/csv_peek.py", "tools/data_clean.py", "tools/data_join.py", "tools/missing_single.py",
-        "tools/iv_calc.py", "tools/psi_calc.py", "tools/stat_merge.py", "tools/var_screen.py",
+        "tools/iv_calc.py", "tools/psi_calc.py", "tools/stat_merge.py", "tools/rule_screen.py",
         "tools/correlation.py", "tools/lgbm_importance.py", "tools/var_select.py",
         "tools/bayes_search.py", "tools/model_train.py", "tools/model_save.py",
     ]

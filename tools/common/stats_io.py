@@ -29,5 +29,5 @@ def survivors(run_id):
     df = load_stat_wide(run_id)
     if "kept" not in df.columns:
         raise InvalidDataError("统计宽表缺少 kept 列,规则初筛尚未执行",
-                               "先执行规则初筛(rule_screen,tools/var_screen.py)后再重跑本步")
+                               "先执行规则初筛(rule_screen,tools/rule_screen.py)后再重跑本步")
     return df.loc[df["kept"].astype(str) == "True", "feature"].tolist()

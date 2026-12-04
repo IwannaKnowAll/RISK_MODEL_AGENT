@@ -16,7 +16,7 @@
 | IV衰减率统计 | iv_decay_stats | 确定性 | tools/iv_calc.py | 已实现 |
 | PSI统计 | psi_stats | 确定性 | tools/psi_calc.py | 已实现 |
 | 统计量宽表合并 | stat_wide_merge | 确定性 | tools/stat_merge.py | 已实现 |
-| 规则初筛 | rule_screen | 确定性(规则型) | tools/var_screen.py | 已实现 |
+| 规则初筛 | rule_screen | 确定性(规则型) | tools/rule_screen.py | 已实现 |
 | 相关性聚簇 | correlation_cluster | 确定性 | tools/correlation.py | 已实现 |
 | 预模型重要度 | pre_model_importance | 确定性 | tools/lgbm_importance.py | 已实现 |
 | 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | 已实现 |
@@ -38,7 +38,7 @@
 | io_utils.py | 已实现(加载/run_id/校验) | 数据链各步 |
 | binning.py | 已实现(等频/边界应用/卡方合并) | iv_decay_stats、psi_stats、bayes_search、model_train_eval |
 | metrics.py | 已实现(WOE/IV、PSI、AUC、KS) | iv_decay_stats、psi_stats、pre_model_importance、bayes_search、model_train_eval |
-| rules.py | 已实现(screen_rules 保留条件判定 rule_passes + 参数校验 validate_rules,源自 mocks/_helpers 与 var_screen 迁移) | rule_screen、var_select |
+| rules.py | 已实现(screen_rules 保留条件判定 rule_passes + 参数校验 validate_rules,源自 mocks/_helpers 与 rule_screen 迁移) | rule_screen、var_select |
 
 ## 三、替换顺序(已确认:按 WORKFLOW 上游顺序,保证下游消费真实产物)
 
@@ -56,7 +56,7 @@
 | 6 | iv_decay_stats | iv_calc.py | 高价值 | 5 |
 | 7 | psi_stats | psi_calc.py | 高价值 | 5 |
 | 8 | stat_wide_merge | stat_merge.py(合并) | 规则型 | 6、7 |
-| 9 | rule_screen | var_screen.py | 规则型 | 8 |
+| 9 | rule_screen | rule_screen.py | 规则型 | 8 |
 | 10 | correlation_cluster | correlation.py | 高价值 | 9 |
 | 11 | pre_model_importance | lgbm_importance.py | 高价值 | 9、5 |
 | 12 | stat_wide_complete | stat_merge.py(补齐) | 规则型 | 10、11 |

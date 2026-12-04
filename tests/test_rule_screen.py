@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# tests/test_var_screen.py — L1 金样本:规则初筛(rule_screen)真实实现 tools/var_screen.py
+# tests/test_rule_screen.py — L1 金样本:规则初筛(rule_screen)真实实现 tools/rule_screen.py
 # 金样本为手工预置统计宽表(合成数据,AGENTS.md 8.2),默认规则取 config/default_config.json,瀑布/kept/reason 逐格断言
 # 裁决(2026-12-03):存活 0 → business_error(退出码 2),不写回宽表/信封
 import json
@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from conftest import ROOT, RUN
-from var_screen import rule_screen
+from rule_screen import rule_screen
 from common.artifact import BusinessError
 
 DEFAULT_RULES = json.loads((ROOT / "config" / "default_config.json").read_text(encoding="utf-8"))["screen_rules"]
@@ -35,7 +35,7 @@ GOLDEN_ROWS = [
 GOLDEN_WATERFALL = [
     {"rule": "missing_rate <= 0.95 (exclude)", "dropped_count": 1, "remaining_count": 2,
      "cumulative_dropped_ratio": 1 / 3},
-    {"rule": "single_value_rate <= 0.99 (exclude)", "dropped_count": 0, "remaining_count": 2,
+    {"rule": "single_value_rate <= 0.95 (exclude)", "dropped_count": 0, "remaining_count": 2,
      "cumulative_dropped_ratio": 1 / 3},
     {"rule": "iv_total >= 0.02 (exclude)", "dropped_count": 0, "remaining_count": 2,
      "cumulative_dropped_ratio": 1 / 3},
@@ -45,7 +45,7 @@ GOLDEN_WATERFALL = [
      "cumulative_dropped_ratio": 1 / 3},
     {"rule": "iv_decay_rate <= 0.5 (warn)", "dropped_count": 0, "remaining_count": 2,
      "cumulative_dropped_ratio": 1 / 3},
-    {"rule": "psi_train_test_vs_oot <= 0.25 (exclude)", "dropped_count": 0, "remaining_count": 2,
+    {"rule": "psi_train_test_vs_oot <= 0.1 (exclude)", "dropped_count": 0, "remaining_count": 2,
      "cumulative_dropped_ratio": 1 / 3},
     {"rule": "psi_adjacent_month_max <= 0.25 (exclude)", "dropped_count": 1, "remaining_count": 1,
      "cumulative_dropped_ratio": 2 / 3},
@@ -177,7 +177,7 @@ def test_upstream_missing(sandbox, envelope):
 
 def _cli(cfg_path, sandbox):
     return subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "var_screen.py"), "--config", cfg_path, "--run-id", RUN],
+        [sys.executable, str(ROOT / "tools" / "rule_screen.py"), "--config", cfg_path, "--run-id", RUN],
         cwd=sandbox, capture_output=True, text=True, timeout=30)
 
 
@@ -202,7 +202,7 @@ def test_cli_zero_survivors(sandbox, envelope, cfg):
     s = json.loads(r.stdout.strip())
     assert s["status"] == "error" and s["out"] == f"errors/{RUN}_rule_screen.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
-    assert env["step"] == "rule_screen" and env["tool"] == "tools/var_screen.py"
+    assert env["step"] == "rule_screen" and env["tool"] == "tools/rule_screen.py"
     assert env["error"]["code"] == "business_error" and env["results"] == {}
     assert env["params"]["screen_rules"] == rules
 
