@@ -5,7 +5,6 @@
 #       python main.py --resume <run_id> 续跑已有 run(不生成新 run_id,复用状态机定位)
 import argparse
 import json
-import os
 import shutil
 import sys
 from pathlib import Path
@@ -16,19 +15,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from qwen_agent.tools.base import TOOL_REGISTRY
 
+from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent, FUNCTION_LIST
 from agents.scheduler import WORKFLOW, advance
 from tools.common.io_utils import new_run_id
-
-# ============== LLM 配置 ===============
-
-LLM_config = {  # LLM 连接配置:模型名/服务地址/API Key,供主 Agent 装配使用
-    "model_type": "oai_toolfix",                         # 自定义 LLM 类型:修正工具结果消息 tool_call_id 字段
-    "model": "deepseek-flash",                           # 模型名,如 qwen-max
-    "model_server": "https://api.deepseek.com",          # 兼容 OpenAI 协议的服务地址
-    "api_key": os.environ.get("DEEPSEEK_API_KEY", ""),   # API Key,读 Mac 环境变量,禁止明文写入代码
-    "generate_cfg": {"use_raw_api": True},               # 走 OpenAI 原生 tools 协议,避免 DeepSeek DSML 文本模板不被识别
-}
 
 #============== 框架自检 ===============
 
