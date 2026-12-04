@@ -74,10 +74,10 @@ def model_train(cfg, run_id):
     if "random_state" not in params:
         raise BusinessError("缺少 chosen_params.random_state 参数",
                             "在超参挑选(hyperparam_choose)确认含 random_state 的参数组后重跑本步", code="missing_param")
-    feats = read_latest(run_id, "var_select")["results"]["selected"]
+    feats = read_latest(run_id, "final_var_select")["results"]["selected"]
     if not feats:
-        raise BusinessError("指标终筛(var_select)保留清单为空,无可入模特征",
-                            "调整筛选规则重跑指标终筛(var_select)后再重跑本步", code="business_error")
+        raise BusinessError("指标终筛(final_var_select)保留清单为空,无可入模特征",
+                            "调整筛选规则重跑指标终筛(final_var_select)后再重跑本步", code="business_error")
     wide = load_wide(run_id)
     for f in feats:
         if f not in wide.columns:
