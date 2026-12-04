@@ -96,9 +96,12 @@
     ],
     "ds_cols": []
   },
-  "peek_rows": 5
+  "peek_rows": 5,
+  "prompts": {"column_role_infer": "<列角色推断 prompt 模板,占位符 {peek}/{dict}/{history}/{x_keys}/{y_keys}/{pending},事实源 config/default_config.json>"}
 }
 ```
+
+- prompts.column_role_infer:run 级 prompt 模板(起 run 随复制机制进 run config,便于续跑与回调);占位符由预处理 Agent 填充,LLM 只输出 file_key/column/role/basis 四键 JSON 数组,new_name/join_key 由确定性规则生成
 
 【步骤详细口径】
 

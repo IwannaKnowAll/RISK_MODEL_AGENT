@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 from sklearn.metrics import roc_auc_score, roc_curve
 
-from common.eval_tables import bin_table, dist_stats, lift, metric_cols, rank_label, shape_stats
+from common.artifact import BusinessError
+from common.eval_tables import bin_table, dist_stats, lift, metric_cols, rank_label, rank_trials, shape_stats
 from common.score import calc_score
 
 RULES = {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": 2}
@@ -102,3 +103,44 @@ def test_dist_stats_round_and_rank():
         assert got[k] == round(st[k], 6)
     assert got["shape"] == st["shape"]
     assert got["rank"] == rank_label(y, score, 2)
+
+
+#============== rank_trials 超参评价(手算金样本)==============
+
+def _trials():
+    """3 行扁平 trials:综合分(oot_ks×1 + test_auc×0.5)=
+    trial 3:0.40+0.35=0.75;trial 1:0.30+0.45=0.75(overfit);trial 2:0.35+0.30=0.65"""
+    return [
+        {"trial_id": 3, "oot_ks": 0.40, "test_auc": 0.70, "overfit": False, "learning_rate": 0.05},
+        {"trial_id": 1, "oot_ks": 0.30, "test_auc": 0.90, "overfit": True, "learning_rate": 0.10},
+        {"trial_id": 2, "oot_ks": 0.35, "test_auc": 0.60, "overfit": False, "learning_rate": 0.08},
+    ]
+
+
+def test_rank_trials_weighted_tie_golden():
+    """加权综合分并列(0.75=0.75)按 trial_id 升序:1,3,2;top_n=2 取 [1,3];
+    Fail 行保留;全列纯抽取+status,无综合分列;入参不被修改"""
+    trials = _trials()
+    rules = [{"metric": "oot_ks", "weight": 1.0}, {"metric": "test_auc", "weight": 0.5}]
+    got = rank_trials(trials, rules, 2)
+    assert [r["trial_id"] for r in got] == [1, 3]
+    assert [r["status"] for r in got] == ["Fail", "Success"]
+    assert set(got[0]) == {"trial_id", "oot_ks", "test_auc", "overfit", "learning_rate", "status"}
+    assert got[0]["learning_rate"] == pytest.approx(0.10, abs=1e-6)
+    assert all("status" not in r for r in trials)  # 入参未被污染
+
+
+def test_rank_trials_default_single_metric():
+    """默认单规则 oot_ks×1 降序:3(0.40) > 2(0.35) > 1(0.30);top_n 大于行数取全量"""
+    got = rank_trials(_trials(), [{"metric": "oot_ks", "weight": 1.0}], 50)
+    assert [r["trial_id"] for r in got] == [3, 2, 1]
+
+
+def test_rank_trials_metric_missing_or_null():
+    """排序 metric 列缺失 / 值为 null → BusinessError(退出码 2 语义),不猜默认值"""
+    with pytest.raises(BusinessError):
+        rank_trials(_trials(), [{"metric": "no_such_metric", "weight": 1.0}], 50)
+    trials = _trials()
+    trials[1]["oot_ks"] = None
+    with pytest.raises(BusinessError):
+        rank_trials(trials, [{"metric": "oot_ks", "weight": 1.0}], 50)

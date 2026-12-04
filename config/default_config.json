@@ -227,7 +227,13 @@
     }
   },
   "peek_rows": 5,
-  "top_n_trials": 20,
+  "prompts": {
+    "column_role_infer": "你是风控建模列角色推断助手,只做语义归属,禁止任何数值计算。\n角色封闭枚举(禁止输出 exclude):test_id(索引)/id_number(身份证)/ds(日期)/mobile(手机号)/target(标签)/month(月份)/feature(指标)。\n约束:target 与 month 仅可出现在标签文件(data_Y);feature 仅可出现在指标文件(data_X);判不出的列 role 置 null。\n数据窥探摘要:\n{peek}\n指标字典:\n{dict}\n跨 run 历史确认记录(原始列名→角色/新列名,仅作参考):\n{history}\nconfig 连接键参考:x_join_x_keys={x_keys},y_join_x_keys={y_keys}\n待推断列:\n{pending}\n只输出 JSON 数组,每个元素含 file_key、column、role、basis 四键;basis 用中文一句话说明依据。不要输出任何其他文本。"
+  },
+  "params_sort_rules": [
+    {"metric": "oot_ks", "weight": 1.0}
+  ],
+  "top_n_trials": 50,
   "mock_mode": false,
   "max_retries": 2,
   "tool_timeout_seconds": 600

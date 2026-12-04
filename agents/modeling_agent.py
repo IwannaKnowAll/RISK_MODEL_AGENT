@@ -7,7 +7,8 @@ from pathlib import Path
 from qwen_agent.tools.base import BaseTool, register_tool
 
 from agents.tool_runner import run_tool
-from tools.common.artifact import write_artifact
+from tools.common.artifact import BusinessError, read_latest, write_artifact
+from tools.common.eval_tables import rank_trials
 
 #============== function 注册 ===============
 
@@ -45,22 +46,36 @@ class ModelingAgent(BaseTool):
             out_dir="errors")
         return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
 
-#============== 业务逻辑 stub ===============
+#============== 业务逻辑 ===============
 
     def hyperparam_choose(self, p):
-        """超参挑选(hyperparam_choose,口径见 AGENT/modeling_agent.md「步骤详细口径」):
-        呈现 top_n_trials 候选的「参数组 × test AUC × test KS × train-test gap」对比表并给出推荐,用户指定后落库 hyperparam_choose artifact。待实现"""
-        cfg_path = p.get("config") or f"config/runs/{p['run_id']}.json"
+        """超参挑选(hyperparam_choose,纯确定性不走 LLM,口径见 AGENT/modeling_agent.md「超参评价规则」):
+        读贝叶斯寻参(bayes_search)信封 trials,rank_trials 加 status 列并按 params_sort_rules 加权排序
+        取 TOP top_n_trials 候选;默认 chosen=排序第 1 名参数列,user_confirmed=false 待用户确认"""
+        run_id = p["run_id"]
+        cfg_path = p.get("config") or f"config/runs/{run_id}.json"
         cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
         if cfg.get("mock_mode"):
             # MOCK 通路:取寻参首位 trial 为 chosen,协议与真实实现一致
             from tools.mocks.agent_mocks import hyperparam_choose_mock
             return hyperparam_choose_mock(p)
-        # 协议 4.5:stub 未实现,先落 tool_missing 失败信封到 errors/ 再返回统一状态行
-        out = write_artifact(
-            p["run_id"], "hyperparam_choose", "agents/modeling_agent.py", params=p, status="tool_missing",
-            error={"code": "tool_missing",
-                   "message": "超参挑选呈现待实现",
-                   "hint": "补齐超参挑选实现后再继续"},
-            out_dir="errors")
-        return json.dumps({"out": out, "status": "tool_missing", "summary": {}, "exit_code": 3}, ensure_ascii=False)
+        try:
+            env = read_latest(run_id, "bayes_search")  # 上游寻参信封(trials 扁平 dict 行)
+            sort_rules = cfg["params_sort_rules"]
+            candidates = rank_trials(env["results"]["trials"], sort_rules, cfg["top_n_trials"])
+        except BusinessError as e:
+            # 协议 4.5:业务失败先落失败信封到 errors/ 再返回统一状态行
+            out = write_artifact(
+                run_id, "hyperparam_choose", "agents/modeling_agent.py", params=p, status="error",
+                error={"code": e.code, "message": e.message, "hint": e.hint}, out_dir="errors")
+            return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
+        first = candidates[0]  # 默认 chosen=排序第 1 名
+        chosen_params = {k: first[k] for k in cfg["search"]["search_space"]}  # 参数列=search_space 键
+        results = {"candidates": candidates, "sort_rules": sort_rules,
+                   "chosen_params": chosen_params, "chosen_by": "user",
+                   "trial_id": first["trial_id"], "user_confirmed": False}
+        summary = {"trial_id": first["trial_id"], "n_candidates": len(candidates),
+                   "n_fail": sum(1 for r in candidates if r["status"] == "Fail")}
+        out = write_artifact(run_id, "hyperparam_choose", "agents/modeling_agent.py",
+                             params=p, status="success", results=results, summary=summary)
+        return json.dumps({"out": out, "status": "success", "summary": summary, "exit_code": 0}, ensure_ascii=False)

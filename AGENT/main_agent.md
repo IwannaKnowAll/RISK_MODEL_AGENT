@@ -8,6 +8,7 @@
 - 路由纪律:WORKFLOW 调度以状态机步骤表(step→agent)为唯一事实源(状态机步骤表为项目文档 WORKFLOW 代码镜像,代码位置 agents/scheduler.py,同源改则同改);analysis_agent 仅承接分析建议与最终报告(final_report),禁止把 final_report 以外的 WORKFLOW 步骤派给 analysis_agent
 - 通用工具调度:文件清单(list_files)等通用工具按 AGENTS.md 2.5,可派任一工具 Agent 语义调用,不入 WORKFLOW、不作上游依赖
 - 流程性解读:解读成败状态、下一步、决策点呈现、提示报错原因, 不产出分析与任何数据、文本结论
+- 报错介入(全局约束):工作流中任一位置出现报错(信封 status 非 success 或工具退出码非 0),主 Agent 必须介入分析报错原因——读 errors/ 失败信封 error{code,message,hint} 与相关上游信封,定位报错步骤与触发输入/config,向用户给出可执行下一步;只做流程性原因分析,不产数值结论、不自行修改数据或 config
 - 职责边界未提到的操作禁止执行
 
 上下游接口:
@@ -28,7 +29,7 @@
 - 回传:用户确认经 /api/chat 提交消息「[CONFIRM] {"step":<决策步英文名>,"decisions":{...}}」;webui server 识别 [CONFIRM] 前缀结构化分流——校验 decisions → 写 run 级 config(config/runs/{run_id}.json)→ 更新信封(改标 source=user_modified、user_confirmed=true),不进主 Agent LLM、不得当自然语言解读;column_role_infer 确认后 server 注记通知主 Agent 继续 WORKFLOW 下一步 pre_join_clean;终端入口自然语言确认仍由主 Agent 解析交工具 Agent
 - 通路2 触发:用户明确「我自己填」→ 主 Agent 调 preprocess_agent(step=column_role_infer, mode=manual) 产空角色表;默认通路1 由预处理 Agent 内部 LLM 推断,主 Agent 只调度不推断
 - decisions 形状:column_role_infer={column_roles:[{file_key,column(原始列名),role,join_key,new_name,source}]}(role 8 值:test_id/id_number/ds/mobile/target/month/feature/exclude;join_key 枚举:not_key/x_join_x/y_join_x/x_join_x+y_join_x;column_mapping 由 server 确认时按 new_name≠原始列名行生成);final_var_select={selected:[...],dropped:[{feature,reason}]};hyperparam_choose={trial_id,chosen_params}
-- 信封 results 键契约:column_role_infer={phase(roles_pending/confirmed),column_roles:[{file_key,column,role,join_key,new_name,suspect,basis,source}],user_confirmed};final_var_select={selected,dropped,user_confirmed};hyperparam_choose={chosen_params,chosen_by:"user",trial_id,user_confirmed};bayes_search={best_params,trials:[{trial_id,params,metrics:{train_auc,test_auc,test_ks,gap}}],study}
+- 信封 results 键契约:column_role_infer={phase(roles_pending/confirmed),column_roles:[{file_key,column,role,join_key,new_name,suspect,basis,source}],user_confirmed};final_var_select={selected,dropped,user_confirmed};hyperparam_choose={candidates(trials 全列+status),sort_rules,chosen_params,chosen_by:"user",trial_id,user_confirmed};bayes_search={best_params,trials:[扁平 dict 行:trial_id+参数列+importance_features/n_trees+{train,test,oot}_ks/_auc+LIFT 18 列+PSI 3 列+{train,test,oot}_shape/_rank+objective_value+overfit],study}(列口径事实源 AGENT/modeling_agent.md「步骤详细口径」)
 
 【角色风格】
 
