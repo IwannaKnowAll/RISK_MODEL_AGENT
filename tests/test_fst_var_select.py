@@ -175,6 +175,22 @@ def test_upstream_missing(sandbox, envelope):
         fst_var_select({"screen_rules": DEFAULT_RULES}, RUN)
 
 
+def test_idempotent_rerun(sandbox, envelope):
+    """重跑幂等:重跑后宽表 csv 字节一致,stat_wide_merge 信封除 timestamp 外一致"""
+    wide_path = _setup(sandbox, envelope)
+    env_path = sandbox / "artifacts" / f"{RUN}_stat_wide_merge.json"
+    r1, s1 = fst_var_select({"screen_rules": DEFAULT_RULES}, RUN)
+    wide_first = (sandbox / wide_path).read_bytes()
+    env1 = json.loads(env_path.read_text(encoding="utf-8"))
+    r2, s2 = fst_var_select({"screen_rules": DEFAULT_RULES}, RUN)
+    env2 = json.loads(env_path.read_text(encoding="utf-8"))
+    assert r1 == r2 and s1 == s2
+    assert (sandbox / wide_path).read_bytes() == wide_first
+    env1.pop("timestamp")
+    env2.pop("timestamp")
+    assert env1 == env2
+
+
 def _cli(cfg_path, sandbox):
     return subprocess.run(
         [sys.executable, str(ROOT / "tools" / "fst_var_select.py"), "--config", cfg_path, "--run-id", RUN],

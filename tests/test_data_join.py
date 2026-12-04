@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 
+import pandas as pd
 import pytest
 
 from conftest import ROOT, RUN
@@ -187,6 +188,16 @@ def test_bad_month(sandbox, envelope):
         join(cfg, RUN, precheck=False, force=False)
 
 
+def test_idempotent_rerun(sandbox, envelope):
+    """重跑幂等:同输入两次连接 results/summary 逐位一致,joined.csv 字节一致"""
+    cfg = _setup(sandbox, envelope)
+    r1, s1 = join(cfg, RUN, precheck=False, force=False)
+    first = (sandbox / "data" / f"{RUN}_joined.csv").read_bytes()
+    r2, s2 = join(cfg, RUN, precheck=False, force=False)
+    assert r1 == r2 and s1 == s2
+    assert (sandbox / "data" / f"{RUN}_joined.csv").read_bytes() == first
+
+
 def _cli(sandbox, cfg_path, *flags):
     r = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "data_join.py"),
@@ -222,3 +233,30 @@ def test_cli_precheck_and_error(sandbox, envelope, cfg):
     assert s["out"] == f"errors/{RUN}_data_join.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["hint"] and env["results"] == {}
+
+
+def test_all_nan_and_constant_columns(sandbox, envelope):
+    """AGENTS 8.1 边界:全缺失列 f_nan 与单一值列 f_const → 连接原样透传;
+    Y 侧 k1=5 未匹配行 X 列全 NaN → f_const 非空值唯一=7、空值 1 处"""
+    x1 = "k1,k2,f_a,f_nan,f_const\n1,10,0.5,,7\n2,20,1.5,,7\n3,30,2.5,,7\n4,40,3.5,,7\n"
+    roles = BASE_ROLES + _roles("x1", [("f_nan", "feature"), ("f_const", "feature")])
+    cfg = _setup(sandbox, envelope, x1=x1, roles=roles)
+    results, _ = join(cfg, RUN, precheck=False, force=False)
+    assert results["phase"] == "joined" and results["n_rows"] == 4 and results["n_features"] == 4
+    df = pd.read_csv(sandbox / "data" / f"{RUN}_joined.csv")
+    assert df["f_nan"].isna().sum() == 4
+    assert df["f_const"].isna().sum() == 1
+    assert df["f_const"].dropna().unique().tolist() == [7.0]
+    assert results["health"]["bad_rate"] == 0.5
+
+
+def test_label_all_zero(sandbox, envelope):
+    """AGENTS 8.1 边界:标签全 0(校验只查 0/1 取值,不强制两类)→ 连接成功,坏率全 0"""
+    y = "k1,target,month\n1,0,202512\n2,0,202601\n3,0,202602\n5,0,202603\n"
+    cfg = _setup(sandbox, envelope, y=y)
+    results, _ = join(cfg, RUN, precheck=False, force=False)
+    assert results["phase"] == "joined" and results["n_rows"] == 4
+    assert results["target_dist"] == {"0": 4}
+    h = results["health"]
+    assert h["bad_rate"] == 0.0
+    assert h["bad_rate_by_month"] == {"202512": 0.0, "202601": 0.0, "202602": 0.0, "202603": 0.0}

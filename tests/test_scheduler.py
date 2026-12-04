@@ -74,6 +74,22 @@ def test_advance_paused_no_execution(envelope):
     assert r["state"] == "paused" and r["step"] == "column_role_infer" and r["executed"] == []
 
 
+def test_advance_done_noop(sandbox, envelope):
+    """done 空转:18 步全完成后 advance 两次均返回 done 且 executed==[],artifacts 全部文件字节不变"""
+    for s in WORKFLOW:
+        if s["step"] == "fst_var_select":
+            continue
+        results = {"user_confirmed": True} if s["decision"] else {}
+        if s["step"] == "stat_wide_merge":
+            results["waterfall"] = []
+        envelope(s["step"], results)
+    before = {p.name: p.read_bytes() for p in (sandbox / "artifacts").iterdir()}
+    r1 = advance(RUN)
+    r2 = advance(RUN)
+    assert r1 == r2 == {"state": "done", "executed": []}
+    assert {p.name: p.read_bytes() for p in (sandbox / "artifacts").iterdir()} == before
+
+
 def test_entry_uses_same_state_machine(sandbox):
     """入口一致性:main.py(chat 与 --resume 共用)引用的 advance/WORKFLOW 与 scheduler 同一对象"""
     import main

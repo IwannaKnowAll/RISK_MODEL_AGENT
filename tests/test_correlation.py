@@ -170,6 +170,14 @@ def _cli(cfg_path, sandbox):
         cwd=sandbox, capture_output=True, text=True, timeout=30)
 
 
+def test_idempotent_rerun(sandbox, envelope):
+    """重跑幂等:同输入连续执行两次,results/summary 逐位一致"""
+    _setup(sandbox, envelope, GOLDEN_DATA, GOLDEN_KEPT)
+    r1, s1 = correlation(CFG, RUN)
+    r2, s2 = correlation(CFG, RUN)
+    assert r1 == r2 and s1 == s2
+
+
 def test_cli_success(sandbox, envelope, cfg):
     """CLI 成功:exit 0,信封 step/tool/params/summary 合法"""
     _setup(sandbox, envelope, GOLDEN_DATA, GOLDEN_KEPT)

@@ -468,3 +468,48 @@ def test_cli_invalid_data(sandbox, envelope, cfg):
     assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}_model_train_eval.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "invalid_data" and env["results"] == {}
+
+
+def test_all_nan_feature(sandbox, envelope):
+    """AGENTS 8.1 边界:全缺失特征列 → LightGBM 原生支持 NaN,训练评估正常完成;
+    全缺失列无有效分裂 gain=0 → importance_features<=2;三群体 AUC/KS 有限值;模型文件生成;无 warning"""
+    wide = _golden_wide()
+    wide["f_nan"] = np.nan
+    _setup(sandbox, envelope, wide, selected=FEATS + ["f_nan"])
+    results, _ = model_train(CFG, RUN)
+    assert results["features"] == FEATS + ["f_nan"]
+    m = results["metrics"]
+    assert m["importance_features"] <= 2
+    for s in ("train", "test", "oot"):
+        assert isinstance(m[f"{s}_auc"], float) and math.isfinite(m[f"{s}_auc"])
+        assert isinstance(m[f"{s}_ks"], float) and math.isfinite(m[f"{s}_ks"])
+    assert (sandbox / results["model_path"]).exists()
+    assert "warning" not in results
+
+
+def test_constant_feature(sandbox, envelope):
+    """AGENTS 8.1 边界:单一值特征列 → 无有效分裂 gain=0,训练评估正常完成,
+    importance_features<=2,三群体 AUC/KS 有限值,模型文件生成,无 warning"""
+    wide = _golden_wide()
+    wide["f_const"] = 7.0
+    _setup(sandbox, envelope, wide, selected=FEATS + ["f_const"])
+    results, _ = model_train(CFG, RUN)
+    assert results["features"] == FEATS + ["f_const"]
+    m = results["metrics"]
+    assert m["importance_features"] <= 2
+    for s in ("train", "test", "oot"):
+        assert isinstance(m[f"{s}_auc"], float) and math.isfinite(m[f"{s}_auc"])
+        assert isinstance(m[f"{s}_ks"], float) and math.isfinite(m[f"{s}_ks"])
+    assert (sandbox / results["model_path"]).exists()
+    assert "warning" not in results
+
+
+def test_single_month(sandbox, envelope):
+    """AGENTS 8.1 边界:单月数据 → 全 base、oot 空集 → oot 相关全 null+warning,正常落库,模型文件仍生成"""
+    wide = _golden_wide()
+    wide = wide[wide["split"] == "base_data"].reset_index(drop=True)
+    wide["month"] = 202512
+    _setup(sandbox, envelope, wide)
+    results, summary = model_train(CFG, RUN)
+    _assert_oot_null(results, summary, 0)
+    assert (sandbox / results["model_path"]).exists()

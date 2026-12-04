@@ -160,6 +160,14 @@ def test_upstream_missing(sandbox, envelope):
         final_var_select(CFG, RUN)
 
 
+def test_idempotent_rerun(sandbox, envelope):
+    """重跑幂等:同输入连续执行两次,results/summary 逐位一致"""
+    _setup(sandbox, envelope)
+    r1, s1 = final_var_select(CFG, RUN)
+    r2, s2 = final_var_select(CFG, RUN)
+    assert r1 == r2 and s1 == s2
+
+
 def _cli(cfg_path, sandbox):
     return subprocess.run(
         [sys.executable, str(ROOT / "tools" / "final_var_select.py"), "--config", cfg_path, "--run-id", RUN],

@@ -125,6 +125,16 @@ def _cli(cfg_path, sandbox, phase="merge"):
         cwd=sandbox, capture_output=True, text=True, timeout=30)
 
 
+def test_idempotent_rerun(sandbox, envelope):
+    """重跑幂等:两次合并 results/summary 逐位一致,统计宽表 csv 字节一致"""
+    _setup(sandbox, envelope)
+    r1, s1 = stat_merge({}, RUN)
+    first = (sandbox / r1["wide_path"]).read_bytes()
+    r2, s2 = stat_merge({}, RUN)
+    assert r1 == r2 and s1 == s2
+    assert (sandbox / r2["wide_path"]).read_bytes() == first
+
+
 def test_cli_success(sandbox, envelope, cfg):
     """CLI 成功:exit 0,信封 schema 齐全,本步零 config 键 params={}"""
     _setup(sandbox, envelope)

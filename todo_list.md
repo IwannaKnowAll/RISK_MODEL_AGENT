@@ -45,6 +45,14 @@
 4. main_agent.py 报错介入注记;修复 call_llm 全流调用(use_raw_api 仅支持 stream=True,先重现测试后修复,契约单测 2 例防回归)
 5. scheduler 旧 stub 断言改失败停止断言;全量门禁 373 例通过;真实沙箱合成数据+真实 LLM 验证 column_role_infer 通过,日志与沙箱验后已删
 
+# 实现记录(链路压测/幂等/边界验收,2026-12-04 完成,feature/stress-idempotency-boundary)
+
+1. A1 真实全链路 L2 测试入常规门禁:tests/test_l2_real_workflow.py(1000 行合成 seed42,mock_mode=false 全 18 步,n_trials=6,LLM 桩替换零真实网络,结构性断言 17 artifact/信封 schema/特征数单调不增/模型与 xlsx 产物)
+2. A2 压测独立脚本 tests/stress_run.py(pytest 不收集,逐步计时+峰值内存,临时沙箱成功即清理):20 万行 seed42、n_trials=20 全链路 exit 0,合计 29.38s、峰值 369MB,耗时前三 bayes_search 7.63s/iv_decay_stats 2.75s/pre_model_importance 2.57s,结果登记 确定性节点list.md
+3. B 幂等补测 12 例:11 工具同输入重跑 results/summary 逐位一致(产出文件附加字节断言;final_report xlsx 剔除内嵌创建时间成员后逐 zip 成员比对)+调度 done 后重复 advance no-op(artifacts 字节不变);未发现幂等性问题
+4. C 边界补测 11 例:bayes/model_train 全缺失列/常量列/单月各 3 例、iv 标签全 0/单月 2 例、data_clean 与 data_join 全缺失/常量列透传、data_join 标签全 0;全部优雅退化,未发现 bug
+5. 全量门禁 pytest tests/ -q 397 例通过;纯测试迭代不涉高危备份;「步骤重跑语义:待定义」占位不动
+
 # 占位未定义项
 
 - 步骤重跑语义:待定义

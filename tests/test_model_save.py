@@ -99,6 +99,17 @@ def test_final_var_select_missing(sandbox, envelope):
         model_save({}, RUN)
 
 
+def test_idempotent_rerun(sandbox, envelope):
+    """幂等:同输入连续执行两次,results/summary 一致,模型文件字节不变"""
+    path = _make_model(sandbox)
+    _setup(sandbox, envelope)
+    r1, s1 = model_save({}, RUN)
+    before = path.read_bytes()
+    r2, s2 = model_save({}, RUN)
+    assert (r1, s1) == (r2, s2)
+    assert path.read_bytes() == before
+
+
 def _cli(cfg_path, sandbox):
     return subprocess.run(
         [sys.executable, str(ROOT / "tools" / "model_save.py"), "--config", cfg_path, "--run-id", RUN],

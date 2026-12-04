@@ -179,6 +179,18 @@ def test_bad_date_value(sandbox, envelope):
         clean(cfg, RUN)
 
 
+def test_idempotent_rerun(sandbox, envelope):
+    """重跑幂等:同输入两次清洗 results/summary 逐位一致,清洗 csv 字节一致"""
+    cfg = _setup(sandbox, envelope)
+    r1, s1 = clean(cfg, RUN)
+    x_first = (sandbox / "data" / f"{RUN}_X_Cleanedx1.csv").read_bytes()
+    y_first = (sandbox / "data" / f"{RUN}_Y_Cleaned.csv").read_bytes()
+    r2, s2 = clean(cfg, RUN)
+    assert r1 == r2 and s1 == s2
+    assert (sandbox / "data" / f"{RUN}_X_Cleanedx1.csv").read_bytes() == x_first
+    assert (sandbox / "data" / f"{RUN}_Y_Cleaned.csv").read_bytes() == y_first
+
+
 def _cli(sandbox, cfg_path):
     """CLI 直调真实脚本,cwd=沙箱,返回 (退出码, stdout 单行 JSON)"""
     r = subprocess.run(
@@ -210,3 +222,20 @@ def test_cli_error_envelope(sandbox, envelope, cfg):
     assert s["out"] == f"errors/{RUN}_pre_join_clean.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["hint"] and env["results"] == {}
+
+
+def test_all_nan_and_constant_passthrough(sandbox, envelope):
+    """AGENTS 8.1 边界:全缺失列 f_nan 与单一值列 f_const(不命中任何规则)→ 原样透传,
+    命中数不变,special_to_nan 仍为 5"""
+    roles = X1_ROLES + _roles("x1", [("f_nan", "feature", "f_nan"),
+                                     ("f_const", "feature", "f_const")]) + Y_ROLES
+    cfg = _setup(sandbox, envelope, roles=roles)
+    lines = X1_CSV.splitlines()
+    wide = lines[0] + ",f_nan,f_const\n" + "\n".join(ln + ",,5" for ln in lines[1:]) + "\n"
+    _write_csv(sandbox, "x1.csv", wide)
+    results, summary = clean(cfg, RUN)
+    df = _read_out(sandbox, "X_Cleanedx1")
+    assert df["f_nan"].isna().all()
+    assert df["f_const"].tolist() == [5] * 5
+    assert results["files"]["x1"]["rules_hit"] == {"f0": 2, "score": 3}
+    assert summary["special_to_nan"] == 5

@@ -158,6 +158,22 @@ def test_oot_null(sandbox, envelope):
     assert _sheet_rows(path, 7)[1]["B"] == "null"
 
 
+def _zip_members(path):
+    """解包 xlsx 全部成员字节;剔除 docProps/core.xml(xlsxwriter 内嵌创建时间,跨秒重跑必变)"""
+    with zipfile.ZipFile(path) as z:
+        return {n: z.read(n) for n in z.namelist() if n != "docProps/core.xml"}
+
+
+def test_idempotent_rerun(sandbox, envelope):
+    """幂等:同输入连续执行两次,results/summary 一致,xlsx 内容成员字节一致(创建时间除外)"""
+    envelope("model_train_eval", _results())
+    r1, s1 = final_report({}, RUN)
+    before = _zip_members(sandbox / r1["xlsx_path"])
+    r2, s2 = final_report({}, RUN)
+    assert (r1, s1) == (r2, s2)
+    assert _zip_members(sandbox / r2["xlsx_path"]) == before
+
+
 def _cli(cfg_path, sandbox):
     return subprocess.run(
         [sys.executable, str(ROOT / "tools" / "final_report.py"), "--config", cfg_path, "--run-id", RUN],

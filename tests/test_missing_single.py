@@ -97,6 +97,14 @@ def test_no_features(sandbox, envelope):
     assert results == {"features": []} and summary == {"features": 0}
 
 
+def test_idempotent_rerun(sandbox, envelope):
+    """重跑幂等:同输入连续执行两次,results/summary 逐位一致"""
+    cfg = _setup(sandbox, envelope)
+    r1, s1 = missing_single(cfg, RUN)
+    r2, s2 = missing_single(cfg, RUN)
+    assert r1 == r2 and s1 == s2
+
+
 def test_cli_success(sandbox, envelope, cfg):
     """CLI 成功:exit 0,信封 schema 齐全,本步无 config 入参 params 为空"""
     _setup(sandbox, envelope)

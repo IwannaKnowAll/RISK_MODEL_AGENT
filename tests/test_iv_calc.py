@@ -169,6 +169,14 @@ def test_join_envelope_missing(sandbox, envelope):
         iv_calc(_cfg(), RUN)
 
 
+def test_idempotent_rerun(sandbox, envelope):
+    """重跑幂等:同输入连续执行两次,results/summary 逐位一致"""
+    _setup(sandbox, envelope)
+    r1, s1 = iv_calc(_cfg(), RUN)
+    r2, s2 = iv_calc(_cfg(), RUN)
+    assert r1 == r2 and s1 == s2
+
+
 def test_cli_success(sandbox, envelope, cfg):
     """CLI 成功:exit 0,信封 schema 齐全,params 记录 binning 与 target_col 入参"""
     _setup(sandbox, envelope)
@@ -199,3 +207,32 @@ def test_cli_missing_param(sandbox, envelope, cfg):
     assert s["status"] == "error" and s["out"] == f"errors/{RUN}_iv_decay_stats.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "missing_param"
+
+
+def test_label_all_zero(sandbox, envelope):
+    """AGENTS 8.1 边界:标签全 0 无明文口径,按占比 floor 1e-6(SMOOTH)优雅退化做结构性断言:
+    不报错、各箱 bad=0、三口径 IV 有限且>=0、衰减率有限或 null+warning"""
+    lines = WIDE_CSV.splitlines()
+    wide = lines[0] + "\n" + "\n".join(
+        ",".join([p[0], p[1], "0"] + p[3:]) for p in (ln.split(",") for ln in lines[1:])) + "\n"
+    _setup(sandbox, envelope, wide=wide)
+    results, summary = iv_calc(_cfg(), RUN)
+    assert summary["features"] == 3
+    for r in results["features"]:
+        assert all(b["bad"] == 0 for b in r["bins"])
+        for k in ("iv_train_test", "iv_oot", "iv_total"):
+            assert math.isfinite(r[k]) and r[k] >= 0
+        d = r["iv_decay_rate"]
+        assert d is None or math.isfinite(d)
+        if d is None:
+            assert r["feature"] in results["warnings"]
+
+
+def test_single_month(sandbox, envelope):
+    """AGENTS 8.1 边界:单月数据(前 4 行全 base 202512)→ oot 空集 → iv_oot=0、衰减率=−1,不报错"""
+    single = "\n".join(WIDE_CSV.splitlines()[:5]) + "\n"
+    _setup(sandbox, envelope, wide=single)
+    results, _ = iv_calc(_cfg(), RUN)
+    r = _row(results, "f1")
+    assert r["iv_oot"] == pytest.approx(0.0, abs=1e-6)
+    assert r["iv_decay_rate"] == pytest.approx(-1.0, abs=1e-6)

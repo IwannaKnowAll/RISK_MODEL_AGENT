@@ -184,6 +184,14 @@ def test_join_envelope_missing(sandbox, envelope):
         psi_calc(_cfg(), RUN)
 
 
+def test_idempotent_rerun(sandbox, envelope):
+    """重跑幂等:同输入连续执行两次,results/summary 逐位一致"""
+    _setup(sandbox, envelope)
+    r1, s1 = psi_calc(_cfg(), RUN)
+    r2, s2 = psi_calc(_cfg(), RUN)
+    assert r1 == r2 and s1 == s2
+
+
 def test_cli_success(sandbox, envelope, cfg):
     """CLI 成功:exit 0,信封 schema 齐全,params 记录 psi_bins 与 month_col 入参"""
     _setup(sandbox, envelope)
