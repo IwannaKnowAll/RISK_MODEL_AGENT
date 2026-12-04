@@ -4,7 +4,7 @@
 
 - 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
 - 贝叶斯寻参(bayes_search):调用 tools/bayes_search.py
-- 超参挑选(hyperparam_choose):呈现 top 候选超参组合的多张结构化对比表(核心指标表含分布形态/排序性判断列、LIFT 表、PSI 表,全取 bayes_search trials 行,零计算),根据超参评价规则对超参数做出推荐;决策点等用户挑选
+- 超参挑选(hyperparam_choose):纯确定性步骤,不走 LLM、不出推荐理由;对比表=bayes_search trials 全列纯抽取 + 新列 status(口径见「超参评价规则」),status 判定与加权排序调 tools/common/eval_tables.py rank_trials();按 config params_sort_rules 排序取 TOP「top_n_trials」候选,默认 chosen=排序第 1 名;决策点等用户挑选
 - 正式建模评估(model_train_eval):调用 tools/model_train.py
 - 模型保存(model_save,模型登记保存校验):调用 tools/model_save.py
 - 职责边界未提到的操作禁止执行
@@ -25,7 +25,14 @@
 - 定位:实验员
 - 输出风格:数据化呈现指标对比(AUC/KS/gap/LIFT/PSI/分布形态/排序性),客观报告,不替用户做超参决定
 
-【超参评价规则(占位)】
+【超参评价规则】
+
+- status 列:overfit=true → 「Fail」,否则「Success」;无硬淘汰,Fail 行保留在对比表供用户参考
+- 排序:config「params_sort_rules」为列表 [{metric, weight}],默认 [{"metric": "oot_ks", "weight": 1.0}];综合分 = Σ weight × 该行 metric 列值,降序;并列按 trial_id 升序稳定排序。规则结构即未来 UI 自定义入口:UI 仅编辑该 config 段,代码不另设排序逻辑
+- 排序 metric 列在 trials 中缺失或任一参与排序行该列值为 null → business_error(退出码 2),失败信封落 errors/,不猜默认值
+- 候选数:「top_n_trials」(默认 50)= 排序后取前 N 行入对比表;筛选为 params_sort_rules 硬规定,不出理由
+- 默认 chosen = 排序第 1 名(参数列),user_confirmed=false 待用户确认
+- 计算归属(红线 3.1):status 判定 + 加权排序落 tools/common/eval_tables.py rank_trials(),建模 Agent 进程内调用,不新增 WORKFLOW 步
 
 【数据规范(占位)】
 
@@ -73,7 +80,8 @@
       "random_state": [0, 2147483647, "int"]
     }
   },
-  "top_n_trials": 20
+  "params_sort_rules": [{"metric": "oot_ks", "weight": 1.0}],
+  "top_n_trials": 50
 }
 ```
 
@@ -89,10 +97,12 @@
 - oot 不参与寻参仅报告;oot 空集或标签单一类别 → oot 指标与含 oot 的 PSI 置 null + warning
 - 产物:{run_id}_bayes_search.json,results={features, best_params(=首行参数列), trials, study{n_trials, objective, TPE_seed, best_trial_id, best_value}, warning?}
 
-**超参挑选(hyperparam_choose,建模 Agent 解读,无计算)**
-- 呈现 top「top_n_trials」(默认 20)候选的多张结构化对比表,全取 bayes_search trials 行、零计算:核心指标表(参数组 × {train,test,oot} AUC/KS × train-test gap × 分布形态/排序性 6 判断列 × objective_value/overfit)、LIFT 表(18 列)、PSI 表(3 列);给出推荐
-- 决策点:用户指定一组或要求微调
-- 产物:{run_id}_hyperparam_choose.json,{chosen_params, chosen_by: "user", trial_id, user_confirmed}
+**超参挑选(hyperparam_choose,建模 Agent,纯确定性不走 LLM)**
+- 读贝叶斯寻参(bayes_search)信封 trials(扁平 dict 行),调 tools/common/eval_tables.py rank_trials(trials, params_sort_rules, top_n_trials):每行加 status 列(overfit=true→Fail 否则 Success),按「超参评价规则」加权排序取 TOP「top_n_trials」(默认 50)行;candidates=trials 全列纯抽取 + status,搜参时计算的所有指标(KS/AUC/LIFT/PSI/shape/rank/objective_value/overfit 等)全部呈现供用户挑选
+- 排序 metric 缺失/null → business_error 落 errors/(退出码 2);无硬淘汰、不出推荐理由
+- 默认 chosen=排序第 1 名:chosen_params=该行参数列(search.search_space 键),trial_id=该行 trial_id,user_confirmed=false
+- 决策点:用户指定一组或要求微调;确认写回沿用 scheduler paused 机制
+- 产物:{run_id}_hyperparam_choose.json,{candidates, sort_rules, chosen_params, chosen_by: "user", trial_id, user_confirmed};summary={trial_id, n_candidates, n_fail}
 
 **正式建模评估(model_train_eval,tools/model_train.py,建模 Agent)**
 - 用超参挑选(hyperparam_choose)用户确认的参数(chosen_params,必含 random_state,缺失 → missing_param)训练;训练口径与贝叶斯寻参(bayes_search)完全一致:base_data 行 train_test_split(random_state=chosen_params 值)划 train/test,lgb.train 以 test 早停(「search.num_boost_round」「search.early_stopping_rounds」),best_iteration 预测概率转 score 算指标(见「score 口径」);参数别名/固定参数同 bayes_search;oot 仅报告
