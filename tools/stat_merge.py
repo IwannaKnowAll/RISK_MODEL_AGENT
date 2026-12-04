@@ -3,7 +3,8 @@
 # 口径见 AGENT/stats_agent.md「步骤详细口径」
 # merge 已实现:三统计信封剔明细列后按 file_name+feature 合并;集合一致性校验(2026-12-03 裁决):
 # 三表 (file_name, feature) 集合必须完全一致,不一致 → invalid_data(退出码 4),不做静默 null 兜底
-# complete 仍为 stub(第 12 项实现)
+# complete 已实现(第 12 项):簇号/gain 并入宽表,剔除指标填 null;严格集合校验(2026-12-04 裁决):
+# 两上游 feature 集合须一致且等于初筛存活集合,不一致 → invalid_data(退出码 4)
 import argparse
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[0]))  # tools/ 入 path,
 import pandas as pd
 
 from common.artifact import InvalidDataError, cli_main, read_latest
+from common.io_utils import load_table
 
 TOOL = "tools/stat_merge.py"
 
@@ -47,9 +49,33 @@ def stat_merge(cfg, run_id):
 
 
 def stat_complete(cfg, run_id):
-    """簇号/gain 并入统计量宽表,被规则初筛剔除指标填 null。
-    返回 (results, summary)。待实现"""
-    raise NotImplementedError("stat_merge 统计量宽表补齐待实现")
+    """簇号/gain 并入统计量宽表,被规则初筛剔除指标填 null;原地更新宽表 csv。
+    严格集合校验(2026-12-04 裁决):两上游 feature 集合须一致且等于初筛存活集合;本步零 config 键"""
+    env = read_latest(run_id, "stat_wide_merge")
+    wide = load_table(env["results"]["wide_path"])
+    if "kept" not in wide.columns:
+        raise InvalidDataError("统计宽表缺少 kept 列,规则初筛尚未执行",
+                               "先执行规则初筛(rule_screen,tools/var_screen.py)后再重跑本步")
+    clusters = read_latest(run_id, "correlation_cluster")["results"]["feature_clusters"]
+    importance = read_latest(run_id, "pre_model_importance")["results"]["importance"]
+    cmap = {r["feature"]: r["cluster_id"] for r in clusters}
+    imap = {r["feature"]: r for r in importance}
+    kept = set(wide.loc[wide["kept"].astype(str) == "True", "feature"])
+    for step, s in (("correlation_cluster", set(cmap)), ("pre_model_importance", set(imap))):
+        if s != kept:
+            raise InvalidDataError(
+                f"{step} 指标集合与初筛存活集合不一致,差异 feature: {sorted(s ^ kept)}",
+                "核对相关性聚簇/预模型重要度与规则初筛是否基于同一宽表,重跑不一致的上游步骤后再重跑本步")
+    wide["cluster_id"] = wide["feature"].map(cmap)
+    for col in ("gain", "gain_ratio", "rank"):
+        wide[col] = wide["feature"].map(lambda f, c=col: imap.get(f, {}).get(c))
+    out = env["results"]["wide_path"]
+    wide.to_csv(out, index=False)
+    null_filled = int(wide["cluster_id"].isna().sum())
+    results = {"wide_path": out, "n_rows": len(wide),
+               "added_columns": ["cluster_id", "gain", "gain_ratio", "rank"],
+               "null_filled": null_filled}
+    return results, {"n_rows": len(wide), "null_filled": null_filled}
 
 
 if __name__ == "__main__":

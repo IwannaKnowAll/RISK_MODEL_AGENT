@@ -160,10 +160,4 @@ def test_cli_upstream_missing(sandbox, envelope, cfg):
     assert env["error"]["code"] == "business_error"
 
 
-def test_complete_still_stub(sandbox, envelope, cfg):
-    """complete 相位仍 stub:exit 3,失败信封 status=tool_missing(第 12 项实现)"""
-    _setup(sandbox, envelope)
-    r = _cli(cfg(), sandbox, phase="complete")
-    assert r.returncode == 3
-    s = json.loads(r.stdout.strip())
-    assert s["status"] == "tool_missing" and s["out"] == f"errors/{RUN}_stat_wide_complete.json"
+# complete 相位测试见 tests/test_stat_complete.py
