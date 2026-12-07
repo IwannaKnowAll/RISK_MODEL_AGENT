@@ -41,7 +41,7 @@
 
 **最终报告(final_report,tools/final_report.py,分析 Agent)**
 - 输入:按上游步骤英文名检索正式建模评估(model_train_eval)信封
-- 处理:分 sheet 整合评估表与图(表+图):参数与特征/指标总览/LIFT/PSI/分箱排序(bin_tables)/分布统计(distribution_stats)/score_psi;依赖 xlsxwriter(缺失 → tool_missing,AGENTS.md 6)
+- 处理(裁决 2026-12-07):6 sheet 固定顺序:参数与特征/模型效果/PSI/分箱排序(bin_tables)/分布统计(distribution_stats)/score_psi;「指标总览」更名「模型效果」并弃指标长列表,原 LIFT sheet 删除;模型效果=纯表两模块,零计算纯抽取 model_train_eval 信封:模块1 整体效果=effect_overall(test+oot 合并)单行表,模块2 逐月效果=effect_monthly(Total 行+逐月行);其余 sheet 表+图口径不变;依赖 xlsxwriter(缺失 → tool_missing,AGENTS.md 6)
 - 产物:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx
 - LLM 解读=临时分析:用户请求驱动,可新建 tools/ 函数承载计算(数值仍出自 tools/),结论不落库,输出固定标注「仅临时分析，结论仅作参考」(AGENTS.md 3.1 例外)
 

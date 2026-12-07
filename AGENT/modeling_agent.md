@@ -109,8 +109,9 @@
 - 训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path,交模型保存(model_save)登记保存校验
 - 评估指标口径对齐 bayes_search trials 行(裁决 2026-12-04):importance_features(gain>0 变量个数)+ n_trees(=best_iteration)+ {train,test,oot}_ks/_auc + LIFT 18 列(「search.lift_points」)+ PSI 3 列(train 分数等频「binning.psi_bins」箱边界)+ {train,test,oot}_shape/_rank 6 判断列;KS/AUC/LIFT/PSI 统一在 score 上计算(见「score 口径」);无 trial_id/objective_value/overfit
 - bin_tables{train,test,oot}:各群体 score 升序等频「binning.eval_bins」(默认 10)箱表(箱、区间、样本、坏数、坏率、累计占比、lift);distribution_stats:三群体分位数(q_low/q_high)/跨度/偏度/单一整数分最大堆积占比/shape 与 rank 标签(口径见「score 口径」);score_psi(base 全体分数 vs oot,base 分数等频「binning.psi_bins」箱)
+- 模型效果表(裁决 2026-12-07,最终报告「模型效果」sheet 数据源,报告步零计算纯抽取):effect_overall=test+oot 合并一群体,字段 {total, bad, bad_rate, ks, auc, lift_*};effect_monthly=全量行(train+test+oot)按 data.month_col 分组,Total 行+逐月行(month 升序),字段=month+同 effect_overall;LIFT 分位点复用「search.lift_points」,单尾 k 口径同 trials(见「score 口径」),KS/AUC 传 −score;不放 importance_features/n_trees(模型级常量);计算向量化(一次全局排序+groupby 聚合),禁逐月循环切片重算;群体标签单一类别 → 该行 KS/AUC/LIFT 置 null,total/bad/bad_rate 正常输出;oot 空集 → effect_overall 退化为 test 群体;month 列缺失 → invalid_data(退出码 4)
 - oot 空集或标签单一类别 → oot 指标、含 oot 的 PSI、bin_tables.oot、distribution_stats.oot、score_psi 置 null 附 warning,正常落库
-- 产物:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, bin_tables, distribution_stats, score_psi, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
+- 产物:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, bin_tables, distribution_stats, score_psi, effect_overall, effect_monthly, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
 
 **模型保存(model_save,tools/model_save.py,建模 Agent)——模型登记保存校验**
 - 模型文件由正式建模评估(model_train_eval)训练后落盘,本步不重复保存,只做登记保存校验:读上游信封 model_path,校验文件存在 + lgb.Booster 可加载 + 特征名与指标终筛(final_var_select)selected 一致;任一失败 → business_error,hint 提示重跑 model_train_eval
