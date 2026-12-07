@@ -2,11 +2,14 @@
 # server.py — Web 前端 server 层(FastAPI + uvicorn,浏览器原生 HTML,零 CDN)
 # 用法:python server.py(固定 127.0.0.1:8000)
 # 信封即状态唯一事实源:状态判定复用 agents/scheduler.locate_next,零新增状态存储
-# T1 范围:只读端点(/api/runs、/api/runs/{id}/steps、/api/fs/tree、/api/fs/preview)+ 静态托管
+# T1:只读端点+静态托管;T3:起 run + 流式对话(SSE)
 import json
 import os
+import queue
 import re
+import shutil
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -16,10 +19,13 @@ os.chdir(ROOT)
 sys.path.insert(0, str(ROOT / "tools"))
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Body, FastAPI, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
 
-from agents.scheduler import WORKFLOW, locate_next, _read_envelope, _step_done
+from agents.scheduler import WORKFLOW, advance, locate_next, _read_envelope, _step_done
+from agents.llm_client import LLM_config
+from agents.main_agent import build_main_agent
+from tools.common.io_utils import new_run_id
 
 #============== 步骤中文名映射(AGENTS.md 2.4 注册表镜像,同源改则同改) ===============
 
@@ -58,13 +64,15 @@ RUN_ID_RE = re.compile(r"^(\d{8}_\d{6})_")  # run_id 格式 YYYYMMDD_HHMMSS(协�
 
 
 def _scan_run_ids():
-    """扫描 artifacts/ 与 errors/ 信封文件名,按 run_id 归组,倒序返回"""
+    """扫描 run 级 config 与 artifacts/、errors/ 信封文件名,按 run_id 归组,倒序返回。
+    config/runs 为 run 存在事实源(起 run 即复制):新 run 信封落库前即可见"""
     ids = set()
-    for d in ("artifacts", "errors"):
+    for d, pat in (("config/runs", re.compile(r"^(\d{8}_\d{6})\.json$")),
+                   ("artifacts", RUN_ID_RE), ("errors", RUN_ID_RE)):
         p = ROOT / d
         if p.exists():
             for f in p.glob("*.json"):
-                m = RUN_ID_RE.match(f.name)
+                m = pat.match(f.name)
                 if m:
                     ids.add(m.group(1))
     return sorted(ids, reverse=True)
@@ -107,6 +115,12 @@ def index():
     return FileResponse(ROOT / "webui" / "index.html", media_type="text/html")
 
 
+@app.get("/api/step_labels")
+def step_labels():
+    """步骤英文名→「中文名(英文名)」映射(前端步骤指代统一口径,AGENTS 2.2)"""
+    return {k: step_label(k) for k in STEP_CN}
+
+
 @app.get("/api/runs")
 def list_runs():
     """run 列表:run_id、当前步骤「中文名(英文名)」、状态(进行中/待确认/失败/完成)"""
@@ -122,8 +136,7 @@ def run_steps(run_id: str):
     """单 run 步骤级信封浏览:注册表序 19 步,信封全字段透传;
     规则初筛(fst_var_select)特例:完成判定=stat_wide_merge 信封 results.waterfall,
     决策门=analysis_fst_var_select 信封 user_confirmed(与 locate_next 同口径)"""
-    if not RUN_ID_RE.match(run_id + "_"):
-        raise HTTPException(status_code=400, detail=f"非法 run_id:{run_id}(格式 YYYYMMDD_HHMMSS)")
+    _check_run_id(run_id)
     steps = []
     for s in WORKFLOW:
         step = s["step"]
@@ -147,6 +160,126 @@ def run_steps(run_id: str):
             item["user_confirmed"] = bool(env and (env.get("results") or {}).get("user_confirmed", False))
         steps.append(item)
     return {"run_id": run_id, "locate": locate_next(run_id), "steps": steps}
+
+
+#============== 起 run 与流式对话(T3) ===============
+
+def _check_run_id(run_id):
+    """run_id 格式校验(协议 5.4:YYYYMMDD_HHMMSS)"""
+    if not RUN_ID_RE.match(run_id + "_"):
+        raise HTTPException(status_code=400, detail=f"非法 run_id:{run_id}(格式 YYYYMMDD_HHMMSS)")
+
+
+class RunSession:
+    """单 run 会话:主 Agent 实例+对话历史+入参登记;lock 保证同 run 串行推进"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.bot = None          # 懒装配(首次对话时)
+        self.messages = []       # bot 对话历史(含状态机状态注记)
+        self.display = []        # 前端展示历史(用户原始 query/助手全文)
+        self.step_params = {}    # {步骤英文名: 额外入参},与 main.py 同口径
+
+
+_sessions = {}
+_sessions_lock = threading.Lock()
+
+
+def _get_session(run_id):
+    with _sessions_lock:
+        if run_id not in _sessions:
+            _sessions[run_id] = RunSession()
+        return _sessions[run_id]
+
+
+@app.post("/api/runs")
+def create_run():
+    """起新 run:生成 run_id,复制 default_config.json 为 run 级 config(与 main.py 同机制)"""
+    run_id = new_run_id()
+    run_cfg = ROOT / "config" / "runs" / f"{run_id}.json"
+    run_cfg.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "config" / "default_config.json", run_cfg)
+    return {"run_id": run_id, "config": str(run_cfg.relative_to(ROOT))}
+
+
+@app.get("/api/runs/{run_id}/chat")
+def chat_history(run_id: str):
+    """对话展示历史(run 切换/刷新恢复用);busy=本 run 是否正在推进"""
+    _check_run_id(run_id)
+    sess = _get_session(run_id)
+    return {"run_id": run_id, "messages": sess.display, "busy": sess.lock.locked()}
+
+
+def _msg_text(msg):
+    """取消息文本:content 为 str 或多模态分片列表(与 llm_client.call_llm 同口径)"""
+    content = msg.get("content", "")
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return content
+
+
+def _sse(evt):
+    """SSE 帧:单行 JSON 载荷"""
+    return "data: " + json.dumps(evt, ensure_ascii=False) + "\n\n"
+
+
+def _chat_turn(sess, run_id, query, q):
+    """对话轮工作线程:advance 确定性推进 → bot.run 流式生成 → 相邻 yield 差量入队。
+    与 main.py chat 同口径:JSON 对象输入视为入参登记;状态机状态随用户消息附上"""
+    try:
+        try:
+            p = json.loads(query)
+        except json.JSONDecodeError:
+            p = None
+        if isinstance(p, dict):
+            sess.step_params.update(p)
+        state = advance(run_id, step_params=sess.step_params)
+        q.put({"type": "state", "state": state})
+        sess.messages.append({"role": "user",
+                              "content": f"[run_id={run_id}] {query}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
+        sess.display.append({"role": "user", "content": query})
+        prev = ""
+        response = []
+        for response in sess.bot.run(sess.messages):
+            cur = _msg_text(response[-1])
+            delta = cur[len(prev):] if cur.startswith(prev) else cur
+            prev = cur
+            if delta:
+                q.put({"type": "token", "delta": delta})
+        sess.messages.extend(response)
+        sess.display.append({"role": "assistant", "content": prev})
+        q.put({"type": "done"})
+    except Exception as e:
+        q.put({"type": "error", "message": str(e)})
+    finally:
+        sess.lock.release()
+        q.put(None)  # 结束哨兵
+
+
+@app.post("/api/runs/{run_id}/chat")
+def chat(run_id: str, query: str = Body(..., embed=True)):
+    """流式对话(SSE):state→token*→done/error;同 run 串行,推进中返回 409"""
+    _check_run_id(run_id)
+    if not (ROOT / "config" / "runs" / f"{run_id}.json").exists():
+        raise HTTPException(status_code=404, detail=f"run 级 config 不存在:config/runs/{run_id}.json,先起 run 或核对 run_id")
+    if not LLM_config["api_key"]:
+        raise HTTPException(status_code=400, detail="缺少环境变量 DEEPSEEK_API_KEY,设置后重启 server")
+    sess = _get_session(run_id)
+    if not sess.lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")
+    if sess.bot is None:
+        sess.bot = build_main_agent(LLM_config)
+    q = queue.Queue()
+    threading.Thread(target=_chat_turn, args=(sess, run_id, query, q), daemon=True).start()
+
+    def gen():
+        while True:
+            evt = q.get()
+            if evt is None:
+                break
+            yield _sse(evt)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
 
 
 #============== 资源管理器与文件预览 ===============

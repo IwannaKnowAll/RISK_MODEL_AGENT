@@ -31,8 +31,16 @@ button:disabled { color: var(--muted); cursor: not-allowed; border-color: var(--
 select { font: inherit; max-width: 100%; }
 .spacer { flex: 1; }
 
-/* ============ CHAT 列(T3 接入流式对话) ============ */
+/* ============ CHAT 列 ============ */
 #chat-messages { padding: 8px; }
+.msg { margin-bottom: 10px; max-width: 96%; }
+.msg-role { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.msg-body { padding: 6px 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
+.msg-user .msg-body { background: #dce9fb; }
+.msg-assistant .msg-body { background: var(--bg); border: 1px solid var(--border); }
+.msg-system { font-size: 12px; color: var(--muted); padding: 2px 4px; }
+.msg-error { font-size: 12px; color: var(--danger); padding: 2px 4px; }
+.msg-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
 #chat-input-row { flex: none; display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
 #chat-input { flex: 1; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 3px; }
 .placeholder { color: var(--muted); padding: 16px; }
@@ -83,17 +91,18 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 </head>
 <body>
 <div id="app">
-  <!-- CHAT 列:run 切换入口在顶部;消息流与输入 T3 接入 -->
+  <!-- CHAT 列:run 切换入口在顶部;消息流 token 级增量渲染 -->
   <div id="chat" class="col">
     <div class="col-head">
       <span>对话</span>
       <select id="run-select" title="run 切换入口"></select>
+      <button id="run-new" title="起新 run(复制 default_config)">新建</button>
     </div>
     <div id="chat-messages" class="col-body">
-      <div class="placeholder">流式对话待接入(T3)</div>
+      <div class="placeholder">选择或新建 run 开始对话</div>
     </div>
     <div id="chat-input-row">
-      <input id="chat-input" placeholder="输入消息(T3 接入)" disabled>
+      <input id="chat-input" placeholder="输入消息;JSON 对象视为步骤入参登记" disabled>
       <button id="chat-send" disabled>发送</button>
     </div>
   </div>
@@ -397,7 +406,13 @@ function jsonNode(val, key, depth) {
   return line;
 }
 
-/* ============ run 切换入口(CHAT 顶部;对话语义 T3 接入) ============ */
+/* ============ run 切换与流式对话 ============ */
+let stepLabels = {}; // 英文名→「中文名(英文名)」,server 单源(/api/step_labels)
+async function loadStepLabels() {
+  stepLabels = await (await fetch("/api/step_labels")).json();
+}
+function stepLabel(step) { return stepLabels[step] || step; }
+
 async function refreshRuns() {
   const resp = await fetch("/api/runs");
   const data = await resp.json();
@@ -415,10 +430,140 @@ async function refreshRuns() {
   }
   if (store.runId) sel.value = store.runId;
 }
-$("run-select").addEventListener("change", (e) => { store.runId = e.target.value || null; });
+
+/* 消息渲染:用户/助手气泡 + 状态机系统行 + 错误行 */
+function addMsg(role, text, cls) {
+  const box = $("chat-messages");
+  const ph = box.querySelector(".placeholder");
+  if (ph) ph.remove();
+  const wrap = document.createElement("div");
+  wrap.className = "msg msg-" + (cls || role);
+  if (role === "user" || role === "assistant") {
+    const r = document.createElement("div");
+    r.className = "msg-role";
+    r.textContent = role === "user" ? "用户" : "AGENT";
+    wrap.appendChild(r);
+  }
+  const body = document.createElement("div");
+  body.className = "msg-body";
+  body.textContent = text;
+  wrap.appendChild(body);
+  box.appendChild(wrap);
+  box.scrollTop = box.scrollHeight;
+  return body;
+}
+function addLine(text, cls) {
+  const box = $("chat-messages");
+  const d = document.createElement("div");
+  d.className = cls;
+  d.textContent = text;
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+  return d;
+}
+
+function setChatEnabled(enabled) {
+  $("chat-input").disabled = !enabled;
+  $("chat-send").disabled = !enabled;
+}
+
+/* run 切换:拉展示历史恢复消息流 */
+async function switchRun(runId) {
+  store.runId = runId || null;
+  const box = $("chat-messages");
+  box.innerHTML = "";
+  setChatEnabled(false);
+  if (!runId) {
+    box.innerHTML = '<div class="placeholder">选择或新建 run 开始对话</div>';
+    return;
+  }
+  const data = await (await fetch("/api/runs/" + runId + "/chat")).json();
+  for (const m of data.messages) addMsg(m.role, m.content);
+  if (!data.messages.length) box.innerHTML = '<div class="placeholder">暂无对话,输入消息开始</div>';
+  setChatEnabled(!data.busy);
+}
+$("run-select").addEventListener("change", (e) => switchRun(e.target.value));
+$("run-new").addEventListener("click", async () => {
+  const resp = await fetch("/api/runs", { method: "POST" });
+  const data = await resp.json();
+  store.runId = data.run_id;
+  await refreshRuns();
+  $("run-select").value = data.run_id;
+  await switchRun(data.run_id);
+  addLine("已起新 run:" + data.run_id + "(run 级 config 已复制)", "msg-system");
+});
+
+/* 发送:POST /chat SSE,token 级增量渲染;记 t_send/t_first_token */
+async function sendChat() {
+  const query = $("chat-input").value.trim();
+  if (!query || !store.runId || store.streaming) return;
+  $("chat-input").value = "";
+  store.streaming = true;
+  setChatEnabled(false);
+  addMsg("user", query);
+  const tSend = performance.now();
+  let tFirst = null;
+  let body = null; // 当前助手气泡
+  try {
+    const resp = await fetch("/api/runs/" + store.runId + "/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query }),
+    });
+    if (!resp.ok) {
+      const err = await resp.json();
+      addLine("对话失败:" + (err.detail || resp.status), "msg-error");
+      return;
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buf = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const frame = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        const line = frame.split("\n").find((l) => l.startsWith("data: "));
+        if (!line) continue;
+        const evt = JSON.parse(line.slice(6));
+        if (evt.type === "state") {
+          const s = evt.state;
+          addLine("状态机:" + s.state + (s.step ? " · " + stepLabel(s.step) : ""), "msg-system");
+        } else if (evt.type === "token") {
+          if (tFirst === null) tFirst = performance.now();
+          if (!body) body = addMsg("assistant", "");
+          body.textContent += evt.delta;
+          $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
+        } else if (evt.type === "done") {
+          if (body && tFirst !== null) {
+            const meta = document.createElement("div");
+            meta.className = "msg-meta";
+            meta.textContent = "首字符时延 " + Math.round(tFirst - tSend) + " ms";
+            body.parentElement.appendChild(meta);
+          }
+        } else if (evt.type === "error") {
+          addLine("本轮出错:" + evt.message, "msg-error");
+        }
+      }
+    }
+  } catch (e) {
+    addLine("连接中断:" + e.message + "(本轮服务端仍在推进,可切换 run 后切回恢复历史)", "msg-error");
+  } finally {
+    store.streaming = false;
+    setChatEnabled(true);
+    refreshRuns();
+    refreshTree(); // 新产物落库后目录树可见
+  }
+}
+$("chat-send").addEventListener("click", sendChat);
+$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendChat(); });
 
 /* ============ 初始化 ============ */
 initWidths();
+loadStepLabels();
 refreshTree();
 refreshRuns();
 </script>
