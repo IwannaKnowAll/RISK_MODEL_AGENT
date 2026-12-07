@@ -40,7 +40,7 @@ def _update_cfg(**data_updates):
 
 
 def test_l2_mock_end_to_end(sandbox):
-    """全链路 Mock 闭环:data_peek 逐文件 → 四决策点确认 → done,17 步骤信封 + 1 分析文件 + 模型文件"""
+    """全链路 Mock 闭环:data_peek 逐文件 → 四决策点确认 → done,18 步骤信封 + 1 分析文件 + 模型文件"""
     # 起 run:default_config 全量复制 + mock_mode 开关 + 合成数据登记
     from tools.mocks.gen_synth_data import generate
     paths = generate()
@@ -91,9 +91,9 @@ def test_l2_mock_end_to_end(sandbox):
     r = advance(RUN, config=CFG)
     assert r["state"] == "done"
 
-    # 断言 1:artifact 全生成(18 步减规则初筛 fst_var_select 无自身信封 = 17,另加初筛前置分析文件 = 18)
+    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛前置分析文件 = 19)
     files = sorted(Path("artifacts").glob(f"{RUN}_*.json"))
-    assert len(files) == 18
+    assert len(files) == 19
     assert {f.stem.removeprefix(f"{RUN}_") for f in files} == (
         {s["step"] for s in WORKFLOW} - {"fst_var_select"} | {"analysis_fst_var_select"})
 

@@ -51,7 +51,7 @@ def test_fst_var_select_special_case(envelope):
 
 
 def test_locate_all_done(envelope):
-    """18 步全完成(fst_var_select 由 waterfall 特判)→ done"""
+    """19 步全完成(fst_var_select 由 waterfall 特判)→ done"""
     for s in WORKFLOW:
         if s["step"] == "fst_var_select":
             continue
@@ -82,7 +82,7 @@ def test_advance_paused_no_execution(envelope):
 
 
 def test_advance_done_noop(sandbox, envelope):
-    """done 空转:18 步全完成后 advance 两次均返回 done 且 executed==[],artifacts 全部文件字节不变"""
+    """done 空转:19 步全完成后 advance 两次均返回 done 且 executed==[],artifacts 全部文件字节不变"""
     for s in WORKFLOW:
         if s["step"] == "fst_var_select":
             continue
