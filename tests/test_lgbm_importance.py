@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 # tests/test_lgbm_importance.py — L1 金样本:预模型重要度(pre_model_importance)真实实现 tools/lgbm_importance.py
-# 金样本为手工构造合成宽表(AGENTS.md 8.2):信号特征 gain>0、常量特征 gain=0;gain/AUC/KS 与测试内独立 lgb.train 重训对照
-# 裁决(2026-12-03):oot 空集或标签单一类别 → AUC/KS null+warning;总 gain=0 → gain_ratio 全 0 正常落库
+# 金样本为手工构造合成宽表(AGENTS.md 8.2):信号特征 gain>0、常量特征 gain=0;gain/cv 指标与测试内独立 KFold 重训对照
+# 裁决(2026-12-07):全量宽表 K 折、验证折早停;gain K 折求和归一;gain_pos_folds/fold_inclusion_rate;
+# cv_auc/cv_ks=验证折均值,单一类别折跳过,全部折无效→null+warning;总 gain=0→gain_ratio 全 0 正常落库
 import json
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.metrics import roc_auc_score, roc_curve
+from sklearn.model_selection import KFold
 
 from conftest import ROOT, RUN
 from lgbm_importance import lgbm_importance
@@ -19,12 +21,13 @@ from common.artifact import BusinessError, InvalidDataError
 PARAMS = {"objective": "binary", "metric": "auc", "learning_rate": 0.1, "num_leaves": 4,
           "max_depth": 2, "min_data_in_leaf": 1, "seed": 42, "deterministic": True,
           "verbosity": -1, "num_threads": 1, "num_iterations": 30}
-CFG = {"data": {"target_col": "target"}, "lgbm": {"pre_model_params": PARAMS}}
+KFOLD = {"n_splits": 5, "seed": 42, "early_stopping_rounds": 10}
+CFG = {"data": {"target_col": "target"}, "lgbm": {"pre_model_params": PARAMS, "kfold": KFOLD}}
 FEATS = ["f_signal", "f_const", "f_noise"]
 
 
 def _golden_wide():
-    """80 行:60 base + 20 oot;f_signal 强信号、f_const 常量、f_noise 随机;f_drop 被初筛剔除"""
+    """80 行:60 base + 20 oot(K 折用全量行);f_signal 强信号、f_const 常量、f_noise 随机;f_drop 被初筛剔除"""
     rng = np.random.default_rng(42)
     n = 80
     y = np.tile([0, 1], n // 2)
@@ -51,18 +54,41 @@ def _setup(sandbox, envelope, wide, kept):
     return pd.read_csv(sandbox / joined)
 
 
-def _ref_train(wide, feats, params):
-    """独立重训参照:与工具同参数同数据构造,返回 booster"""
-    is_base = (wide["split"] == "base_data").to_numpy()
-    dtrain = lgb.Dataset(wide.loc[is_base, feats], label=wide.loc[is_base, "target"].to_numpy(dtype=float))
-    return lgb.train(params, dtrain, num_boost_round=params["num_iterations"])
+def _ref_cv(wide, feats, params, kfold):
+    """独立重算参照:同 KFold 划分同参数逐折重训(验证折早停),汇总 gain/正折数,
+    验证折 AUC/KS 用 sklearn 计算后取均值(单一类别折跳过)"""
+    x = wide[feats]
+    y = wide["target"].to_numpy(dtype=float)
+    k = kfold["n_splits"]
+    gains = np.zeros(len(feats))
+    pos = np.zeros(len(feats), dtype=int)
+    aucs, kss = [], []
+    kf = KFold(n_splits=k, shuffle=True, random_state=kfold["seed"])
+    for tr, va in kf.split(x):
+        dtrain = lgb.Dataset(x.iloc[tr], label=y[tr])
+        dvalid = lgb.Dataset(x.iloc[va], label=y[va], reference=dtrain)
+        booster = lgb.train(params, dtrain, num_boost_round=params["num_iterations"],
+                            valid_sets=[dvalid],
+                            callbacks=[lgb.early_stopping(kfold["early_stopping_rounds"], verbose=False)])
+        g = booster.feature_importance(importance_type="gain")
+        gains += g
+        pos += (g > 0).astype(int)
+        if len(np.unique(y[va])) >= 2:
+            pred = booster.predict(x.iloc[va])
+            aucs.append(roc_auc_score(y[va], pred))
+            fpr, tpr, _ = roc_curve(y[va], pred)
+            kss.append(float(np.max(tpr - fpr)))
+    return {"gain": dict(zip(feats, gains)), "pos": dict(zip(feats, pos)),
+            "cv_auc": float(np.mean(aucs)) if aucs else None,
+            "cv_ks": float(np.mean(kss)) if kss else None,
+            "valid_folds": len(aucs)}
 
 
 GOLDEN_KEPT = {"f_signal": True, "f_const": True, "f_noise": True, "f_drop": False}
 
 
 def test_golden_importance(sandbox, envelope):
-    """金样本:仅存活 3 指标出行;信号特征 gain>0 居首、常量 gain=0;占比和=1、rank 连续降序"""
+    """金样本:仅存活 3 指标出行;信号特征 gain>0 居首且全折入模、常量 gain=0;占比和=1、rank 连续降序"""
     _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
     results, summary = lgbm_importance(CFG, RUN)
     rows = results["importance"]
@@ -71,62 +97,64 @@ def test_golden_importance(sandbox, envelope):
     assert {r["feature"] for r in rows} == set(FEATS)
     assert [r["rank"] for r in rows] == [1, 2, 3]
     assert rows[0]["feature"] == "f_signal" and rows[0]["gain"] > 0
+    assert rows[0]["gain_pos_folds"] == KFOLD["n_splits"] and rows[0]["fold_inclusion_rate"] == 1.0
     const = next(r for r in rows if r["feature"] == "f_const")
     assert const["gain"] == 0.0 and const["gain_ratio"] == 0.0
+    assert const["gain_pos_folds"] == 0 and const["fold_inclusion_rate"] == 0.0
     assert sum(r["gain_ratio"] for r in rows) == pytest.approx(1.0, abs=1e-6)
+    for r in rows:
+        assert r["fold_inclusion_rate"] == pytest.approx(r["gain_pos_folds"] / KFOLD["n_splits"])
     assert summary["features"] == 3
-    assert summary["oot_auc"] == results["oot_auc"] and summary["oot_ks"] == results["oot_ks"]
-    assert 0.5 < results["oot_auc"] <= 1.0 and 0.0 < results["oot_ks"] <= 1.0
+    assert summary["cv_auc"] == results["cv_auc"] and summary["cv_ks"] == results["cv_ks"]
+    assert 0.5 < results["cv_auc"] <= 1.0 and 0.0 < results["cv_ks"] <= 1.0
 
 
 def test_gain_crosscheck(sandbox, envelope):
-    """gain 与测试内独立 lgb.train 重训 1e-6 内一致;oot AUC/KS 与 sklearn 对照一致"""
+    """gain/正折数与测试内独立 KFold 重训 1e-6 内一致;cv AUC/KS 与 sklearn 逐折均值对照一致"""
     wide = _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
     results, _ = lgbm_importance(CFG, RUN)
-    booster = _ref_train(wide, FEATS, PARAMS)
-    ref_gain = dict(zip(FEATS, booster.feature_importance(importance_type="gain")))
+    ref = _ref_cv(wide, FEATS, PARAMS, KFOLD)
+    assert ref["valid_folds"] == KFOLD["n_splits"]
     for r in results["importance"]:
-        assert r["gain"] == pytest.approx(float(ref_gain[r["feature"]]), abs=1e-6)
-    is_oot = (wide["split"] == "test_data").to_numpy()
-    pred = booster.predict(wide.loc[is_oot, FEATS])
-    y_oot = wide.loc[is_oot, "target"].to_numpy(dtype=float)
-    fpr, tpr, _ = roc_curve(y_oot, pred)
-    assert results["oot_auc"] == pytest.approx(roc_auc_score(y_oot, pred), abs=1e-6)
-    assert results["oot_ks"] == pytest.approx(float(np.max(tpr - fpr)), abs=1e-6)
+        assert r["gain"] == pytest.approx(float(ref["gain"][r["feature"]]), abs=1e-6)
+        assert r["gain_pos_folds"] == int(ref["pos"][r["feature"]])
+    assert results["cv_auc"] == pytest.approx(ref["cv_auc"], abs=1e-6)
+    assert results["cv_ks"] == pytest.approx(ref["cv_ks"], abs=1e-6)
 
 
 def test_reproducible(sandbox, envelope):
-    """固定 seed/deterministic:同配置重跑两次 results 逐位一致"""
+    """固定 KFold seed 与 lgbm seed/deterministic:同配置重跑两次 results 逐位一致"""
     _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
     r1, s1 = lgbm_importance(CFG, RUN)
     r2, s2 = lgbm_importance(CFG, RUN)
     assert r1 == r2 and s1 == s2
 
 
-def test_oot_empty(sandbox, envelope):
-    """裁决:oot 空集 → AUC/KS null+warning,正常落库"""
+def test_single_class_fold_skipped(sandbox, envelope):
+    """裁决:某验证折标签单一类别 → 该折跳过不计均值,其余折正常;与独立重算均值一致"""
     wide = _golden_wide()
-    wide = wide[wide["split"] == "base_data"].reset_index(drop=True)
-    _setup(sandbox, envelope, wide, GOLDEN_KEPT)
-    results, summary = lgbm_importance(CFG, RUN)
-    assert results["oot_auc"] is None and results["oot_ks"] is None
-    assert "warning" in results
-    assert summary["oot_auc"] is None and summary["oot_ks"] is None
-    assert len(results["importance"]) == 3
-
-
-def test_oot_single_class(sandbox, envelope):
-    """裁决:oot 标签单一类别 → AUC/KS null+warning"""
-    wide = _golden_wide()
-    wide.loc[wide["split"] == "test_data", "target"] = 1.0
-    _setup(sandbox, envelope, wide, GOLDEN_KEPT)
+    kf = KFold(n_splits=KFOLD["n_splits"], shuffle=True, random_state=KFOLD["seed"])
+    _, va_idx = next(iter(kf.split(wide)))
+    wide.loc[va_idx, "target"] = 1.0
+    wide = _setup(sandbox, envelope, wide, GOLDEN_KEPT)
     results, _ = lgbm_importance(CFG, RUN)
-    assert results["oot_auc"] is None and results["oot_ks"] is None
-    assert "warning" in results
+    ref = _ref_cv(wide, FEATS, PARAMS, KFOLD)
+    assert ref["valid_folds"] == KFOLD["n_splits"] - 1
+    assert results["cv_auc"] == pytest.approx(ref["cv_auc"], abs=1e-6)
+    assert results["cv_ks"] == pytest.approx(ref["cv_ks"], abs=1e-6)
+    assert "warning" not in results
+
+
+def test_sample_lt_n_splits(sandbox, envelope):
+    """边界:样本数 < n_splits → invalid_data"""
+    wide = _golden_wide().head(4)
+    _setup(sandbox, envelope, wide, GOLDEN_KEPT)
+    with pytest.raises(InvalidDataError, match="n_splits"):
+        lgbm_importance(CFG, RUN)
 
 
 def test_zero_total_gain(sandbox, envelope):
-    """裁决:特征全常量 → 模型零分裂,总 gain=0 → gain_ratio 全 0、rank 按存活顺序,正常落库"""
+    """裁决:特征全常量 → 模型零分裂,总 gain=0 → gain_ratio 全 0、rank 按存活顺序、正折数全 0,正常落库"""
     wide = _golden_wide()
     wide["f_signal"] = 1.0
     wide["f_noise"] = 2.0
@@ -136,16 +164,18 @@ def test_zero_total_gain(sandbox, envelope):
     assert [r["feature"] for r in rows] == FEATS
     assert [r["rank"] for r in rows] == [1, 2, 3]
     assert all(r["gain"] == 0.0 and r["gain_ratio"] == 0.0 for r in rows)
+    assert all(r["gain_pos_folds"] == 0 and r["fold_inclusion_rate"] == 0.0 for r in rows)
 
 
 def test_label_all_zero(sandbox, envelope):
-    """边界:标签全 0 → 零分裂 gain 全 0;oot 单一类别 → null+warning"""
+    """边界:标签全 0 → 零分裂 gain 全 0;全部验证折单一类别 → cv null+warning"""
     wide = _golden_wide()
     wide["target"] = 0.0
     _setup(sandbox, envelope, wide, GOLDEN_KEPT)
-    results, _ = lgbm_importance(CFG, RUN)
+    results, summary = lgbm_importance(CFG, RUN)
     assert all(r["gain"] == 0.0 for r in results["importance"])
-    assert results["oot_auc"] is None and "warning" in results
+    assert results["cv_auc"] is None and results["cv_ks"] is None and "warning" in results
+    assert summary["cv_auc"] is None and summary["cv_ks"] is None
 
 
 def test_nan_feature(sandbox, envelope):
@@ -162,7 +192,7 @@ def test_missing_params(sandbox, envelope):
     """pre_model_params 缺失 → missing_param"""
     _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
     with pytest.raises(BusinessError) as ei:
-        lgbm_importance({"data": {"target_col": "target"}}, RUN)
+        lgbm_importance({"data": {"target_col": "target"}, "lgbm": {"kfold": KFOLD}}, RUN)
     assert ei.value.code == "missing_param"
 
 
@@ -171,7 +201,7 @@ def test_invalid_params(sandbox, envelope, p):
     """pre_model_params 非 dict/空 → invalid_param"""
     _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
     with pytest.raises(BusinessError) as ei:
-        lgbm_importance({"lgbm": {"pre_model_params": p}}, RUN)
+        lgbm_importance({"lgbm": {"pre_model_params": p, "kfold": KFOLD}}, RUN)
     assert ei.value.code == "invalid_param"
 
 
@@ -180,7 +210,7 @@ def test_missing_num_iterations(sandbox, envelope):
     _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
     p = {k: v for k, v in PARAMS.items() if k != "num_iterations"}
     with pytest.raises(BusinessError) as ei:
-        lgbm_importance({"lgbm": {"pre_model_params": p}}, RUN)
+        lgbm_importance({"lgbm": {"pre_model_params": p, "kfold": KFOLD}}, RUN)
     assert ei.value.code == "missing_param"
 
 
@@ -190,7 +220,48 @@ def test_invalid_num_iterations(sandbox, envelope, it):
     _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
     p = dict(PARAMS, num_iterations=it)
     with pytest.raises(BusinessError) as ei:
-        lgbm_importance({"lgbm": {"pre_model_params": p}}, RUN)
+        lgbm_importance({"lgbm": {"pre_model_params": p, "kfold": KFOLD}}, RUN)
+    assert ei.value.code == "invalid_param"
+
+
+def test_missing_kfold(sandbox, envelope):
+    """lgbm.kfold 缺失 → missing_param"""
+    _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
+    with pytest.raises(BusinessError) as ei:
+        lgbm_importance({"data": {"target_col": "target"}, "lgbm": {"pre_model_params": PARAMS}}, RUN)
+    assert ei.value.code == "missing_param"
+
+
+@pytest.mark.parametrize("k", [[], {}, "x", 1])
+def test_invalid_kfold(sandbox, envelope, k):
+    """lgbm.kfold 非 dict/空 → invalid_param"""
+    _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
+    with pytest.raises(BusinessError) as ei:
+        lgbm_importance({"lgbm": {"pre_model_params": PARAMS, "kfold": k}}, RUN)
+    assert ei.value.code == "invalid_param"
+
+
+@pytest.mark.parametrize("key", ["n_splits", "seed", "early_stopping_rounds"])
+def test_missing_kfold_key(sandbox, envelope, key):
+    """kfold 子键缺失 → missing_param"""
+    _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
+    k = {a: b for a, b in KFOLD.items() if a != key}
+    with pytest.raises(BusinessError) as ei:
+        lgbm_importance({"lgbm": {"pre_model_params": PARAMS, "kfold": k}}, RUN)
+    assert ei.value.code == "missing_param"
+
+
+@pytest.mark.parametrize("key,val", [
+    ("n_splits", 1), ("n_splits", 0), ("n_splits", 1.5), ("n_splits", "5"), ("n_splits", True),
+    ("seed", -1), ("seed", 1.5), ("seed", True),
+    ("early_stopping_rounds", 0), ("early_stopping_rounds", 1.5), ("early_stopping_rounds", True),
+])
+def test_invalid_kfold_value(sandbox, envelope, key, val):
+    """kfold 子键越界/非整数/bool → invalid_param"""
+    _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
+    k = dict(KFOLD, **{key: val})
+    with pytest.raises(BusinessError) as ei:
+        lgbm_importance({"lgbm": {"pre_model_params": PARAMS, "kfold": k}}, RUN)
     assert ei.value.code == "invalid_param"
 
 
@@ -234,7 +305,7 @@ def test_cli_success(sandbox, envelope, cfg):
     assert s["summary"]["features"] == 3
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "pre_model_importance" and env["tool"] == "tools/lgbm_importance.py"
-    assert env["params"] == {"lgbm.pre_model_params": PARAMS, "data.target_col": "target"}
+    assert env["params"] == {"lgbm.pre_model_params": PARAMS, "lgbm.kfold": KFOLD, "data.target_col": "target"}
     assert [row["rank"] for row in env["results"]["importance"]] == [1, 2, 3]
 
 
@@ -255,7 +326,7 @@ def test_cli_invalid_data(sandbox, envelope, cfg):
 def test_cli_missing_param(sandbox, envelope, cfg):
     """CLI 缺 lgbm.pre_model_params:exit 2,code=missing_param"""
     _setup(sandbox, envelope, _golden_wide(), GOLDEN_KEPT)
-    r = _cli(cfg(data={"target_col": "target"}), sandbox)
+    r = _cli(cfg(data={"target_col": "target"}, lgbm={"kfold": KFOLD}), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
     assert s["status"] == "error" and s["out"] == f"errors/{RUN}_pre_model_importance.json"

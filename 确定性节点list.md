@@ -105,6 +105,8 @@
 
 进度:todo 第 8 项链路压测/幂等/边界验收完成(2026-12-04,feature/stress-idempotency-boundary):A1 真实全链路 L2 测试入常规门禁(tests/test_l2_real_workflow.py,1000 行合成 seed42、mock_mode=false 全 18 步、n_trials=6,唯一 LLM 节点以桩替换零真实网络;结构性断言 17 artifact/信封 schema/特征数单调不增/模型与 xlsx 产物,19s 通过);A2 压测独立脚本 tests/stress_run.py(pytest 不收集,逐步计时+峰值内存,临时沙箱成功即清理不留 .log),20 万行 seed42、n_trials=20 全链路 exit 0:数据生成 1.70s、全链路合计 29.38s、峰值内存 369MB;耗时前三 bayes_search 7.63s、iv_decay_stats 2.75s、pre_model_importance 2.57s,其余各步均 ≤2.3s,无超时风险(默认 tool_timeout_seconds=600 充裕)。B 幂等补测 12 例(11 工具同输入重跑 results/summary 逐位一致+产出文件字节断言,final_report xlsx 剔除内嵌创建时间成员后逐 zip 成员比对;调度 done 后重复 advance no-op、artifacts 字节不变),未发现幂等性问题;C 边界补测 11 例(bayes/model_train 全缺失列/常量列/单月、iv 标签全 0/单月、data_clean/data_join 全缺失/常量列透传、data_join 标签全 0),全部优雅退化未发现 bug;全量门禁 397 例通过,todo 第 8 项完成。
 
+进度:第 11 项 pre_model_importance 改全量 K 折完成(2026-12-07,feature/pre-model-kfold,推翻 12-03「base 单次训练+oot 验证、不早停」裁决):全量宽表(含 oot 行)KFold(shuffle,seed 读新增 config lgbm.kfold={n_splits:5,seed:42,early_stopping_rounds:10}),每折训练折训练、验证折早停,num_iterations 作轮数上限;gain K 折求和后全特征归一得 gain_ratio,rank 按汇总 gain 降序(并列按存活顺序),新增 gain_pos_folds(gain>0 折数)/fold_inclusion_rate(次数/k);oot_auc/oot_ks 改 cv_auc/cv_ks(各折验证折均值),验证折单一类别折跳过、全部折无效→null+warning;样本数<n_splits→invalid_data;kfold 缺参/非法参校验同 pre_model_params 模式;stat_wide_complete 并入列扩为六列(含新两字段),mocks 两文件同步 schema;L1 金样本 56 例(独立 KFold 重训 gain/正折数 1e-6 对照、sklearn 逐折 AUC/KS 均值对照、单一类别折跳过、重跑逐位一致)、全量门禁 425 例通过。
+
 ## 四、mock 路由(已确认:保留全局开关)
 
 - mock_mode 全局布尔不改,tool_runner 路由零改动

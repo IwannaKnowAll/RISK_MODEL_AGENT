@@ -150,6 +150,11 @@
     "cluster_representative": "iv"
   },
   "lgbm": {
+    "kfold": {
+      "n_splits": 5,
+      "seed": 42,
+      "early_stopping_rounds": 10
+    },
     "pre_model_params": {
       "bagging_fraction": 0.7,
       "bagging_freq": 1,

@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 # tools/lgbm_importance.py — 预模型重要度(pre_model_importance),口径见 AGENT/stats_agent.md「步骤详细口径」
-# 仅初筛存活指标:train+test 训练、oot 验证;固定 pre_model_params(含 num_iterations/seed/deterministic),不寻参不早停
-# 裁决(2026-12-03):oot 空集或标签单一类别 → AUC/KS 置 null+warning;总 gain=0 → gain_ratio 全 0 正常落库
+# 仅初筛存活指标:全量宽表(含 oot 行)K 折(shuffle,seed 来自 lgbm.kfold),每折训练折训练、验证折早停
+# 裁决(2026-12-07,推翻 12-03「base 单次训练+oot 验证、不早停」):gain K 折求和后全特征归一得 gain_ratio,
+# rank 按汇总 gain 降序(并列按存活顺序);gain_pos_folds=gain>0 折数,fold_inclusion_rate=次数/k;
+# cv_auc/cv_ks=各折验证折指标均值;验证折标签单一类别 → 该折跳过不计均值,全部折无效 → null+warning;
+# 总 gain=0 → gain_ratio 全 0 正常落库
 import sys
 from pathlib import Path
 
@@ -9,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[0]))  # tools/ 入 path,
 
 import lightgbm as lgb
 import numpy as np
+from sklearn.model_selection import KFold
 
 from common.artifact import BusinessError, InvalidDataError, cli_main
 from common.metrics import auc, ks
@@ -39,10 +43,33 @@ def _params(cfg):
     return p
 
 
+def _kfold(cfg):
+    """lgbm.kfold 缺参/非法参校验:n_splits>=2、seed>=0、early_stopping_rounds>=1,均须整数(bool 非法)"""
+    k = cfg.get("lgbm", {}).get("kfold")
+    if k is None:
+        raise BusinessError("缺少 lgbm.kfold 参数",
+                            "在 run config 补全 lgbm.kfold(n_splits/seed/early_stopping_rounds)后重跑本步",
+                            code="missing_param")
+    if not isinstance(k, dict) or not k:
+        raise BusinessError(f"lgbm.kfold 非法:{k!r},须为非空 dict",
+                            "修正 run config 的 lgbm.kfold 后重跑本步", code="invalid_param")
+    for key, lo in (("n_splits", 2), ("seed", 0), ("early_stopping_rounds", 1)):
+        v = k.get(key)
+        if v is None:
+            raise BusinessError(f"缺少 lgbm.kfold.{key} 参数",
+                                f"在 run config 的 lgbm.kfold 补全 {key} 后重跑本步", code="missing_param")
+        if isinstance(v, bool) or not isinstance(v, int) or v < lo:
+            raise BusinessError(f"lgbm.kfold.{key} 非法:{v!r},须为 >= {lo} 的整数",
+                                f"修正 run config 的 lgbm.kfold.{key} 后重跑本步", code="invalid_param")
+    return k
+
+
 def lgbm_importance(cfg, run_id):
-    """train+test 训练、oot 验证;固定 pre_model_params,不寻参、不早停调参。
-    输出 {feature, gain, gain_ratio, rank} 按 gain 降序(并列按存活顺序)+ 预模型 oot AUC/KS 参考"""
+    """全量宽表 K 折:每折训练折训练、验证折早停(early_stopping_rounds),num_iterations 作轮数上限。
+    输出 {feature, gain(K 折求和), gain_ratio, rank, gain_pos_folds, fold_inclusion_rate}
+    按汇总 gain 降序(并列按存活顺序)+ cv_auc/cv_ks(各折验证折指标均值)"""
     params = _params(cfg)
+    kf_cfg = _kfold(cfg)
     feats = survivors(run_id)
     wide = load_wide(run_id)
     for f in feats:
@@ -50,26 +77,44 @@ def lgbm_importance(cfg, run_id):
             raise InvalidDataError(f"指标列 {f} 在宽表缺失",
                                    "核对列角色表与宽表连接(data_join)产物后重跑预模型重要度(pre_model_importance)")
     y = wide[cfg["data"]["target_col"]].to_numpy(dtype=float)
-    is_base = (wide["split"] == "base_data").to_numpy()  # train+test
-    is_oot = (wide["split"] == "test_data").to_numpy()   # oot
-    dtrain = lgb.Dataset(wide.loc[is_base, feats], label=y[is_base])
-    booster = lgb.train(params, dtrain, num_boost_round=params["num_iterations"])
-    gains = booster.feature_importance(importance_type="gain")
+    k = kf_cfg["n_splits"]
+    if len(wide) < k:
+        raise InvalidDataError(f"样本数 {len(wide)} 小于 n_splits={k},无法 K 折划分",
+                               "调小 run config 的 lgbm.kfold.n_splits 或补充建模宽表样本后重跑本步")
+    x = wide[feats]
+    gains = np.zeros(len(feats))
+    pos = np.zeros(len(feats), dtype=int)
+    aucs, kss = [], []
+    kf = KFold(n_splits=k, shuffle=True, random_state=kf_cfg["seed"])
+    for tr_idx, va_idx in kf.split(x):
+        dtrain = lgb.Dataset(x.iloc[tr_idx], label=y[tr_idx])
+        dvalid = lgb.Dataset(x.iloc[va_idx], label=y[va_idx], reference=dtrain)
+        booster = lgb.train(params, dtrain, num_boost_round=params["num_iterations"],
+                            valid_sets=[dvalid],
+                            callbacks=[lgb.early_stopping(kf_cfg["early_stopping_rounds"], verbose=False)])
+        g = booster.feature_importance(importance_type="gain")
+        gains += g
+        pos += (g > 0).astype(int)
+        y_va = y[va_idx]
+        if len(np.unique(y_va)) >= 2:  # 验证折标签单一类别 → 该折跳过不计均值
+            pred = booster.predict(x.iloc[va_idx])
+            aucs.append(auc(y_va, pred))
+            kss.append(ks(y_va, pred))
     total = float(gains.sum())
     order = sorted(range(len(feats)), key=lambda i: -gains[i])  # 稳定排序,并列按存活顺序
     rows = [{"feature": feats[i], "gain": float(gains[i]),
-             "gain_ratio": float(gains[i]) / total if total > 0 else 0.0, "rank": r + 1}
+             "gain_ratio": float(gains[i]) / total if total > 0 else 0.0, "rank": r + 1,
+             "gain_pos_folds": int(pos[i]), "fold_inclusion_rate": int(pos[i]) / k}
             for r, i in enumerate(order)]
-    results = {"importance": rows, "oot_auc": None, "oot_ks": None}
-    y_oot = y[is_oot]
-    if len(y_oot) == 0 or len(np.unique(y_oot)) < 2:
-        results["warning"] = "oot 空集或标签单一类别,AUC/KS 置 null"
+    results = {"importance": rows, "cv_auc": None, "cv_ks": None}
+    if aucs:
+        results["cv_auc"] = float(np.mean(aucs))
+        results["cv_ks"] = float(np.mean(kss))
     else:
-        pred = booster.predict(wide.loc[is_oot, feats])
-        results["oot_auc"] = auc(y_oot, pred)
-        results["oot_ks"] = ks(y_oot, pred)
-    return results, {"features": len(rows), "oot_auc": results["oot_auc"], "oot_ks": results["oot_ks"]}
+        results["warning"] = "全部验证折标签单一类别,cv_auc/cv_ks 置 null"
+    return results, {"features": len(rows), "cv_auc": results["cv_auc"], "cv_ks": results["cv_ks"]}
 
 
 if __name__ == "__main__":
-    cli_main(STEP, TOOL, lgbm_importance, param_keys=["lgbm.pre_model_params", "data.target_col"])
+    cli_main(STEP, TOOL, lgbm_importance,
+             param_keys=["lgbm.pre_model_params", "lgbm.kfold", "data.target_col"])

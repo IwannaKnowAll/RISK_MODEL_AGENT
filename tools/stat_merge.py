@@ -67,13 +67,14 @@ def stat_complete(cfg, run_id):
                 f"{step} 指标集合与初筛存活集合不一致,差异 feature: {sorted(s ^ kept)}",
                 "核对相关性聚簇/预模型重要度与规则初筛是否基于同一宽表,重跑不一致的上游步骤后再重跑本步")
     wide["cluster_id"] = wide["feature"].map(cmap)
-    for col in ("gain", "gain_ratio", "rank"):
+    for col in ("gain", "gain_ratio", "rank", "gain_pos_folds", "fold_inclusion_rate"):
         wide[col] = wide["feature"].map(lambda f, c=col: imap.get(f, {}).get(c))
     out = env["results"]["wide_path"]
     wide.to_csv(out, index=False)
     null_filled = int(wide["cluster_id"].isna().sum())
     results = {"wide_path": out, "n_rows": len(wide),
-               "added_columns": ["cluster_id", "gain", "gain_ratio", "rank"],
+               "added_columns": ["cluster_id", "gain", "gain_ratio", "rank",
+                                 "gain_pos_folds", "fold_inclusion_rate"],
                "null_filled": null_filled}
     return results, {"n_rows": len(wide), "null_filled": null_filled}
 

@@ -45,7 +45,7 @@
 {
   "binning": {"iv_init_bins": 100, "iv_max_bins": 6, "psi_bins": 10},
   "corr": {"corr_cluster_r": 0.8},
-  "lgbm": {"pre_model_params": {"bagging_fraction": 0.7, "bagging_freq": 1, "feature_fraction": 0.7, "lambda_l1": 20, "lambda_l2": 20, "learning_rate": 0.05, "max_depth": 2, "metric": "auc", "min_data_in_leaf": 500, "n_jobs": 1, "num_leaves": 4, "num_iterations": 200, "num_threads": 1, "objective": "binary", "seed": 42, "deterministic": true, "verbosity": -1}}
+  "lgbm": {"kfold": {"n_splits": 5, "seed": 42, "early_stopping_rounds": 10}, "pre_model_params": {"bagging_fraction": 0.7, "bagging_freq": 1, "feature_fraction": 0.7, "lambda_l1": 20, "lambda_l2": 20, "learning_rate": 0.05, "max_depth": 2, "metric": "auc", "min_data_in_leaf": 500, "n_jobs": 1, "num_leaves": 4, "num_iterations": 200, "num_threads": 1, "objective": "binary", "seed": 42, "deterministic": true, "verbosity": -1}}
 }
 ```
 
@@ -91,14 +91,15 @@
 
 **预模型重要度(pre\_model\_importance,tools/lgbm\_importance.py,统计 Agent)**
 
-- 仅对规则初筛(rule\_screen)存活指标;train+test 训练、oot 验证;固定默认参数「pre\_model\_params」(含 num\_iterations=200、seed 与 deterministic,保证可复现),不寻参、不做早停调参;缺失值由 lightgbm 原生处理,不填充
-- 输出 gain 与 gain 占比(全特征 gain 归一化),按占比降序编 rank(并列按存活顺序);全体存活指标都出行,未被分裂使用的 gain=0
-- 边界语义(2026-12-03 裁决):oot 空集或 oot 标签单一类别 → oot\_auc/oot\_ks 置 null+warning,正常落库;总 gain=0(模型零分裂)→ gain\_ratio 全 0、rank 按存活顺序,正常落库
-- 产物:{run\_id}\_pre\_model\_importance.json,{feature, gain, gain\_ratio, rank} + 预模型 oot AUC/KS 参考
+- 仅对规则初筛(rule\_screen)存活指标;全量建模宽表(含 oot 行)K 折:KFold(n\_splits, shuffle=True, random\_state=seed),每折训练折训练、验证折早停(early\_stopping\_rounds),num\_iterations 作轮数上限;K 折参数读「lgbm.kfold」(n\_splits>=2、seed>=0、early\_stopping\_rounds>=1,均整数);固定「pre\_model\_params」(含 seed 与 deterministic,保证可复现),不寻参;缺失值由 lightgbm 原生处理,不填充
+- 计算口径(2026-12-07 Melody 裁决,推翻 12-03「base 单次训练+oot 验证、不早停」):gain 为 K 折求和,gain\_ratio=单指标汇总 gain/全特征汇总 gain;rank 按汇总 gain 降序(并列按存活顺序);gain\_pos\_folds=gain>0 的折数,fold\_inclusion\_rate=gain\_pos\_folds/n\_splits;全体存活指标都出行,未被分裂使用的 gain=0
+- cv\_auc/cv\_ks:每折在验证折上计算 AUC/KS 后取均值;验证折标签单一类别 → 该折跳过不计均值;全部折无效 → cv\_auc/cv\_ks 置 null+warning,正常落库
+- 边界语义:样本数 < n\_splits → invalid\_data(退出码 4);总 gain=0(模型零分裂)→ gain\_ratio 全 0、rank 按存活顺序,正常落库
+- 产物:{run\_id}\_pre\_model\_importance.json,{feature, gain, gain\_ratio, rank, gain\_pos\_folds, fold\_inclusion\_rate} + cv\_auc/cv\_ks 参考;summary={features, cv\_auc, cv\_ks}
 
 **统计量宽表补齐(stat\_wide\_complete,tools/stat\_merge.py 第二次调用,统计 Agent)**
 
-- 读取统计宽表与相关性聚簇(correlation\_cluster)、预模型重要度(pre\_model\_importance)artifact,将簇号 cluster\_id、gain/gain\_ratio/rank 并入宽表;被规则初筛(rule\_screen)剔除的指标对应字段填 null
+- 读取统计宽表与相关性聚簇(correlation\_cluster)、预模型重要度(pre\_model\_importance)artifact,将簇号 cluster\_id、gain/gain\_ratio/rank/gain\_pos\_folds/fold\_inclusion\_rate 并入宽表;被规则初筛(rule\_screen)剔除的指标对应字段填 null
 - 集合一致性(2026-12-04 裁决):两上游 feature 集合必须一致且等于宽表 kept==True 存活集合,不一致 → invalid\_data(退出码 4),不做静默 null 兜底;kept 列缺失(初筛未执行)同 invalid\_data;本步零 config 键
 - 更新 data/{run\_id}\_stat\_wide.csv;产物:{run\_id}\_stat\_wide\_complete.json
 - 补齐后的完整统计宽表是指标终筛(var\_select)的直接上游输入
