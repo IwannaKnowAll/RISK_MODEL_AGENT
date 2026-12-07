@@ -19,7 +19,7 @@ os.chdir(ROOT)
 sys.path.insert(0, str(ROOT / "tools"))
 
 import pandas as pd
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from agents.scheduler import WORKFLOW, advance, locate_next, _read_envelope, _step_done
@@ -115,12 +115,6 @@ def index():
     return FileResponse(ROOT / "webui" / "index.html", media_type="text/html")
 
 
-@app.get("/api/step_labels")
-def step_labels():
-    """步骤英文名→「中文名(英文名)」映射(前端步骤指代统一口径,AGENTS 2.2)"""
-    return {k: step_label(k) for k in STEP_CN}
-
-
 @app.get("/api/runs")
 def list_runs():
     """run 列表:run_id、当前步骤「中文名(英文名)」、状态(进行中/待确认/失败/完成)"""
@@ -170,6 +164,28 @@ def _check_run_id(run_id):
         raise HTTPException(status_code=400, detail=f"非法 run_id:{run_id}(格式 YYYYMMDD_HHMMSS)")
 
 
+class RunEvents:
+    """run 生命周期事件队列:自增 id,内存保留(零新增磁盘状态存储);
+    订阅者按 Last-Event-ID 断点补发,Condition 等待新事件"""
+
+    def __init__(self):
+        self.events = []
+        self.cond = threading.Condition()
+
+    def emit(self, evt):
+        with self.cond:
+            self.events.append({"id": len(self.events) + 1, **evt})
+            self.cond.notify_all()
+
+    def wait_from(self, last_id, timeout=15):
+        """返回 id>last_id 的事件批;超时无新事件返回 None(订阅端发 keepalive)"""
+        with self.cond:
+            if len(self.events) <= last_id:
+                if not self.cond.wait(timeout):
+                    return None
+            return list(self.events[last_id:])
+
+
 class RunSession:
     """单 run 会话:主 Agent 实例+对话历史+入参登记;lock 保证同 run 串行推进"""
 
@@ -179,6 +195,7 @@ class RunSession:
         self.messages = []       # bot 对话历史(含状态机状态注记)
         self.display = []        # 前端展示历史(用户原始 query/助手全文)
         self.step_params = {}    # {步骤英文名: 额外入参},与 main.py 同口径
+        self.events = RunEvents()  # 过程事件队列(/events SSE 事实源)
 
 
 _sessions = {}
@@ -233,7 +250,14 @@ def _chat_turn(sess, run_id, query, q):
             p = None
         if isinstance(p, dict):
             sess.step_params.update(p)
-        state = advance(run_id, step_params=sess.step_params)
+        sess.events.emit({"type": "state_read_start"})
+        state = advance(run_id, step_params=sess.step_params,
+                        on_event=lambda e: sess.events.emit({
+                            "type": e["event"], "step": e["step"], "label": step_label(e["step"]),
+                            **{k: v for k, v in e.items() if k not in ("event", "step")}}))
+        sess.events.emit({"type": "state_read_end"})
+        sess.events.emit({"type": "state", **state,
+                          "label": step_label(state["step"]) if state.get("step") else None})
         q.put({"type": "state", "state": state})
         sess.messages.append({"role": "user",
                               "content": f"[run_id={run_id}] {query}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
@@ -278,6 +302,29 @@ def chat(run_id: str, query: str = Body(..., embed=True)):
             if evt is None:
                 break
             yield _sse(evt)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@app.get("/api/runs/{run_id}/events")
+def run_events(run_id: str, request: Request, last_id: int = 0):
+    """过程事件 SSE:自增 id 断点补发(Last-Event-ID 头或 last_id 查询参,EventSource 自动重连语义)。
+    事件源:scheduler.advance 回调(step_start/step_end)+ 对话轮状态检索/终态;run 生命周期内存保留"""
+    _check_run_id(run_id)
+    sess = _get_session(run_id)
+    header = request.headers.get("last-event-id")
+    start = int(header) if header else last_id
+
+    def gen():
+        last = start
+        while True:
+            batch = sess.events.wait_from(last)
+            if batch is None:
+                yield ": keepalive\n\n"
+                continue
+            for e in batch:
+                yield f"id: {e['id']}\ndata: " + json.dumps(e, ensure_ascii=False) + "\n\n"
+                last = e["id"]
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 

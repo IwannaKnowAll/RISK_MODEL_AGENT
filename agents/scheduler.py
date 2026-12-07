@@ -82,10 +82,11 @@ def locate_next(run_id):
 
 #============== 确定性推进 ===============
 
-def advance(run_id, config=None, step_params=None):
+def advance(run_id, config=None, step_params=None, on_event=None):
     """推进循环:定位 → 组参 {step, run_id}(+config+透传参数)→ 同进程直调 FunctionAgent.call → 解析单行 JSON。
     success 进下一步;决策暂停 / 非 success(exit_code 2/3/4)停止,返回结构化状态交 LLM 解读。
-    step_params:{步骤英文名: {额外入参}},如 {"data_peek": {"input": "data/x.csv"}}"""
+    step_params:{步骤英文名: {额外入参}},如 {"data_peek": {"input": "data/x.csv"}}
+    on_event:可选事件回调(默认 None,CLI 行为不变);直调前发 step_start,解析状态行后发 step_end(携带状态行字段)"""
     executed = []  # 本次 advance 已执行步骤的状态行摘要
     while True:
         loc = locate_next(run_id)
@@ -99,7 +100,11 @@ def advance(run_id, config=None, step_params=None):
             params["config"] = config
         params.update((step_params or {}).get(step, {}))
         agent = TOOL_REGISTRY[loc["agent"]]()
+        if on_event:
+            on_event({"event": "step_start", "step": step, "agent": loc["agent"]})
         status = json.loads(agent.call(json.dumps(params, ensure_ascii=False)))
+        if on_event:
+            on_event({"event": "step_end", "step": step, **status})
         executed.append({"step": step, "status": status.get("status"), "summary": status.get("summary", {})})
         if status.get("status") != "success":
             # 失败详情在信封(协议 5.3),读 out 路径取 error.hint 供 LLM 解读
