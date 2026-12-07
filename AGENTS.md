@@ -30,7 +30,7 @@
 - 2.1 每个步骤/产物有专属中文名 + 英文名,全流程唯一,注册表见下表;流程顺序事实源为项目文档「WORKFLOW」,全流程 = 执行 WORKFLOW 中的所有步骤
 - 2.2 代码、文件名、信封 step 字段、上游依赖检索一律用英文名;回答用户 query 时用「中文名(英文名)」
 - 2.3 artifact 命名「{run_id}_<英文名>.json」,禁止编号;步骤指代用名称检索,禁止「NN/第N步/编号最大」类表述
-- 2.4 分析文件「{run_id}_analysis_<步骤英文名>.json」,不入 WORKFLOW、不作任何步骤的上游依赖
+- 2.4 分析文件「{run_id}_analysis_<步骤英文名>.json」,不入 WORKFLOW、不作任何步骤的数据输入依赖;初筛阈值确认以初筛前置分析信封的 user_confirmed 作决策门控(决策门控非数据输入依赖,口径见 AGENT/analysis_agent.md「初筛前置分析」)
 
   | 中文名 | 英文名 | 执行 Agent | 产物形态 |
   |---|---|---|---|
@@ -42,7 +42,7 @@
   | IV衰减率统计 | iv_decay_stats | 统计 | artifact |
   | PSI统计 | psi_stats | 统计 | artifact |
   | 统计量宽表合并 | stat_wide_merge | 统计 | artifact + data/{run_id}_stat_wide.csv |
-  | 规则初筛 | fst_var_select | 筛选 | 不新增 artifact:kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封 |
+  | 规则初筛 | fst_var_select | 筛选(用户确认) | 不新增 artifact:kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封;前置分析文件由分析 Agent 产出 |
   | 相关性聚簇 | correlation_cluster | 统计 | artifact(仅初筛存活指标) |
   | 预模型重要度 | pre_model_importance | 统计 | artifact(仅初筛存活指标) |
   | 统计量宽表补齐 | stat_wide_complete | 统计 | artifact:簇号/gain 并入宽表,被初筛剔除指标填 null |

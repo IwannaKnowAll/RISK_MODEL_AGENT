@@ -2,7 +2,7 @@
 # tests/test_l2_real_workflow.py — L2 真实全链路集成测试(mock_mode=false,AGENTS.md 8.1)
 # 1000 行合成数据(固定 seed,6 个月份),真实工具执行 WORKFLOW 全部 18 步;
 # 唯一 LLM 节点(列角色推断的 cust_no 语义推断)以测试桩替换,零真实网络。
-# 断言取结构性(17 artifact、信封 schema、特征数单调不增、模型/报告产物),
+# 断言取结构性(17 步骤信封 + 1 初筛前置分析文件、信封 schema、特征数单调不增、模型/报告产物),
 # 不断言具体特征集合与统计数值(真实统计结果随数据分布,与 mock 版不同)。
 import json
 from pathlib import Path
@@ -43,7 +43,7 @@ def _update_cfg(**data_updates):
 
 
 def test_l2_real_end_to_end(sandbox, monkeypatch):
-    """真实全链路:data_peek 逐文件 → 三决策步确认 → done,17 artifact + 模型/报告文件"""
+    """真实全链路:data_peek 逐文件 → 四决策点确认(含初筛前置分析门控) → done,17 步骤信封 + 1 分析文件 + 模型/报告文件"""
     # LLM 测试桩:cust_no 非规范名走 pending→LLM,桩返回 test_id 角色,零真实网络
     stub_rows = [{"file_key": fk, "column": "cust_no", "role": "test_id", "basis": "测试桩"}
                  for fk in ("synth_X1", "synth_X2", "synth_Y")]
@@ -94,6 +94,14 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
                 x_join_x_keys=["test_id", "ds"], y_join_x_keys=["test_id", "ds"],
                 id_cols=["test_id"], ds_cols=["ds"])
 
+    # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产 IV/PSI 分位分箱表
+    r = advance(RUN, config=CFG)
+    assert r["state"] == "paused" and r["step"] == "fst_var_select"
+    assert r["results"]["user_confirmed"] is False
+    assert set(r["results"]["iv_table"]) == set(cfg["screen_analysis"]["iv_cols"])
+    assert set(r["results"]["psi_table"]) == set(cfg["screen_analysis"]["psi_cols"])
+    _confirm("analysis_fst_var_select")
+
     # 推进至指标终筛(final_var_select)决策暂停:真实统计筛选,只断言结构性
     r = advance(RUN, config=CFG)
     assert r["state"] == "paused" and r["step"] == "final_var_select"
@@ -111,17 +119,18 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     r = advance(RUN, config=CFG)
     assert r["state"] == "done"
 
-    # 断言 1:artifact 全生成(18 步减规则初筛 fst_var_select 无自身信封 = 17)
+    # 断言 1:artifact 全生成(18 步减规则初筛 fst_var_select 无自身信封 = 17,另加初筛前置分析文件 = 18)
     files = sorted(Path("artifacts").glob(f"{RUN}_*.json"))
-    assert len(files) == 17
-    assert {f.stem.removeprefix(f"{RUN}_") for f in files} == {s["step"] for s in WORKFLOW} - {"fst_var_select"}
+    assert len(files) == 18
+    assert {f.stem.removeprefix(f"{RUN}_") for f in files} == (
+        {s["step"] for s in WORKFLOW} - {"fst_var_select"} | {"analysis_fst_var_select"})
 
-    # 断言 2:信封 schema 合法(协议 5.2 字段齐全,run_id/step 与文件名一致,全 success)
+    # 断言 2:信封 schema 合法(协议 5.2 字段齐全,run_id/step 与文件名一致,全 success;分析文件名带 analysis_ 前缀,step 仍为步骤英文名)
     for f in files:
         env = json.loads(f.read_text(encoding="utf-8"))
         assert ENVELOPE_KEYS <= set(env)
         assert env["run_id"] == RUN and env["status"] == "success"
-        assert env["step"] == f.stem.removeprefix(f"{RUN}_")
+        assert env["step"] == f.stem.removeprefix(f"{RUN}_").removeprefix("analysis_")
 
     # 断言 3:上下游特征数单调不增(真实统计,不断言具体数值)
     n_join = _read_env("data_join")["results"]["n_features"]

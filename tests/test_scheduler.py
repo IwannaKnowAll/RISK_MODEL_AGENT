@@ -31,11 +31,18 @@ def test_decision_pause_and_resume(envelope):
 
 
 def test_fst_var_select_special_case(envelope):
-    """规则初筛(fst_var_select)无自身信封:stat_wide_merge 信封含 waterfall 视为已完成,否则待执行"""
+    """规则初筛(fst_var_select)无自身信封:stat_wide_merge 信封含 waterfall 视为已完成;
+    前置门:分析信封缺失 → 路由分析 Agent;user_confirmed=false → paused;true → 路由筛选 Agent"""
     for step in ("data_peek", "column_role_infer", "pre_join_clean", "data_join",
                  "missing_single_stats", "iv_decay_stats", "psi_stats"):
         envelope(step, {"user_confirmed": True})
     envelope("stat_wide_merge", {})
+    loc = locate_next(RUN)
+    assert loc["state"] == "pending" and loc["step"] == "fst_var_select" and loc["agent"] == "analysis_agent"
+    envelope("analysis_fst_var_select", {"user_confirmed": False})
+    loc = locate_next(RUN)
+    assert loc["state"] == "paused" and loc["step"] == "fst_var_select"
+    envelope("analysis_fst_var_select", {"user_confirmed": True})
     loc = locate_next(RUN)
     assert loc["state"] == "pending" and loc["step"] == "fst_var_select" and loc["agent"] == "screen_agent"
     envelope("stat_wide_merge", {"waterfall": []})

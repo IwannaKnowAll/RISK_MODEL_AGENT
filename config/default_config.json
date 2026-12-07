@@ -122,6 +122,11 @@
   "screen_options": {
     "drop_low_importance": false
   },
+  "screen_analysis": {
+    "n_buckets": 5,
+    "iv_cols": ["iv_total", "iv_train_test", "iv_oot"],
+    "psi_cols": ["psi_train_test_vs_oot", "psi_adjacent_month_max", "psi_vs_first_month_max", "psi_vs_last_month_max"]
+  },
   "binning": {
     "iv_init_bins": 100,
     "iv_max_bins": 6,

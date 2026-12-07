@@ -4,7 +4,8 @@
 
 - 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
 - 数据分析职能:任何数据分析工作均由本 Agent 负责;只读 artifacts/ 与宽表,根据用户需求，对中间过程与最终结果输出数据类图表统计、文本类分析建议
-- 结论落库「{run_id}_analysis_<步骤英文名>.json」(步骤英文名以 AGENTS.md「命名事实源」注册表为准);analysis 文件不入 WORKFLOW、不作任何步骤的上游依赖
+- 结论落库「{run_id}_analysis_<步骤英文名>.json」(步骤英文名以 AGENTS.md「命名事实源」注册表为准);analysis 文件不入 WORKFLOW、不作任何步骤的数据输入依赖(AGENTS.md 2.4)
+- 初筛前置分析(规则初筛 fst_var_select 前置,不入 WORKFLOW):调 tools/fst_var_select.py --analyze 产 IV/PSI 分位分箱分析文件供用户定阈值参考;用户确认阈值写回分析信封 user_confirmed=true 后,筛选 Agent 才执行初筛(决策门控非数据输入依赖)
 - 最终报告(final_report):调用 tools/final_report.py,读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与 artifact;final_report 是 WORKFLOW 步骤,其 artifact 区别于 analysis 文件
 - 临时分析(final_report 分析阶段,AGENTS.md 3.1 唯一例外):用户请求驱动,可新建 tools/ 函数承载计算,数值仍须出自 tools/;LLM 分析结论不落库,输出固定标注「仅临时分析，结论仅作参考」
 - 输出的任何分析必须基于项目落库的文件内容生成，禁止凭空捏造和假设
@@ -12,8 +13,9 @@
 
 
 上下游接口:
-- 输入:artifacts/、建模宽表(只读)
-- 输出:{run_id}_analysis_<步骤英文名>.json 分析建议;最终报告(final_report)artifact + reports/{run_id}_final_report.xlsx
+- 输入:artifacts/、建模宽表(只读);初筛前置分析输入=stat_wide_merge 信封 → 统计宽表 + config screen_analysis
+- 输出:{run_id}_analysis_<步骤英文名>.json 分析建议;最终报告(final_report)artifact + reports/{run_id}_final_report.xlsx;初筛前置分析输出={run_id}_analysis_fst_var_select.json(user_confirmed 作初筛决策门控)
+- 与筛选 Agent:前置分析供用户定阈值,确认后筛选 Agent 执行规则初筛(fst_var_select);本 Agent 不做筛选判定
 
 【缺参引导】
 
@@ -29,8 +31,26 @@
 
 【步骤详细口径】
 
+**初筛前置分析(规则初筛 fst_var_select 前置,tools/fst_var_select.py --analyze,分析 Agent)**
+- 触发:状态机推进到规则初筛(fst_var_select)前路由本 Agent(step=fst_var_select);分析信封缺失时自动产出,产出后状态机 paused 等阈值确认
+- 输入:按上游步骤英文名检索 stat_wide_merge 信封 → 统计宽表;config screen_analysis(n_buckets / iv_cols / psi_cols)
+- 处理:逐列剔 null → 升序排序 → 按指标个数均分 n_buckets 箱(默认 5 箱、每箱 20%,不整除时箱间差 ≤1),每箱输出 {bucket, count, min, max},min/max 取 2 位小数;null 不参与分箱,单独报 null_count;空箱 min/max 置 null;IV 表(iv_total / iv_train_test / iv_oot)与 PSI 表(四项 PSI)各一套
+- 产物:{run_id}_analysis_fst_var_select.json,results={iv_table, psi_table, user_confirmed:false};不执行筛选、不写回宽表 kept/reason、不写瀑布表
+- 决策点:两表呈现供用户定阈值参考;用户调整 screen_rules 并确认后写回分析信封 user_confirmed=true,状态机续跑路由筛选 Agent 执行初筛
+- 参数校验:screen_analysis 缺失 → missing_param(退出码 2);n_buckets 非正整数或 iv_cols/psi_cols 非非空列表 → invalid_param(退出码 2);宽表缺分析列 → invalid_data(退出码 4)
+
 **最终报告(final_report,tools/final_report.py,分析 Agent)**
 - 输入:按上游步骤英文名检索正式建模评估(model_train_eval)信封
 - 处理:分 sheet 整合评估表与图(表+图):参数与特征/指标总览/LIFT/PSI/分箱排序(bin_tables)/分布统计(distribution_stats)/score_psi;依赖 xlsxwriter(缺失 → tool_missing,AGENTS.md 6)
 - 产物:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx
 - LLM 解读=临时分析:用户请求驱动,可新建 tools/ 函数承载计算(数值仍出自 tools/),结论不落库,输出固定标注「仅临时分析，结论仅作参考」(AGENTS.md 3.1 例外)
+
+【config 片段(本 Agent 相关键)】
+
+```json
+"screen_analysis": {
+  "n_buckets": 5,
+  "iv_cols": ["iv_total", "iv_train_test", "iv_oot"],
+  "psi_cols": ["psi_train_test_vs_oot", "psi_adjacent_month_max", "psi_vs_first_month_max", "psi_vs_last_month_max"]
+}
+```
