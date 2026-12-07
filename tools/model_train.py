@@ -162,9 +162,11 @@ def model_train(cfg, run_id):
     months_full = np.concatenate([months_base[idx_tr], months_base[idx_te], months_all[is_oot]])
     monthly_rows = effect_monthly(np.concatenate([y_tr, y_te, y_oot]), score_full, months_full, p["lift_points"])
     # 二轮新增三键(裁决 2026-12-07,口径见 AGENT/modeling_agent.md「正式建模评估」):
-    # 月度 PSI=全量 score 逐月;分布图数据=三群体直方图+kde;入模变量信息=gain+统计宽表纯抽取
+    # 月度 PSI=全量 score 逐月;分布图数据=全量+三群体直方图+kde;入模变量信息=gain+统计宽表纯抽取
     psi_monthly = score_psi_monthly(score_full, months_full, p["psi_bins"])
-    dist_plots = {s: dist_plot_data(v, p["dist_plot_bins"]) for s, v in scores.items()}
+    # total=全量 train+test+oot score(裁决 2026-12-07 三轮,分布统计图1 数据源),不受 oot_ok 影响
+    dist_plots = {"total": dist_plot_data(score_full, p["dist_plot_bins"]),
+                  **{s: dist_plot_data(v, p["dist_plot_bins"]) for s, v in scores.items()}}
     if not oot_ok:
         dist_plots["oot"] = None
     stat_wide = load_stat_wide(run_id).set_index("feature")

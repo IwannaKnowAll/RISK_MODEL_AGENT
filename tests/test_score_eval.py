@@ -208,7 +208,8 @@ def test_rank_trials_metric_missing_or_null():
 
 
 def test_score_psi_monthly_golden():
-    """手算金样本:3 月×4 样本,psi_bins=2;base 等频边界套两群体,PSI 公式逐序列手算;month=被比较月"""
+    """手算金样本:3 月×4 样本,psi_bins=2;base 等频边界套两群体,PSI 公式逐序列手算;
+    行字段 base/test/base_sample/test_sample/psi,test=被比较月"""
     score = np.arange(1.0, 13.0)
     months = np.array([202511] * 4 + [202512] * 4 + [202601] * 4)
     got = score_psi_monthly(score, months, 2)
@@ -224,13 +225,20 @@ def test_score_psi_monthly_golden():
         cb, ca = np.maximum(cnt(base), 1e-6), np.maximum(cnt(act), 1e-6)
         return float(((cb - ca) * np.log(cb / ca)).sum())
 
-    assert [d["month"] for d in got["adjacent_month"]] == [202512, 202601]
+    assert [d["test"] for d in got["adjacent_month"]] == [202512, 202601]
+    assert [d["base"] for d in got["adjacent_month"]] == [202511, 202512]
     assert got["adjacent_month"][0]["psi"] == pytest.approx(ref(g[202511], g[202512]), abs=1e-6)
     assert got["adjacent_month"][1]["psi"] == pytest.approx(ref(g[202512], g[202601]), abs=1e-6)
-    assert [d["month"] for d in got["vs_first_month"]] == [202512, 202601]
+    assert [d["test"] for d in got["vs_first_month"]] == [202512, 202601]
+    assert all(d["base"] == 202511 for d in got["vs_first_month"])
     assert got["vs_first_month"][1]["psi"] == pytest.approx(ref(g[202511], g[202601]), abs=1e-6)
-    assert [d["month"] for d in got["vs_last_month"]] == [202511, 202512]
+    assert [d["test"] for d in got["vs_last_month"]] == [202511, 202512]
+    assert all(d["base"] == 202601 for d in got["vs_last_month"])
     assert got["vs_last_month"][0]["psi"] == pytest.approx(ref(g[202601], g[202511]), abs=1e-6)
+    for rows in got.values():
+        for d in rows:
+            assert list(d) == ["base", "test", "base_sample", "test_sample", "psi"]
+            assert d["base_sample"] == 4 and d["test_sample"] == 4
 
 
 def test_score_psi_monthly_single_month():
