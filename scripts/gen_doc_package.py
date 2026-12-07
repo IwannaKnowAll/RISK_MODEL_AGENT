@@ -308,6 +308,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 ### 9. 规则初筛(fst_var_select)
 
 - 步骤名:规则初筛(fst_var_select);筛选 Agent;tools/fst_var_select.py;不新增 artifact
+- 前置分析:执行前分析 Agent 调 tools/fst_var_select.py --analyze 产 {run_id}_analysis_fst_var_select.json(IV/PSI 分位分箱表,results.user_confirmed=false);决策点:用户确认阈值写回 user_confirmed=true 后筛选 Agent 才执行本步(口径见 AGENT/analysis_agent.md「初筛前置分析」)
 - 输入:config screen_rules;统计宽表 data/{run_id}_stat_wide.csv
 - 处理:逐规则三要素(stat/op/value)判定,满足保留条件通过,不满足按级别 exclude 剔除/warn 预警;只评估宽表已合并统计量对应的规则;「psi_*」通配行对四项 PSI 生效;gain_ratio 规则受 screen_options.drop_low_importance 开关控制(默认 false,开启时仅在 final_var_select 执行);统计量 null 跳过判定标记预警;输出瀑布表 {rule, dropped_count, remaining_count, cumulative_dropped_ratio}
 - 输出:kept/reason 写回宽表 csv;瀑布表写入 stat_wide_merge 信封 results;初筛存活指标进入 correlation_cluster 与 pre_model_importance
@@ -400,7 +401,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 - 步骤名:最终报告(final_report);分析 Agent;tools/final_report.py
 - 输入:model_train_eval 信封(按英文名检索)
 - 处理:分 sheet 整合评估表与图(表+图):参数与特征/指标总览/LIFT/PSI/分箱排序(bin_tables)/分布统计(distribution_stats)/score_psi;LLM 解读=临时分析(用户请求驱动,可新建 tools/ 函数承载计算,数值仍出自 tools/,结论不落库,固定标注「仅临时分析，结论仅作参考」,AGENTS.md 3.1 例外)
-- 输出:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx;区别于分析文件 {run_id}_analysis_<步骤英文名>.json(后者不入 WORKFLOW、不作任何步骤上游依赖)
+- 输出:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx;区别于分析文件 {run_id}_analysis_<步骤英文名>.json(后者不入 WORKFLOW、不作任何步骤数据输入依赖)
 - 失败:通用协议;依赖缺失(xlsxwriter)→ tool_missing 提示安装命令
 - 真实样例:未执行,无真实样例
 - 禁止项:禁止凭空捏造和假设;数值只能由 tools/ 计算;临时分析结论禁止落库

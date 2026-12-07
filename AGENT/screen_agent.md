@@ -5,14 +5,14 @@
 - 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
 
 负责:
-- 规则初筛(fst_var_select):调用 tools/fst_var_select.py,读取 config「screen_rules」与统计宽表,逐规则执行剔除/预警判定(只评估宽表已合并统计量对应的规则);kept/reason 写回宽表 csv;输出筛选瀑布表(每规则删除指标数、剩余指标数、累计删除比例),写入统计量宽表合并(stat_wide_merge)信封 results;不新增 artifact
+- 规则初筛(fst_var_select):调用 tools/fst_var_select.py,读取 config「screen_rules」与统计宽表,逐规则执行剔除/预警判定(只评估宽表已合并统计量对应的规则);kept/reason 写回宽表 csv;输出筛选瀑布表(每规则删除指标数、剩余指标数、累计删除比例),写入统计量宽表合并(stat_wide_merge)信封 results;不新增 artifact。执行前置:分析 Agent 产 IV/PSI 分位分箱分析供用户定阈值(见 AGENT/analysis_agent.md「初筛前置分析」),用户确认阈值(分析信封 user_confirmed=true)后才执行本步
 - 指标终筛(final_var_select):调用 tools/final_var_select.py,读取完整统计宽表(统计量宽表补齐(stat_wide_complete)产出),综合 IV、衰减率、PSI、重要度、簇内代表(corr.cluster_representative,默认 "iv" 簇内保留 IV 最高,可配 "importance");screen_options.drop_low_importance=true 时执行 gain_ratio 规则剔除;产出终筛清单
-- 决策点:呈现终筛清单,等用户确认或手工增删后写回 config 覆盖项
+- 决策点:初筛——前置分析两表供用户定阈值,确认后执行;终筛——呈现终筛清单,等用户确认或手工增删后写回 config 覆盖项
 - 职责边界未提到的操作禁止执行
 
 
 上下游接口:
-- 输入:统计宽表(fst_var_select)、完整统计宽表(final_var_select)、config screen_rules / screen_options / corr、用户确认
+- 输入:统计宽表(fst_var_select)、完整统计宽表(final_var_select)、config screen_rules / screen_options / corr、用户确认(初筛阈值确认以分析信封 {run_id}_analysis_fst_var_select.json 的 user_confirmed 为门控,分析 Agent 产出)
 - 输出:kept/reason 与筛选瀑布表(fst_var_select,写回宽表与 stat_wide_merge 信封)、final_var_select 终筛清单 artifact
 
 【缺参引导】
@@ -57,6 +57,7 @@
 【步骤详细口径】
 
 **规则初筛(fst_var_select,tools/fst_var_select.py,筛选 Agent,不新增 artifact)**
+- 前置:分析 Agent 产初筛前置分析(IV/PSI 分位分箱表,口径见 AGENT/analysis_agent.md「初筛前置分析」);用户确认阈值(分析信封 user_confirmed=true)后状态机才路由本 Agent 执行本步
 - 读取 config「screen_rules」与统计宽表,逐规则执行剔除/预警判定(只评估宽表已合并统计量对应的规则,语义见本文件「screen_rules 语义」);kept/reason 写回宽表 csv
 - 输出筛选瀑布表(DataFrame):逐规则 {rule, dropped_count, remaining_count, cumulative_dropped_ratio}(每规则删除指标数、剩余指标数、累计删除比例),写入统计量宽表合并(stat_wide_merge)信封 results
 - 参数校验:screen_rules 缺失 → missing_param;stat/op/value/level 非法 → invalid_param(均落 errors/,退出码 2)
