@@ -41,7 +41,14 @@
 
 **最终报告(final_report,tools/final_report.py,分析 Agent)**
 - 输入:按上游步骤英文名检索正式建模评估(model_train_eval)信封
-- 处理(裁决 2026-12-07):6 sheet 固定顺序:参数与特征/模型效果/PSI/分箱排序(bin_tables)/分布统计(distribution_stats)/score_psi;「指标总览」更名「模型效果」并弃指标长列表,原 LIFT sheet 删除;模型效果=纯表两模块,零计算纯抽取 model_train_eval 信封:模块1 整体效果=effect_overall(test+oot 合并)单行表,模块2 逐月效果=effect_monthly(Total 行+逐月行);其余 sheet 表+图口径不变;依赖 xlsxwriter(缺失 → tool_missing,AGENTS.md 6)
+- 处理(裁决 2026-12-07 二轮):6 sheet 固定顺序:参数与特征/模型效果/模型稳定性/分箱排序/分布统计/入模变量信息;原 PSI sheet 更名「模型稳定性」,原 score_psi sheet 删除(score_psi 值不再进报告,信封字段保留);每 sheet 在有数据的最后一行的下一行写一行口径注释(统计量含义、以什么 data 为基计算;含图数据块/多模块的 sheet 放全部数据之后),表头仍 A1 起;全 sheet 零计算纯抽取 model_train_eval 信封:
+  - 参数与特征:chosen_params 参数/值两列表 + features 清单(内容不变)
+  - 模型效果:纯表两模块无图,模块1 整体效果=effect_overall(test+oot 合并)单行表,模块2 逐月效果=effect_monthly(Total 行+逐月行)
+  - 模型稳定性:PSI 3 行表(psi_train_test/psi_train_oot/psi_test_oot)+柱状图(保留);score_psi_monthly 三月度明细表(adjacent_month/vs_first_month/vs_last_month,各 month/psi 两列,带模块标题),无新增图
+  - 分箱排序:bin_tables 三群体堆叠 + bad_rate 折线图(内容不变)
+  - 分布统计:distribution_stats 三群体表 + spread 柱状图(保留);score_dist_plots train/test/oot 三张直方图+kde 趋势线组合图(图数据写表下方单元格,oot null 跳过该图)
+  - 入模变量信息:feature_info 纯表(rank/feature/gain/missing_rate/iv_total/iv_train_test/iv_oot/psi_train_test_vs_oot/iv_decay_rate,rank 升序),无图
+  - 依赖 xlsxwriter(缺失 → tool_missing,AGENTS.md 6)
 - 产物:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx
 - LLM 解读=临时分析:用户请求驱动,可新建 tools/ 函数承载计算(数值仍出自 tools/),结论不落库,输出固定标注「仅临时分析，结论仅作参考」(AGENTS.md 3.1 例外)
 
