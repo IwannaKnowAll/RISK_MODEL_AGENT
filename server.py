@@ -240,6 +240,17 @@ def _sse(evt):
     return "data: " + json.dumps(evt, ensure_ascii=False) + "\n\n"
 
 
+def _emit_step_event(sess, e):
+    """scheduler 回调事件 → run 事件队列(补步骤中文名标签)"""
+    sess.events.emit({"type": e["event"], "step": e["step"], "label": step_label(e["step"]),
+                      **{k: v for k, v in e.items() if k not in ("event", "step")}})
+
+
+def _emit_state(sess, state):
+    sess.events.emit({"type": "state", **state,
+                      "label": step_label(state["step"]) if state.get("step") else None})
+
+
 def _chat_turn(sess, run_id, query, q):
     """对话轮工作线程:advance 确定性推进 → bot.run 流式生成 → 相邻 yield 差量入队。
     与 main.py chat 同口径:JSON 对象输入视为入参登记;状态机状态随用户消息附上"""
@@ -252,12 +263,9 @@ def _chat_turn(sess, run_id, query, q):
             sess.step_params.update(p)
         sess.events.emit({"type": "state_read_start"})
         state = advance(run_id, step_params=sess.step_params,
-                        on_event=lambda e: sess.events.emit({
-                            "type": e["event"], "step": e["step"], "label": step_label(e["step"]),
-                            **{k: v for k, v in e.items() if k not in ("event", "step")}}))
+                        on_event=lambda e: _emit_step_event(sess, e))
         sess.events.emit({"type": "state_read_end"})
-        sess.events.emit({"type": "state", **state,
-                          "label": step_label(state["step"]) if state.get("step") else None})
+        _emit_state(sess, state)
         q.put({"type": "state", "state": state})
         sess.messages.append({"role": "user",
                               "content": f"[run_id={run_id}] {query}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
@@ -327,6 +335,213 @@ def run_events(run_id: str, request: Request, last_id: int = 0):
                 last = e["id"]
 
     return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+#============== 决策确认与失败重试(T5,契约见 AGENT/main_agent.md「决策点结构化确认契约」) ===============
+
+ROLE_ENUM = ("test_id", "id_number", "ds", "mobile", "target", "month", "feature", "exclude")
+JOIN_KEY_ENUM = ("not_key", "x_join_x", "y_join_x", "x_join_x+y_join_x")
+CANONICAL_ID = ("test_id", "id_number", "mobile", "ds")  # 与 agents/preprocess_agent.py 同源,改则同改
+
+
+def _bad_param(msg):
+    """schema 校验失败统一 400 invalid_param;server 不生成默认值(禁代填)"""
+    raise HTTPException(status_code=400, detail=f"invalid_param:{msg}")
+
+
+def _load_run_config(run_id):
+    path = ROOT / "config" / "runs" / f"{run_id}.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"run 级 config 不存在:config/runs/{run_id}.json")
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+def _write_envelope(run_id, step, env):
+    """确认写回:原信封整体更新(保留 run_id/tool/timestamp/params 等原字段)"""
+    path = ROOT / "artifacts" / f"{run_id}_{step}.json"
+    path.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@app.get("/api/runs/{run_id}/config")
+def run_config(run_id: str):
+    """run 级 config 只读(确认卡预填:fst 阈值表 screen_rules、超参 search_space 键)"""
+    _check_run_id(run_id)
+    _, cfg = _load_run_config(run_id)
+    return {"run_id": run_id, "config": cfg}
+
+
+def _confirm_column_role_infer(run_id, decisions, cfg):
+    """列角色推断(column_role_infer):decisions.column_roles 按(file_key,column)全量合并,
+    保留 suspect/basis,改动行 source=user_modified;CANONICAL_ID 角色新列名锁定角色值;
+    config column_mapping 按 new_name≠原始列名行生成"""
+    env = _read_envelope(run_id, "column_role_infer")
+    rows = env["results"]["column_roles"]
+    dec = decisions.get("column_roles")
+    if not isinstance(dec, list) or len(dec) != len(rows):
+        _bad_param("column_roles 须为列表且覆盖信封全部列")
+    index = {(r["file_key"], r["column"]): r for r in rows}
+    seen = set()
+    for d in dec:
+        if not isinstance(d, dict):
+            _bad_param("column_roles 行须为对象")
+        for k in ("file_key", "column", "role", "join_key", "new_name"):
+            if k not in d:
+                _bad_param(f"column_roles 行缺字段 {k}")
+        key = (d["file_key"], d["column"])
+        if key not in index or key in seen:
+            _bad_param(f"column_roles 行键非法或重复:{key}")
+        seen.add(key)
+        if d["role"] not in ROLE_ENUM:
+            _bad_param(f"role 非法:{d['role']}(8 值枚举)")
+        if d["join_key"] not in JOIN_KEY_ENUM:
+            _bad_param(f"join_key 非法:{d['join_key']}")
+        if not isinstance(d["new_name"], str) or not d["new_name"]:
+            _bad_param("new_name 须为非空字符串")
+    for d in dec:
+        r = index[(d["file_key"], d["column"])]
+        new_name = d["role"] if d["role"] in CANONICAL_ID else d["new_name"]
+        if (r["role"], r["join_key"], r["new_name"]) != (d["role"], d["join_key"], new_name):
+            r["source"] = "user_modified"
+        r.update(role=d["role"], join_key=d["join_key"], new_name=new_name)
+    env["results"]["phase"] = "confirmed"
+    env["results"]["user_confirmed"] = True
+    cfg["data"]["column_mapping"] = {r["column"]: r["new_name"] for r in rows if r["new_name"] != r["column"]}
+    _write_envelope(run_id, "column_role_infer", env)
+
+
+def _confirm_fst_var_select(run_id, decisions, cfg):
+    """规则初筛(fst_var_select)门前置特例:写回 analysis_fst_var_select 信封 user_confirmed=true,
+    config screen_rules 整体替换为 decisions.screen_rules"""
+    rules = decisions.get("screen_rules")
+    if not isinstance(rules, list) or not rules:
+        _bad_param("screen_rules 须为非空列表")
+    for r in rules:
+        if not isinstance(r, dict):
+            _bad_param("screen_rules 行须为对象")
+        for k in ("stat", "op", "value", "level"):
+            if k not in r:
+                _bad_param(f"screen_rules 行缺字段 {k}")
+        if not isinstance(r["stat"], str) or not r["stat"]:
+            _bad_param("stat 须为非空字符串")
+        if r["op"] not in ("<=", ">="):
+            _bad_param(f"op 非法:{r['op']}(<=/>=)")
+        if isinstance(r["value"], bool) or not isinstance(r["value"], (int, float)):
+            _bad_param("value 须为数值")
+        if r["level"] not in ("exclude", "warn"):
+            _bad_param(f"level 非法:{r['level']}(exclude/warn)")
+    env = _read_envelope(run_id, "analysis_fst_var_select")
+    env["results"]["user_confirmed"] = True
+    cfg["screen_rules"] = rules
+    _write_envelope(run_id, "analysis_fst_var_select", env)
+
+
+def _confirm_final_var_select(run_id, decisions, cfg):
+    """指标终筛(final_var_select):selected∪dropped 须等于信封全指标且不重复"""
+    env = _read_envelope(run_id, "final_var_select")
+    res = env["results"]
+    universe = set(res["selected"]) | {d["feature"] for d in res["dropped"]}
+    selected = decisions.get("selected")
+    dropped = decisions.get("dropped")
+    if not isinstance(selected, list) or not isinstance(dropped, list):
+        _bad_param("selected/dropped 须为列表")
+    for d in dropped:
+        if not isinstance(d, dict) or "feature" not in d or "reason" not in d:
+            _bad_param("dropped 行须含 feature/reason")
+        if not isinstance(d["reason"], str) or not d["reason"]:
+            _bad_param("dropped.reason 须为非空字符串")
+    feats = list(selected) + [d["feature"] for d in dropped]
+    if len(feats) != len(set(feats)) or set(feats) != universe:
+        _bad_param("selected∪dropped 须等于信封全指标且不重复")
+    res.update(selected=selected, dropped=dropped, user_confirmed=True)
+    _write_envelope(run_id, "final_var_select", env)
+
+
+def _confirm_hyperparam_choose(run_id, decisions, cfg):
+    """超参挑选(hyperparam_choose):trial_id∈candidates,chosen_params 键=search_space 键"""
+    env = _read_envelope(run_id, "hyperparam_choose")
+    res = env["results"]
+    trial_id = decisions.get("trial_id")
+    chosen = decisions.get("chosen_params")
+    cand_ids = {c["trial_id"] for c in res["candidates"]}
+    if trial_id not in cand_ids:
+        _bad_param(f"trial_id 不在 candidates:{trial_id}")
+    keys = set(cfg["search"]["search_space"])
+    if not isinstance(chosen, dict) or set(chosen) != keys:
+        _bad_param("chosen_params 键须等于 config search.search_space 键")
+    res.update(trial_id=trial_id, chosen_params=chosen, chosen_by="user", user_confirmed=True)
+    _write_envelope(run_id, "hyperparam_choose", env)
+
+
+_CONFIRM_HANDLERS = {
+    "column_role_infer": _confirm_column_role_infer,
+    "fst_var_select": _confirm_fst_var_select,
+    "final_var_select": _confirm_final_var_select,
+    "hyperparam_choose": _confirm_hyperparam_choose,
+}
+
+
+def _advance_bg(sess, run_id):
+    """确认/重试后的后台推进线程:advance(on_event→events)+终态 state 事件;不走 LLM"""
+    try:
+        sess.events.emit({"type": "state_read_start"})
+        state = advance(run_id, step_params=sess.step_params,
+                        on_event=lambda e: _emit_step_event(sess, e))
+        sess.events.emit({"type": "state_read_end"})
+        _emit_state(sess, state)
+    except Exception as e:
+        sess.events.emit({"type": "advance_error", "message": str(e)})
+    finally:
+        sess.lock.release()
+
+
+@app.post("/api/runs/{run_id}/confirm")
+def confirm(run_id: str, step: str = Body(...), decisions: dict = Body(...)):
+    """决策确认写回:门控 locate_next=paused 且 step 匹配(禁抢跑),否则 409;
+    schema 校验失败 400(禁代填);写回信封+config 后后台线程触发 advance 继续 WORKFLOW"""
+    _check_run_id(run_id)
+    _load_run_config(run_id)
+    if step not in _CONFIRM_HANDLERS:
+        _bad_param(f"非决策步:{step}")
+    loc = locate_next(run_id)
+    if loc["state"] != "paused" or loc.get("step") != step:
+        raise HTTPException(status_code=409,
+                            detail=f"禁抢跑:当前定位 {loc['state']}:{loc.get('step')},仅 paused 且 step 匹配可确认")
+    sess = _get_session(run_id)
+    if not sess.lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")
+    try:
+        cfg_path, cfg = _load_run_config(run_id)
+        _CONFIRM_HANDLERS[step](run_id, decisions, cfg)
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        sess.lock.release()
+        raise
+    # 系统注记入对话历史:下一轮 LLM 可见确认事实;不进本轮 LLM
+    sess.messages.append({"role": "user",
+                          "content": f"[系统注记] 用户已确认 {step_label(step)},user_confirmed=true,按 WORKFLOW 继续"})
+    sess.events.emit({"type": "confirmed", "step": step, "label": step_label(step)})
+    threading.Thread(target=_advance_bg, args=(sess, run_id), daemon=True).start()
+    return {"run_id": run_id, "step": step, "status": "confirmed"}
+
+
+@app.post("/api/runs/{run_id}/retry")
+def retry(run_id: str):
+    """失败重试(用户触发):门控 locate_next=pending 且当前步失败信封存在,否则 409;
+    初筛前置分析路由时信封名用 analysis_fst_var_select;tool_missing/invalid_data 不自动重试"""
+    _check_run_id(run_id)
+    _load_run_config(run_id)
+    loc = locate_next(run_id)
+    if loc["state"] != "pending":
+        raise HTTPException(status_code=409, detail=f"当前定位 {loc['state']},仅 pending 且失败可重试")
+    err_step = "analysis_fst_var_select" if loc.get("agent") == "analysis_agent" else loc["step"]
+    if _read_error_envelope(run_id, err_step) is None:
+        raise HTTPException(status_code=409, detail=f"当前步骤无失败信封:{step_label(err_step)},无需重试")
+    sess = _get_session(run_id)
+    if not sess.lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")
+    sess.events.emit({"type": "retry", "step": loc["step"], "label": step_label(loc["step"])})
+    threading.Thread(target=_advance_bg, args=(sess, run_id), daemon=True).start()
+    return {"run_id": run_id, "step": loc["step"], "status": "retrying"}
 
 
 #============== 资源管理器与文件预览 ===============

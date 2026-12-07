@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 # tests/test_server.py — webui server 层单测(沙箱:server.ROOT 与 cwd 均指向临时目录,仓库零污染)
+import json
 import shutil
 from pathlib import Path
 
@@ -27,3 +28,260 @@ def test_new_run_visible_before_first_envelope(client):
     rid = client.post("/api/runs").json()["run_id"]
     runs = client.get("/api/runs").json()["runs"]
     assert rid in [r["run_id"] for r in runs], "新起 run 未出现在 /api/runs(信封落库前)"
+
+
+#============== T5:confirm/retry 端点 ===============
+
+def _mk_env(tmp_path, run_id, step, results=None, status="success"):
+    """落最小合法信封:success→artifacts/,非 success→errors/(含 error 三要素)"""
+    d = tmp_path / ("artifacts" if status == "success" else "errors")
+    d.mkdir(exist_ok=True)
+    env = {"run_id": run_id, "step": step, "tool": "t", "timestamp": "2026-12-07T00:00:00+08:00",
+           "params": {}, "status": status, "results": results or {}, "summary": {}}
+    if status != "success":
+        env["results"] = {}
+        env["error"] = {"code": "business_error", "message": "m", "hint": "h"}
+    (d / f"{run_id}_{step}.json").write_text(json.dumps(env, ensure_ascii=False), encoding="utf-8")
+    return env
+
+
+def _prefix(tmp_path, run_id, last_step):
+    """落 last_step 之前(不含)全部步骤 success 信封;决策步 user_confirmed=true;
+    仅 last_step 在初筛之后时 stat_wide_merge 带 waterfall(初筛完成判定)并补 analysis 确认信封"""
+    steps = [s["step"] for s in server.WORKFLOW]
+    idx = steps.index(last_step)
+    fst_idx = steps.index("fst_var_select")
+    for s in server.WORKFLOW[:idx]:
+        res = {}
+        if s["decision"] and s["step"] != "fst_var_select":
+            res["user_confirmed"] = True
+        if s["step"] == "stat_wide_merge" and idx > fst_idx:
+            res["waterfall"] = []
+        _mk_env(tmp_path, run_id, s["step"], res)
+    if idx > fst_idx:
+        _mk_env(tmp_path, run_id, "analysis_fst_var_select", {"user_confirmed": True})
+
+
+@pytest.fixture
+def stub_advance(monkeypatch):
+    """advance 桩:避免真实执行;记录调用供断言"""
+    calls = []
+
+    def fake(run_id, config=None, step_params=None, on_event=None):
+        calls.append(run_id)
+        return {"state": "done", "executed": []}
+
+    monkeypatch.setattr(server, "advance", fake)
+    return calls
+
+
+def _wait_bg(run_id):
+    """阻塞获取 run 锁即后台推进线程已结束(端点持锁,线程 finally 释放)"""
+    sess = server._get_session(run_id)
+    with sess.lock:
+        pass
+
+
+def _role_rows():
+    return [{"file_key": "data_x_1", "column": "f0", "role": "feature", "join_key": "not_key",
+             "new_name": "f0", "suspect": True, "basis": "命中指标字典", "source": "inferred"},
+            {"file_key": "data_x_1", "column": "phone_no", "role": "mobile", "join_key": "not_key",
+             "new_name": "mobile", "suspect": False, "basis": "LLM 语义推断", "source": "inferred"}]
+
+
+def _pause_role(tmp_path, rid):
+    _mk_env(tmp_path, rid, "data_peek")
+    _mk_env(tmp_path, rid, "column_role_infer",
+            {"phase": "roles_pending", "column_roles": _role_rows(), "user_confirmed": False})
+
+
+def _dec_roles():
+    return {"column_roles": [
+        {"file_key": "data_x_1", "column": "f0", "role": "exclude", "join_key": "not_key", "new_name": "f0"},
+        {"file_key": "data_x_1", "column": "phone_no", "role": "mobile", "join_key": "not_key", "new_name": "mobile"}]}
+
+
+def test_confirm_rejected_when_not_paused(client, stub_advance):
+    """门控:locate_next=pending(无信封)时确认 → 409 禁抢跑"""
+    rid = client.post("/api/runs").json()["run_id"]
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "column_role_infer", "decisions": _dec_roles()})
+    assert resp.status_code == 409
+    assert not stub_advance
+
+
+def test_confirm_rejected_step_mismatch(client, tmp_path, stub_advance):
+    """门控:paused 步与提交 step 不匹配 → 409"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _pause_role(tmp_path, rid)
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "final_var_select", "decisions": {}})
+    assert resp.status_code == 409
+
+
+def test_confirm_invalid_enum_400(client, tmp_path, stub_advance):
+    """schema 校验:非法 role 枚举 → 400 invalid_param,信封不写回"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _pause_role(tmp_path, rid)
+    dec = _dec_roles()
+    dec["column_roles"][0]["role"] = "not_a_role"
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
+    assert resp.status_code == 400 and "invalid_param" in resp.json()["detail"]
+    env = json.loads((tmp_path / "artifacts" / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    assert env["results"]["user_confirmed"] is False
+
+
+def test_confirm_missing_field_400(client, tmp_path, stub_advance):
+    """schema 校验:行缺 join_key 字段 → 400,禁代填"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _pause_role(tmp_path, rid)
+    dec = _dec_roles()
+    del dec["column_roles"][0]["join_key"]
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
+    assert resp.status_code == 400
+
+
+def test_column_role_confirm_writeback(client, tmp_path, stub_advance):
+    """写回:改动行 source=user_modified、保留 suspect/basis;未改行 source 不变;
+    phase=confirmed、user_confirmed=true;config column_mapping 按 new_name≠原始列名生成;
+    写回后后台 advance 被触发"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _pause_role(tmp_path, rid)
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": _dec_roles()})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    env = json.loads((tmp_path / "artifacts" / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    res = env["results"]
+    assert res["phase"] == "confirmed" and res["user_confirmed"] is True
+    r0, r1 = res["column_roles"]
+    assert r0["role"] == "exclude" and r0["source"] == "user_modified"
+    assert r0["suspect"] is True and r0["basis"] == "命中指标字典"
+    assert r1["source"] == "inferred"  # 未改动行不改标
+    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    assert cfg["data"]["column_mapping"] == {"phone_no": "mobile"}
+    assert stub_advance == [rid]
+
+
+def test_fst_confirm_writeback(client, tmp_path, stub_advance):
+    """初筛门前置特例:写回 analysis_fst_var_select 信封 user_confirmed=true,
+    config screen_rules 整体替换;stat_wide_merge 信封不动"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _prefix(tmp_path, rid, "fst_var_select")
+    _mk_env(tmp_path, rid, "analysis_fst_var_select",
+            {"iv_table": [], "psi_table": [], "user_confirmed": False})
+    rules = [{"stat": "iv_total", "op": ">=", "value": 0.05, "level": "exclude"}]
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "fst_var_select", "decisions": {"screen_rules": rules}})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    env = json.loads((tmp_path / "artifacts" / f"{rid}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
+    assert env["results"]["user_confirmed"] is True
+    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    assert cfg["screen_rules"] == rules
+    assert stub_advance == [rid]
+
+
+def test_fst_confirm_invalid_op_400(client, tmp_path, stub_advance):
+    rid = client.post("/api/runs").json()["run_id"]
+    _prefix(tmp_path, rid, "fst_var_select")
+    _mk_env(tmp_path, rid, "analysis_fst_var_select", {"user_confirmed": False})
+    rules = [{"stat": "iv_total", "op": "!=", "value": 0.05, "level": "exclude"}]
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "fst_var_select", "decisions": {"screen_rules": rules}})
+    assert resp.status_code == 400
+
+
+def _pause_final(tmp_path, rid):
+    _prefix(tmp_path, rid, "final_var_select")
+    _mk_env(tmp_path, rid, "final_var_select",
+            {"selected": ["a"], "dropped": [{"feature": "b", "reason": "低IV"}], "user_confirmed": False})
+
+
+def test_final_confirm_writeback(client, tmp_path, stub_advance):
+    """终筛写回:保留勾选翻转→selected/dropped 更新,user_confirmed=true"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _pause_final(tmp_path, rid)
+    dec = {"selected": ["b"], "dropped": [{"feature": "a", "reason": "用户剔除"}]}
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "final_var_select", "decisions": dec})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    env = json.loads((tmp_path / "artifacts" / f"{rid}_final_var_select.json").read_text(encoding="utf-8"))
+    assert env["results"]["selected"] == ["b"]
+    assert env["results"]["dropped"] == [{"feature": "a", "reason": "用户剔除"}]
+    assert env["results"]["user_confirmed"] is True
+
+
+def test_final_confirm_coverage_mismatch_400(client, tmp_path, stub_advance):
+    """selected∪dropped 不等于信封全指标 → 400"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _pause_final(tmp_path, rid)
+    dec = {"selected": ["a"], "dropped": []}  # 丢失指标 b
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "final_var_select", "decisions": dec})
+    assert resp.status_code == 400
+
+
+def _pause_hyper(tmp_path, rid):
+    _prefix(tmp_path, rid, "hyperparam_choose")
+    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    keys = list(cfg["search"]["search_space"])
+    row = {"trial_id": 3, "status": "OK", "objective_value": 0.8, **{k: 1 for k in keys}}
+    _mk_env(tmp_path, rid, "hyperparam_choose",
+            {"candidates": [row], "sort_rules": [], "chosen_params": {k: 1 for k in keys},
+             "chosen_by": "user", "trial_id": 3, "user_confirmed": False})
+    return keys
+
+
+def test_hyper_confirm_writeback(client, tmp_path, stub_advance):
+    rid = client.post("/api/runs").json()["run_id"]
+    keys = _pause_hyper(tmp_path, rid)
+    dec = {"trial_id": 3, "chosen_params": {k: 2 for k in keys}}
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "hyperparam_choose", "decisions": dec})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    env = json.loads((tmp_path / "artifacts" / f"{rid}_hyperparam_choose.json").read_text(encoding="utf-8"))
+    assert env["results"]["trial_id"] == 3
+    assert env["results"]["chosen_params"] == {k: 2 for k in keys}
+    assert env["results"]["chosen_by"] == "user" and env["results"]["user_confirmed"] is True
+
+
+def test_hyper_confirm_bad_trial_400(client, tmp_path, stub_advance):
+    rid = client.post("/api/runs").json()["run_id"]
+    keys = _pause_hyper(tmp_path, rid)
+    dec = {"trial_id": 999, "chosen_params": {k: 1 for k in keys}}
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "hyperparam_choose", "decisions": dec})
+    assert resp.status_code == 400
+
+
+def test_retry_gate(client, tmp_path, stub_advance):
+    """重试门控:pending 无失败信封→409;落失败信封后→200 且 advance 触发;paused→409"""
+    rid = client.post("/api/runs").json()["run_id"]
+    assert client.post(f"/api/runs/{rid}/retry").status_code == 409  # pending 无失败信封
+    _mk_env(tmp_path, rid, "data_peek", status="error")
+    resp = client.post(f"/api/runs/{rid}/retry")
+    assert resp.status_code == 200 and resp.json()["step"] == "data_peek"
+    _wait_bg(rid)
+    assert stub_advance == [rid]
+    # paused 场景不可重试
+    rid2 = client.post("/api/runs").json()["run_id"]
+    _pause_role(tmp_path, rid2)
+    assert client.post(f"/api/runs/{rid2}/retry").status_code == 409
+
+
+def test_retry_analysis_route_envelope_name(client, tmp_path, stub_advance):
+    """初筛前置分析路由:失败信封名 analysis_fst_var_select(非 fst_var_select)"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _prefix(tmp_path, rid, "fst_var_select")  # 无 analysis 信封 → pending 路由 analysis_agent
+    assert client.post(f"/api/runs/{rid}/retry").status_code == 409
+    _mk_env(tmp_path, rid, "analysis_fst_var_select", status="error")
+    resp = client.post(f"/api/runs/{rid}/retry")
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    assert stub_advance == [rid]
+
+
+def test_run_config_readonly(client):
+    """GET config:run 级 config 只读透传(确认卡预填数据源)"""
+    rid = client.post("/api/runs").json()["run_id"]
+    data = client.get(f"/api/runs/{rid}/config").json()
+    assert data["run_id"] == rid
+    assert "screen_rules" in data["config"] and "search_space" in data["config"]["search"]

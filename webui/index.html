@@ -74,6 +74,31 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 #json-tree .jstr { color: #0a7d32; }
 #json-tree .jnum { color: #1a66cc; }
 
+/* ============ 确认卡/失败卡(CHAT 列消息流内) ============ */
+.confirm-card { border: 1px solid var(--accent); border-radius: 6px; padding: 8px;
+  margin: 8px 0; background: #fff; }
+.confirm-card.done { opacity: .55; }
+.confirm-card h4 { font-size: 13px; margin-bottom: 6px; color: var(--accent); }
+.confirm-card.fail-card { border-color: var(--danger); }
+.confirm-card.fail-card h4 { color: var(--danger); }
+.cc-toolbar { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+.cc-toolbar input[type="text"] { flex: 1; min-width: 80px; font: inherit; padding: 2px 6px;
+  border: 1px solid var(--border); border-radius: 3px; }
+.cc-table-wrap { overflow: auto; max-height: 320px; border: 1px solid var(--border); margin-bottom: 6px; }
+.cc-table-wrap table { border-collapse: separate; border-spacing: 0; white-space: nowrap; font-size: 12px; }
+.cc-table-wrap th, .cc-table-wrap td { border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border); padding: 2px 6px; text-align: left; }
+.cc-table-wrap th { background: var(--bg-head); position: sticky; top: 0; z-index: 1; }
+.cc-table-wrap input, .cc-table-wrap select { font: inherit; font-size: 12px; }
+.cc-table-wrap input[type="text"], .cc-table-wrap input[type="number"] {
+  width: 110px; border: 1px solid var(--border); border-radius: 2px; padding: 1px 4px; }
+.cc-actions { display: flex; gap: 6px; align-items: center; }
+.cc-hint { font-size: 11px; color: var(--muted); }
+.cc-ref { margin-bottom: 6px; font-size: 12px; }
+.cc-ref summary { cursor: pointer; color: var(--muted); }
+.fail-detail { font-size: 12px; margin-bottom: 6px; word-break: break-all; }
+.fail-detail .hint { color: var(--muted); }
+
 /* ============ 资源管理器目录树 ============ */
 #fs-tree { padding: 4px; font-size: 12px; }
 .tree-node { white-space: nowrap; }
@@ -462,6 +487,334 @@ function setChatEnabled(enabled) {
   $("chat-send").disabled = !enabled;
 }
 
+/* ============ 决策确认卡/失败卡(T5,契约 AGENT/main_agent.md「决策点结构化确认契约」) ============ */
+/* 步骤中文名映射:server STEP_CN 镜像(AGENTS.md 2.4 注册表),同源改则同改 */
+const STEP_CN = {
+  data_peek: "数据窥探", column_role_infer: "列角色推断", pre_join_clean: "拼表前清洗",
+  data_join: "宽表连接", missing_single_stats: "缺失单一值统计", iv_decay_stats: "IV衰减率统计",
+  psi_stats: "PSI统计", stat_wide_merge: "统计量宽表合并", fst_var_select: "规则初筛",
+  correlation_cluster: "相关性聚簇", pre_model_importance: "预模型重要度",
+  stat_wide_complete: "统计量宽表补齐", final_var_select: "指标终筛", bayes_search: "贝叶斯寻参",
+  shap_contrib_analysis: "SHAP贡献分析", hyperparam_choose: "超参挑选",
+  model_train_eval: "正式建模评估", model_save: "模型保存", final_report: "最终报告",
+  analysis_fst_var_select: "初筛前置分析",
+};
+const stepLabel = (s) => (STEP_CN[s] || s) + "(" + s + ")";
+const ROLES = ["test_id", "id_number", "ds", "mobile", "target", "month", "feature", "exclude"];
+const JOIN_KEYS = ["not_key", "x_join_x", "y_join_x", "x_join_x+y_join_x"];
+const CANONICAL_ID = ["test_id", "id_number", "mobile", "ds"]; // 新列名锁定角色值
+
+function activeCard(step) {
+  return document.querySelector('.confirm-card[data-step="' + step + '"]:not(.done)');
+}
+function cardShell(step, title, fail) {
+  const box = $("chat-messages");
+  const ph = box.querySelector(".placeholder");
+  if (ph) ph.remove();
+  const card = document.createElement("div");
+  card.className = "confirm-card" + (fail ? " fail-card" : "");
+  card.dataset.step = step;
+  const h = document.createElement("h4");
+  h.textContent = title;
+  card.appendChild(h);
+  box.appendChild(card);
+  box.scrollTop = box.scrollHeight;
+  return card;
+}
+function disableCard(card) {
+  card.classList.add("done");
+  card.querySelectorAll("input,select,button").forEach((el) => (el.disabled = true));
+}
+function ccTable(card, headers) {
+  const wrap = document.createElement("div");
+  wrap.className = "cc-table-wrap";
+  wrap.appendChild(simpleTable(headers, []));
+  card.appendChild(wrap);
+  return wrap.querySelector("tbody");
+}
+function simpleTable(columns, rows) {
+  const table = document.createElement("table");
+  const thead = document.createElement("thead");
+  const hr = document.createElement("tr");
+  for (const c of columns) {
+    const th = document.createElement("th");
+    th.textContent = c;
+    hr.appendChild(th);
+  }
+  thead.appendChild(hr);
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const row of rows) {
+    const tr = document.createElement("tr");
+    for (const v of row) {
+      const td = document.createElement("td");
+      td.textContent = v === null || v === undefined ? "" : String(v);
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  return table;
+}
+function sel(options, value) {
+  const s = document.createElement("select");
+  for (const o of options) {
+    const op = document.createElement("option");
+    op.value = o;
+    op.textContent = o;
+    s.appendChild(op);
+  }
+  s.value = value;
+  return s;
+}
+function inp(type, value) {
+  const i = document.createElement("input");
+  i.type = type;
+  i.value = value === null || value === undefined ? "" : value;
+  return i;
+}
+function tdOf(el) {
+  const td = document.createElement("td");
+  td.appendChild(el);
+  return td;
+}
+async function fetchRunConfig() {
+  return (await (await fetch("/api/runs/" + store.runId + "/config")).json()).config;
+}
+async function submitConfirm(step, decisions, card) {
+  const resp = await fetch("/api/runs/" + store.runId + "/confirm", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ step, decisions }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json();
+    addLine("确认失败:" + (err.detail || resp.status), "msg-error");
+    return;
+  }
+  disableCard(card); // confirmed 事件亦会置灰(幂等),过程线由事件渲染
+  refreshRuns();
+}
+function ccSubmit(card, label, onClick) {
+  const row = document.createElement("div");
+  row.className = "cc-actions";
+  const btn = document.createElement("button");
+  btn.textContent = label;
+  btn.addEventListener("click", onClick);
+  row.appendChild(btn);
+  const hint = document.createElement("span");
+  hint.className = "cc-hint";
+  hint.textContent = "确认后写回信封与 config,自动继续 WORKFLOW";
+  row.appendChild(hint);
+  card.appendChild(row);
+}
+
+function renderConfirmCard(step, results) {
+  if (activeCard(step)) return; // 事件与 locate 补渲染去重
+  if (step === "column_role_infer") renderRoleCard(results);
+  else if (step === "fst_var_select") renderFstCard(results);
+  else if (step === "final_var_select") renderFinalCard(results);
+  else if (step === "hyperparam_choose") renderHyperCard(results);
+}
+
+/* 列角色推断:单卡五列 + 搜索筛选 + 批量归入角色;CANONICAL_ID 新列名锁定 */
+function renderRoleCard(results) {
+  const card = cardShell("column_role_infer", "决策确认 " + stepLabel("column_role_infer"));
+  const rows = (results.column_roles || []).map((r) => ({ ...r }));
+  const bar = document.createElement("div");
+  bar.className = "cc-toolbar";
+  const search = inp("text", "");
+  search.placeholder = "搜索文件/列/新列名";
+  const bulkSel = sel(ROLES, "feature");
+  const bulkBtn = document.createElement("button");
+  bulkBtn.textContent = "批量归入角色";
+  bar.append(search, bulkSel, bulkBtn);
+  card.appendChild(bar);
+  const tbody = ccTable(card, ["所属文件", "原始列名", "角色", "连接键", "新列名"]);
+  const trs = [];
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    const tdF = document.createElement("td");
+    tdF.textContent = r.file_key;
+    const tdC = document.createElement("td");
+    tdC.textContent = r.column;
+    const roleSel = sel(ROLES, r.role);
+    const jkSel = sel(JOIN_KEYS, r.join_key);
+    const nameInp = inp("text", r.new_name);
+    const lock = () => {
+      const canonical = CANONICAL_ID.includes(roleSel.value);
+      if (canonical) nameInp.value = roleSel.value;
+      nameInp.disabled = canonical;
+    };
+    roleSel.addEventListener("change", lock);
+    lock();
+    tr.append(tdF, tdC, tdOf(roleSel), tdOf(jkSel), tdOf(nameInp));
+    tbody.appendChild(tr);
+    trs.push({ tr, r, roleSel, jkSel, nameInp, visible: true });
+  }
+  const applyFilter = () => {
+    const q = search.value.trim().toLowerCase();
+    for (const t of trs) {
+      t.visible = !q || [t.r.file_key, t.r.column, t.nameInp.value]
+        .some((v) => String(v).toLowerCase().includes(q));
+      t.tr.style.display = t.visible ? "" : "none";
+    }
+  };
+  search.addEventListener("input", applyFilter);
+  bulkBtn.addEventListener("click", () => {
+    for (const t of trs) if (t.visible) {
+      t.roleSel.value = bulkSel.value;
+      t.roleSel.dispatchEvent(new Event("change"));
+    }
+  });
+  ccSubmit(card, "确认角色表", () => {
+    const decisions = { column_roles: trs.map((t) => ({
+      file_key: t.r.file_key, column: t.r.column,
+      role: t.roleSel.value, join_key: t.jkSel.value, new_name: t.nameInp.value })) };
+    submitConfirm("column_role_infer", decisions, card);
+  });
+}
+
+/* 规则初筛:IV/PSI 分位分箱表参考 + screen_rules 编辑表(预填当前 config 值) */
+async function renderFstCard(results) {
+  const card = cardShell("fst_var_select", "阈值确认 " + stepLabel("fst_var_select"));
+  for (const [key, title] of [["iv_table", "IV 分位分箱表"], ["psi_table", "PSI 分位分箱表"]]) {
+    const data = results[key];
+    if (!Array.isArray(data) || !data.length) continue;
+    const det = document.createElement("details");
+    det.className = "cc-ref";
+    const sum = document.createElement("summary");
+    sum.textContent = title + "(参考," + data.length + " 行)";
+    det.appendChild(sum);
+    const wrap = document.createElement("div");
+    wrap.className = "cc-table-wrap";
+    wrap.appendChild(simpleTable(Object.keys(data[0]), data.map((r) => Object.values(r))));
+    det.appendChild(wrap);
+    card.appendChild(det);
+  }
+  const cfg = await fetchRunConfig();
+  const tbody = ccTable(card, ["stat", "op", "value", "level"]);
+  const trs = [];
+  for (const r of cfg.screen_rules || []) {
+    const tr = document.createElement("tr");
+    const statInp = inp("text", r.stat);
+    const opSel = sel(["<=", ">="], r.op);
+    const valInp = inp("number", r.value);
+    valInp.step = "any";
+    const lvlSel = sel(["exclude", "warn"], r.level);
+    tr.append(tdOf(statInp), tdOf(opSel), tdOf(valInp), tdOf(lvlSel));
+    tbody.appendChild(tr);
+    trs.push({ statInp, opSel, valInp, lvlSel });
+  }
+  ccSubmit(card, "确认阈值", () => {
+    const screen_rules = trs.map((t) => ({ stat: t.statInp.value, op: t.opSel.value,
+      value: Number(t.valInp.value), level: t.lvlSel.value }));
+    submitConfirm("fst_var_select", { screen_rules }, card);
+  });
+}
+
+/* 指标终筛:selected∪dropped 全指标保留勾选 + 剔除原因编辑 */
+function renderFinalCard(results) {
+  const card = cardShell("final_var_select", "决策确认 " + stepLabel("final_var_select"));
+  const items = [
+    ...(results.selected || []).map((f) => ({ feature: f, kept: true, reason: "" })),
+    ...(results.dropped || []).map((d) => ({ feature: d.feature, kept: false, reason: d.reason })),
+  ];
+  const tbody = ccTable(card, ["保留", "指标", "剔除原因"]);
+  const trs = [];
+  for (const it of items) {
+    const tr = document.createElement("tr");
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.checked = it.kept;
+    const reasonInp = inp("text", it.reason);
+    const sync = () => { reasonInp.disabled = chk.checked; };
+    chk.addEventListener("change", sync);
+    sync();
+    const tdF = document.createElement("td");
+    tdF.textContent = it.feature;
+    tr.append(tdOf(chk), tdF, tdOf(reasonInp));
+    tbody.appendChild(tr);
+    trs.push({ it, chk, reasonInp });
+  }
+  ccSubmit(card, "确认终筛", () => {
+    const selected = [], dropped = [];
+    for (const t of trs) {
+      if (t.chk.checked) selected.push(t.it.feature);
+      else dropped.push({ feature: t.it.feature, reason: t.reasonInp.value });
+    }
+    submitConfirm("final_var_select", { selected, dropped }, card);
+  });
+}
+
+/* 超参挑选:candidates 表单选 trial,chosen_params=行按 search_space 键子集 */
+async function renderHyperCard(results) {
+  const card = cardShell("hyperparam_choose", "决策确认 " + stepLabel("hyperparam_choose"));
+  const cfg = await fetchRunConfig();
+  const keys = Object.keys(cfg.search.search_space);
+  const candidates = results.candidates || [];
+  const metrics = ["objective_value", "oot_ks", "test_ks", "test_auc", "shap_max_drift_ratio"];
+  const tbody = ccTable(card, ["选择", "trial_id", "status", ...keys, ...metrics]);
+  let chosen = results.trial_id;
+  for (const c of candidates) {
+    const tr = document.createElement("tr");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "cc-trial";
+    radio.checked = c.trial_id === chosen;
+    radio.addEventListener("change", () => { if (radio.checked) chosen = c.trial_id; });
+    tr.appendChild(tdOf(radio));
+    for (const k of ["trial_id", "status", ...keys, ...metrics]) {
+      const td = document.createElement("td");
+      td.textContent = c[k] === null || c[k] === undefined ? "" : String(c[k]);
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  ccSubmit(card, "确认超参", () => {
+    const row = candidates.find((c) => c.trial_id === chosen);
+    if (!row) { addLine("请先选择一个 trial", "msg-error"); return; }
+    const chosen_params = {};
+    for (const k of keys) chosen_params[k] = row[k];
+    submitConfirm("hyperparam_choose", { trial_id: chosen, chosen_params }, card);
+  });
+}
+
+/* 失败卡:code/message/hint 三要素 + 用户触发重试 */
+function renderFailCard(step, err) {
+  if (activeCard(step)) return;
+  const card = cardShell(step, "失败重试 " + stepLabel(step), true);
+  const d = document.createElement("div");
+  d.className = "fail-detail";
+  d.textContent = "code: " + (err.code || "") + " / message: " + (err.message || "");
+  card.appendChild(d);
+  if (err.hint) {
+    const h = document.createElement("div");
+    h.className = "fail-detail hint";
+    h.textContent = "hint: " + err.hint;
+    card.appendChild(h);
+  }
+  const row = document.createElement("div");
+  row.className = "cc-actions";
+  const btn = document.createElement("button");
+  btn.textContent = "重试本步";
+  btn.addEventListener("click", async () => {
+    const resp = await fetch("/api/runs/" + store.runId + "/retry", { method: "POST" });
+    if (!resp.ok) {
+      const e = await resp.json();
+      addLine("重试失败:" + (e.detail || resp.status), "msg-error");
+      return;
+    }
+    disableCard(card);
+    refreshRuns();
+  });
+  row.appendChild(btn);
+  const hint = document.createElement("span");
+  hint.className = "cc-hint";
+  hint.textContent = "tool_missing/invalid_data 请先按 hint 处理后再重试";
+  row.appendChild(hint);
+  card.appendChild(row);
+}
+
 /* ============ 过程事件 SSE(/events):事件→UI 映射,断线 EventSource 自动重连+Last-Event-ID 补发 ============ */
 let es = null;
 const lastEventIds = {}; // run_id → 已收最大事件 id(切换回补发)
@@ -489,15 +842,29 @@ function handleProcessEvent(e) {
     refreshTree(); // 步骤落库后目录树刷新
   } else if (e.type === "state") {
     if (e.state === "paused") {
-      addLine("待确认 " + e.label + "(决策点,等待用户确认)", "msg-system");
+      addLine("待确认 " + e.label + ",请在确认卡完成确认", "msg-system");
+      renderConfirmCard(e.step, e.results || {});
     } else if (e.state === "stopped") {
       const err = e.error || {};
       addLine("已停止 " + (e.label || "") + ":" + (err.code || e.status || "") , "msg-error");
       if (err.hint) addSource("hint: " + err.hint);
+      renderFailCard(e.step, err.code ? err : { code: e.status });
     } else if (e.state === "done") {
       addLine("全流程完成", "msg-system");
     }
+    setChatEnabled(!store.streaming && !!store.runId);
     refreshRuns();
+  } else if (e.type === "confirmed") {
+    const card = activeCard(e.step);
+    if (card) disableCard(card);
+    addLine("已确认 " + e.label + ",继续推进", "msg-system");
+    setChatEnabled(false); // 后台 advance 推进中
+  } else if (e.type === "retry") {
+    addLine("重试 " + e.label, "msg-system");
+    setChatEnabled(false);
+  } else if (e.type === "advance_error") {
+    addLine("推进异常:" + e.message, "msg-error");
+    setChatEnabled(!store.streaming && !!store.runId);
   }
 }
 function openEvents(runId) {
@@ -524,6 +891,17 @@ async function switchRun(runId) {
   const data = await (await fetch("/api/runs/" + runId + "/chat")).json();
   for (const m of data.messages) addMsg(m.role, m.content);
   if (!data.messages.length) box.innerHTML = '<div class="placeholder">暂无对话,输入消息开始</div>';
+  // run 切换/刷新按 locate 补渲染确认卡/失败卡(信封即事实源;与事件渲染经 activeCard 去重)
+  const st = await (await fetch("/api/runs/" + runId + "/steps")).json();
+  if (st.locate.state === "paused") {
+    const s = st.steps.find((x) => x.step === st.locate.step);
+    const results = st.locate.step === "fst_var_select"
+      ? ((s || {}).analysis_envelope || {}).results : ((s || {}).envelope || {}).results;
+    renderConfirmCard(st.locate.step, results || {});
+  } else if (st.locate.state === "pending") {
+    const s = st.steps.find((x) => x.step === st.locate.step);
+    if (s && s.error_envelope) renderFailCard(st.locate.step, s.error_envelope.error || {});
+  }
   setChatEnabled(!data.busy);
 }
 $("run-select").addEventListener("change", (e) => switchRun(e.target.value));
