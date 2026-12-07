@@ -116,7 +116,7 @@ def _sheet_rows(path, idx):
 
 
 def test_xlsx_sheets_and_charts(sandbox, envelope):
-    """xlsx 生成,6 sheet 名与顺序固定;模型稳定性 1 图+分箱排序 1 图+分布统计 5 图(spread+图1全群体叠加+三组合图)"""
+    """xlsx 生成,6 sheet 名与顺序固定;模型稳定性 1 图+分箱排序 1 图+分布统计 5 图(spread+图1全群体叠加+三纯kde折线图)"""
     envelope("model_train_eval", _results())
     results, _ = final_report({}, RUN)
     path = sandbox / results["xlsx_path"]
@@ -169,18 +169,28 @@ def test_table_contents(sandbox, envelope):
     rows = _sheet_rows(path, 6)
     assert rows[1]["A"] == "1" and rows[1]["B"] == "f_signal" and rows[1]["C"] == "120.5"
     assert rows[2]["B"] == "f_noise" and rows[2]["G"] == "null"
-    # 分布统计:图数据块转置 5 行(首列字段名,数据横排)
+    # 分布统计:图数据块转置 2 行(仅 kde_x/kde_y,首列字段名,数据横排),不再展示直方图边界/计数
     rows = _sheet_rows(path, 5)
     i = next(j for j, r in enumerate(rows) if r.get("A") == "total分布图数据")
-    assert rows[i + 1] == {"A": "左边界", "B": "0", "C": "1"}
-    assert rows[i + 2] == {"A": "右边界", "B": "1", "C": "2"}
-    assert rows[i + 3] == {"A": "计数", "B": "3", "C": "4"}
-    assert rows[i + 4] == {"A": "kde_x", "B": "0", "C": "1", "D": "2"}
-    assert rows[i + 5] == {"A": "kde_y", "B": "1", "C": "2", "D": "1"}
-    # G2 float 4 位显示格式 + S2 轴界(fixture bad_rate 0.3-0.5 → 0.2/0.6) + 图1 四色
+    assert rows[i + 1] == {"A": "kde_x", "B": "0", "C": "1", "D": "2"}
+    assert rows[i + 2] == {"A": "kde_y", "B": "1", "C": "2", "D": "1"}
+    assert {"A": "左边界"} not in rows and {"A": "计数"} not in rows
+    # G2 float 4 位显示 + 分数列 1 位显示(0.0) + S2 轴界(fixture bad_rate 0.3-0.5 → 0.2/0.6) + 图1 四色 + 分布图纯 line
     CNS = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
     with zipfile.ZipFile(path) as z:
-        assert "0.0000" in z.read("xl/styles.xml").decode("utf-8")
+        styles = ET.fromstring(z.read("xl/styles.xml"))
+        codes = {nf.attrib["formatCode"] for nf in styles.iter(NS + "numFmt")}
+        assert {"0.0", "0.0000"} <= codes
+        # 分数列实际套 0.0 格式:numFmtId → cellXfs 索引 → 单元格 s 属性(行号 1 基,布局为固定裁决)
+        fid = next(nf.attrib["numFmtId"] for nf in styles.iter(NS + "numFmt")
+                   if nf.attrib["formatCode"] == "0.0")
+        score_style = {str(i) for i, xf in enumerate(styles.find(NS + "cellXfs"))
+                       if xf.attrib.get("numFmtId") == fid}
+        cells = {c.attrib["r"]: c for c in ET.fromstring(z.read("xl/worksheets/sheet5.xml")).iter(NS + "c")}
+        assert cells["B2"].attrib.get("s") in score_style  # q_low 1 位
+        assert cells["E2"].attrib.get("s") not in score_style  # skew 仍 4 位
+        assert cells["B24"].attrib.get("s") in score_style  # total 块 kde_x(行 24)1 位
+        assert cells["B25"].attrib.get("s") not in score_style  # kde_y 仍 4 位
         for n in z.namelist():
             if not (n.startswith("xl/charts/chart") and n.endswith(".xml")):
                 continue
@@ -191,6 +201,8 @@ def test_table_contents(sandbox, envelope):
                 assert float(scaling.find(CNS + "max").attrib["val"]) == pytest.approx(0.6, abs=1e-9)
             if "total/train/test/oot score分布" in xml:
                 assert all(c in xml for c in ("FF0000", "00B050", "0070C0", "FFC000"))
+            if "score分布" in xml:  # 图1+图2-4 全部纯 kde 折线,无直方图柱
+                assert "barChart" not in xml and "lineChart" in xml
 
 
 def test_oot_null(sandbox, envelope):
@@ -201,7 +213,7 @@ def test_oot_null(sandbox, envelope):
     assert summary["sheets"] == 6
     path = sandbox / results["xlsx_path"]
     assert _sheet_names(path) == SHEETS
-    assert _chart_count(path) == 6  # PSI + bad_rate + spread + 图1(total/train/test) + train/test 两组合图
+    assert _chart_count(path) == 6  # PSI + bad_rate + spread + 图1(total/train/test) + train/test 两纯kde折线图
     eff = _sheet_rows(path, 2)
     assert eff[1]["A"] == "60"
     psi = _sheet_rows(path, 3)

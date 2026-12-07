@@ -4,7 +4,8 @@
 # 三轮裁决(2026-12-07):6 sheet=参数与特征/模型效果/模型稳定性/分箱排序/分布统计/入模变量信息;
 # 每 sheet 全部数据之后写 3 列口径表(表头名/含义/备注,1 指标 1 行),表头仍 A1 起;
 # float 单元格显示 4 位小数(值与信封全精度不变);月度 PSI 五列 base/test/base_sample/test_sample/psi;
-# bad_rate 折线图轴界±AXIS_PAD;分布统计 4 图(图1 全群体 kde 叠加红绿蓝黄,图2-4 各群体直方图+kde),图数据块转置 5 行
+# bad_rate 折线图轴界±AXIS_PAD;分布统计 4 图(图1 全群体 kde 叠加红绿蓝黄,图2-4 各群体纯 kde 折线),图数据块转置 2 行(kde_x/kde_y);
+# 分数列(q_low/q_high/spread/kde_x)显示 1 位小数(SCORE_FMT,值全精度不变)
 # 本步零 config 键(param_keys=[]);依赖 xlsxwriter,缺失 → tool_missing 信封(退出码 3,hint 给安装命令)
 import sys
 from pathlib import Path
@@ -23,10 +24,11 @@ PSI_KEYS = ["psi_train_test", "psi_train_oot", "psi_test_oot"]
 MONTHLY_MODULES = [("adjacent_month", "相邻月份PSI(上一月为base)"),
                    ("vs_first_month", "各月相对首月PSI(首月为base)"),
                    ("vs_last_month", "各月相对末月PSI(末月为base)")]
-PLOT_ROWS = ["左边界", "右边界", "计数", "kde_x", "kde_y"]  # 图数据块转置行字段(首列字段名,数据横排)
+PLOT_ROWS = ["kde_x", "kde_y"]  # 图数据块转置行字段(首列字段名,数据横排;裁决二轮:只留 kde,不再展示直方图边界/计数)
 MONTHLY_COLS = ["base", "test", "base_sample", "test_sample", "psi"]
 # 显示常量(裁决 2026-12-07 三轮:显示参数为工具内常量,不入 config)
 FLOAT_FMT = "0.0000"  # float 显示 4 位小数,单元格值全精度不变
+SCORE_FMT = "0.0"  # 分数列(q_low/q_high/spread/kde_x)显示 1 位小数,单元格值全精度不变
 AXIS_PAD = 0.1  # bad_rate 折线图 y 轴:上界 min(全局最大+0.1,1),下界 max(全局最小-0.1,0)
 DIST_COLORS = {"total": "#FF0000", "train": "#00B050", "test": "#0070C0", "oot": "#FFC000"}  # 红绿蓝黄
 NOTE_HEADER = ["表头名", "含义", "备注"]
@@ -81,18 +83,15 @@ NOTE_BIN = [
 ]
 NOTE_DIST = [
     ("群体", "群体名", "train/test/oot;null表示oot空集或单类"),
-    ("q_low", "低分位分数", "分位点来自shape_rules.q_low"),
-    ("q_high", "高分位分数", "分位点来自shape_rules.q_high"),
-    ("spread", "分位跨度", "q_high-q_low;<shape_rules.spread_min命中「高度集中」"),
+    ("q_low", "低分位分数", "分位点来自shape_rules.q_low;显示1位小数(值全精度不变)"),
+    ("q_high", "高分位分数", "分位点来自shape_rules.q_high;显示1位小数(值全精度不变)"),
+    ("spread", "分位跨度", "q_high-q_low;<shape_rules.spread_min命中「高度集中」;显示1位小数(值全精度不变)"),
     ("skew", "偏度", "scipy有偏偏度;|skew|>shape_rules.skew_max命中「长尾偏斜」"),
     ("pile_ratio", "单一整数分最大堆积占比", "最高频单一分数计数/群体样本数;>shape_rules.pile_max命中「边界堆积」"),
     ("shape", "分布形态标签", "三标签可并存「|」连接,均未命中「正常」"),
     ("rank", "排序性标签", "score升序等频binning.eval_bins箱坏率随分数上升非增→「单调递减」,否则「共n箱不单调」(n=相邻违反次数)"),
-    ("左边界", "直方图箱左边界", "图数据块:等宽binning.dist_plot_bins箱(np.histogram口径);图1=total/train/test/oot四群体kde叠加(红/绿/蓝/黄),图2-4=各群体直方图+kde(绿/蓝/黄,柱与线同色)"),
-    ("右边界", "直方图箱右边界", "同左边界行"),
-    ("计数", "箱内样本数", "直方图柱高;图1不展示柱(各群体等宽边界不一致,仅比kde趋势)"),
-    ("kde_x", "核密度趋势线横坐标", "gaussian_kde在[min,max]100点等距网格;score单一唯一值置null"),
-    ("kde_y", "核密度趋势线纵坐标", "density×n×bin_width缩放至计数量纲同轴展示;null同kde_x行"),
+    ("kde_x", "核密度趋势线横坐标", "gaussian_kde在[min,max]100点等距网格;score单一唯一值置null;显示1位小数(值全精度不变);图1=total/train/test/oot四群体kde叠加(红/绿/蓝/黄),图2-4=各群体纯kde折线(绿/蓝/黄),不展示直方图"),
+    ("kde_y", "核密度趋势线纵坐标", "density×n×bin_width缩放至计数量纲(上游信封口径不变);null同kde_x行;图数据块仅kde_x/kde_y两行"),
 ]
 NOTE_INFO = [
     ("rank", "重要度名次", "gain降序名次,并列按入模顺序"),
@@ -154,6 +153,7 @@ def final_report(cfg, run_id):
     xlsx_path.parent.mkdir(parents=True, exist_ok=True)
     wb = xlsxwriter.Workbook(str(xlsx_path))
     fmt = wb.add_format({"num_format": FLOAT_FMT})
+    score_fmt = wb.add_format({"num_format": SCORE_FMT})
 
     # a. 参数与特征:chosen_params 参数/值两列表 + features 清单
     ws = wb.add_worksheet(SHEETS[0])
@@ -219,47 +219,47 @@ def final_report(cfg, run_id):
     _note_table(ws, len(rows) + 1, NOTE_BIN, fmt)
 
     # e. 分布统计:distribution_stats 三群体表 + spread 柱状图;
-    # 4 图:图1=total/train/test/oot kde 叠加(红绿蓝黄),图2-4=各群体直方图+kde(绿蓝黄,柱线同色);
-    # 图数据块转置 5 行(首列字段名,数据横排),每块=标题+5 行数据+下方图(占 16 行),oot null 跳过该块
+    # 4 图:图1=total/train/test/oot kde 叠加(红绿蓝黄),图2-4=各群体纯 kde 折线(绿蓝黄);
+    # 图数据块转置 2 行(kde_x/kde_y),每块=标题+2 行数据+下方图(占 16 行),oot null 跳过该块
     ws = wb.add_worksheet(SHEETS[4])
     rows = []
     for s in SPLITS:
         d = res["distribution_stats"].get(s)
         rows.append([s] + ([_cell(d[c]) for c in DIST_COLS] if d is not None else ["null"] * len(DIST_COLS)))
     _table(ws, ["群体"] + DIST_COLS, rows, fmt)
+    # 分数列(q_low/q_high/spread)覆写 1 位小数显示格式,单元格值全精度不变
+    for name in ("q_low", "q_high", "spread"):
+        c = DIST_COLS.index(name) + 1
+        for i, row in enumerate(rows, start=1):
+            if isinstance(row[c], float):
+                ws.write_number(i, c, row[c], score_fmt)
     chart = wb.add_chart({"type": "column"})
     chart.add_series({"name": "spread", "categories": [SHEETS[4], 1, 0, 3, 0],
                       "values": [SHEETS[4], 1, 3, 3, 3]})
     chart.set_title({"name": "spread"})
-    ws.insert_chart(5, 0, chart)  # 转置数据横排至 101 列,spread 图改放统计表下方
-    r, kde_rows, avail = 22, {}, []  # 22 起避开 spread 图(行 5-20)
+    ws.insert_chart(5, 0, chart)  # 转置数据横排至 101 列,spread 图放统计表下方(行 5-20)
+    r, kde_rows, avail, cmp_row = 22, {}, [], None  # 22 起避开 spread 图
     for s in ("total",) + SPLITS:
         dp = res["score_dist_plots"].get(s)
         if dp is None:
             continue
-        nb = len(dp["counts"])
         n_kde = len(dp["kde_x"]) if dp["kde_x"] is not None else 0
         ws.write(r, 0, f"{s}分布图数据")
-        block = [dp["edges"][:-1], dp["edges"][1:], dp["counts"],
-                 dp["kde_x"] if n_kde else ["null"], dp["kde_y"] if n_kde else ["null"]]
+        block = [dp["kde_x"] if n_kde else ["null"], dp["kde_y"] if n_kde else ["null"]]
         for j, name in enumerate(PLOT_ROWS):
-            _write_row(ws, r + 1 + j, [name] + block[j], fmt)
-        kde_rows[s] = (r + 4, r + 5, n_kde)  # kde_x/kde_y 行号,供图1 引用
+            _write_row(ws, r + 1 + j, [name] + block[j], score_fmt if name == "kde_x" else fmt)
+        kde_rows[s] = (r + 1, r + 2, n_kde)  # kde_x/kde_y 行号,供图1/图2-4 引用
         avail.append(s)
-        if s != "total":
-            hist = wb.add_chart({"type": "column"})
-            hist.add_series({"name": f"{s}计数", "categories": [SHEETS[4], r + 1, 1, r + 1, nb],
-                             "values": [SHEETS[4], r + 3, 1, r + 3, nb],
-                             "fill": {"color": DIST_COLORS[s]}, "border": {"color": DIST_COLORS[s]}})
-            if n_kde:
-                line = wb.add_chart({"type": "line"})
-                line.add_series({"name": f"{s}kde", "categories": [SHEETS[4], r + 4, 1, r + 4, n_kde],
-                                 "values": [SHEETS[4], r + 5, 1, r + 5, n_kde],
-                                 "line": {"color": DIST_COLORS[s]}})
-                hist.combine(line)
-            hist.set_title({"name": f"{s} score分布"})
-            ws.insert_chart(r + 7, 0, hist)
-        r += 23
+        if s == "total":
+            cmp_row = r + 4  # 图1 插 total 块下方,系列需全群体行号,循环后统一创建
+        elif n_kde:
+            line = wb.add_chart({"type": "line"})
+            line.add_series({"name": f"{s}kde", "categories": [SHEETS[4], r + 1, 1, r + 1, n_kde],
+                             "values": [SHEETS[4], r + 2, 1, r + 2, n_kde],
+                             "line": {"color": DIST_COLORS[s]}})
+            line.set_title({"name": f"{s} score分布"})
+            ws.insert_chart(r + 4, 0, line)  # kde null 群体无图,块保留 null 行
+        r += 20  # 标题 1 + 数据 2 + 空 1 + 图 16
     # 图1:全群体 kde 叠加,系列序 total/train/test/oot,仅含可得群体(kde null 的群体跳过)
     cmp_chart = wb.add_chart({"type": "line"})
     for s in avail:
@@ -269,7 +269,7 @@ def final_report(cfg, run_id):
                                   "values": [SHEETS[4], ry, 1, ry, n_kde],
                                   "line": {"color": DIST_COLORS[s]}})
     cmp_chart.set_title({"name": "/".join(avail) + " score分布"})
-    ws.insert_chart(12, 0, cmp_chart)  # total 块(行 22-27)下方
+    ws.insert_chart(cmp_row, 0, cmp_chart)
     _note_table(ws, r, NOTE_DIST, fmt)
 
     # f. 入模变量信息:feature_info 纯表(rank 升序),无图
