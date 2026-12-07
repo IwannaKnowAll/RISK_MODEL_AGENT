@@ -102,6 +102,9 @@ def main():
                     column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
                     x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
                 Path(cfg_rel).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            elif step == "fst_var_select":
+                # 初筛决策门在执行前:确认写回前置分析信封(口径同 tests/test_l2_real_workflow.py)
+                _confirm(run_id, "analysis_fst_var_select")
             else:
                 _confirm(run_id, step)
             continue
@@ -115,12 +118,15 @@ def main():
         if st["status"] != "success":
             print(json.dumps({"failed_step": step, "status": st, "workdir": workdir}, ensure_ascii=False))
             sys.exit(1)
-        timings.append((step, sec, _peak_mb()))
+        label = ("analysis_fst_var_select"
+                 if loc["agent"] == "analysis_agent" and step == "fst_var_select" else step)
+        timings.append((label, sec, _peak_mb()))
 
-    # 验收断言:17 artifact 全 success、模型/报告产物存在
+    # 验收断言:17 步骤信封 + 1 初筛前置分析文件全 success、模型/报告产物存在
     files = sorted(Path("artifacts").glob(f"{run_id}_*.json"))
-    assert len(files) == 17, f"artifact 数 {len(files)} != 17"
-    assert {f.stem.removeprefix(f"{run_id}_") for f in files} == {s["step"] for s in WORKFLOW} - {"fst_var_select"}
+    assert len(files) == 18, f"artifact 数 {len(files)} != 18"
+    assert {f.stem.removeprefix(f"{run_id}_") for f in files} == (
+        {s["step"] for s in WORKFLOW} - {"fst_var_select"} | {"analysis_fst_var_select"})
     for f in files:
         assert json.loads(f.read_text(encoding="utf-8"))["status"] == "success"
     assert (Path("models") / f"{run_id}_model.txt").exists()
