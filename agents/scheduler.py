@@ -20,7 +20,7 @@ WORKFLOW = [
     {"step": "iv_decay_stats",       "agent": "stats_agent",      "decision": False},
     {"step": "psi_stats",            "agent": "stats_agent",      "decision": False},
     {"step": "stat_wide_merge",      "agent": "stats_agent",      "decision": False},
-    {"step": "fst_var_select",          "agent": "screen_agent",     "decision": False},
+    {"step": "fst_var_select",          "agent": "screen_agent",     "decision": True},
     {"step": "correlation_cluster",  "agent": "stats_agent",      "decision": False},
     {"step": "pre_model_importance", "agent": "stats_agent",      "decision": False},
     {"step": "stat_wide_complete",   "agent": "stats_agent",      "decision": False},
@@ -56,16 +56,26 @@ def locate_next(run_id):
     """按注册表顺序定位下一步:
     - 全部完成 → {"state": "done"}
     - 决策步信封 success 但 results.user_confirmed=false → {"state": "paused", ...}(等用户确认写回)
-    - 否则首个无 success 信封的步骤 → {"state": "pending", ...}"""
+    - 否则首个无 success 信封的步骤 → {"state": "pending", ...}
+    特判:规则初筛(fst_var_select)决策门在执行前——分析信封缺失 → 路由分析 Agent 产前置分析;
+    分析信封 user_confirmed=false → paused 等阈值确认;确认后才路由筛选 Agent 执行初筛"""
     for s in WORKFLOW:
         step = s["step"]
         if _step_done(run_id, step):
-            if s["decision"]:
+            if s["decision"] and step != "fst_var_select":  # 初筛确认在执行前,完成后不再判暂停
                 env = _read_envelope(run_id, step)
                 if not (env.get("results") or {}).get("user_confirmed", False):
                     return {"state": "paused", "step": step, "agent": s["agent"],
                             "summary": env.get("summary", {}), "results": env.get("results", {})}
             continue
+        if step == "fst_var_select":
+            # 前置门:分析信封仅作决策门控,不作任何步骤的数据输入依赖(AGENTS 2.4)
+            aenv = _read_envelope(run_id, "analysis_fst_var_select")
+            if aenv is None:
+                return {"state": "pending", "step": step, "agent": "analysis_agent", "decision": True}
+            if not (aenv.get("results") or {}).get("user_confirmed", False):
+                return {"state": "paused", "step": step, "agent": s["agent"],
+                        "summary": aenv.get("summary", {}), "results": aenv.get("results", {})}
         return {"state": "pending", "step": step, "agent": s["agent"], "decision": s["decision"]}
     return {"state": "done"}
 

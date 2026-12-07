@@ -13,11 +13,11 @@ from tools.common.artifact import write_artifact
 
 @register_tool("analysis_agent")
 class AnalysisAgent(BaseTool):
-    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与报告 artifact"
+    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;初筛前置分析(step=fst_var_select):调 tools/fst_var_select.py --analyze 产 IV/PSI 分位分箱分析文件供用户定阈值参考;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与报告 artifact"
     parameters = {
         "type": "object",
         "properties": {
-            "step": {"type": "string", "description": "待分析的步骤英文名,如 iv_decay_stats、model_train_eval;或 final_report 执行最终报告"},
+            "step": {"type": "string", "description": "待分析的步骤英文名,如 iv_decay_stats、model_train_eval;fst_var_select 执行初筛前置分析;final_report 执行最终报告"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
         },
         "required": ["step", "run_id"],
@@ -43,10 +43,20 @@ class AnalysisAgent(BaseTool):
     def analyze(self, p):
         """读取指定步骤 artifact 与宽表,输出分析建议并落库
         {run_id}_analysis_<步骤英文名>.json,供最终报告引用;
-        step=final_report 时走最终报告分支。待实现"""
+        step=fst_var_select 走初筛前置分析分支;step=final_report 走最终报告分支。其余待实现"""
         if p["step"] == "final_report":
             return self.final_report(p)
+        if p["step"] == "fst_var_select":
+            return self.fst_pre_analysis(p)
         return self._stub_return(p, "分析建议待实现", "补齐分析建议实现后再继续")
+
+    def fst_pre_analysis(self, p):
+        """初筛前置分析(口径见 AGENT/analysis_agent.md「步骤详细口径」):
+        调 tools/fst_var_select.py --analyze 产 {run_id}_analysis_fst_var_select.json(IV/PSI 分位分箱表),
+        供用户定阈值参考;用户确认写回 user_confirmed=true 后,筛选 Agent 才执行初筛"""
+        cfg_path = p.get("config") or f"config/runs/{p['run_id']}.json"
+        return run_tool("tools/fst_var_select.py", p["run_id"], "fst_var_select", cfg_path,
+                        extra_args=["--analyze"])
 
     def final_report(self, p):
         """最终报告(final_report,WORKFLOW 步骤,口径见 AGENT/analysis_agent.md「步骤详细口径」):
