@@ -11,7 +11,7 @@ from common.artifact import cli_main, print_status, read_latest, write_artifact
 
 STEP = "final_report"
 TOOL = "tools/final_report.py"
-SHEETS = ["参数与特征", "指标总览", "LIFT", "PSI", "分箱排序", "分布统计", "score_psi"]
+SHEETS = ["参数与特征", "模型效果", "PSI", "分箱排序", "分布统计", "score_psi"]
 SPLITS = ("train", "test", "oot")
 BIN_COLS = ["bin", "range", "total", "bad", "bad_rate", "cum_sample_ratio", "lift"]
 DIST_COLS = ["q_low", "q_high", "spread", "skew", "pile_ratio", "shape", "rank"]
@@ -32,7 +32,7 @@ def _table(ws, header, rows):
 
 
 def final_report(cfg, run_id):
-    """读 model_train_eval 信封,7 sheet 固定顺序整合评估表与图,返回 (results, summary)"""
+    """读 model_train_eval 信封,6 sheet 固定顺序整合评估表与图,返回 (results, summary)"""
     try:
         import xlsxwriter
     except ImportError as e:
@@ -56,39 +56,29 @@ def final_report(cfg, run_id):
     for i, f in enumerate(res["features"], start=n + 3):
         ws.write(i, 0, f)
 
-    # b. 指标总览:metrics 去掉 lift_* 键后逐行 指标/值
+    # b. 模型效果(裁决 2026-12-07):纯表两模块零计算纯抽取,无图
+    # 模块1 整体效果=effect_overall 单行表(A1 表头+行1 数据);模块2 逐月效果=effect_monthly
     ws = wb.add_worksheet(SHEETS[1])
-    _table(ws, ["指标", "值"],
-           [[k, _cell(v)] for k, v in metrics.items() if "_lift_" not in k and not k.startswith("lift_")])
+    overall = res["effect_overall"]
+    _table(ws, list(overall.keys()), [[_cell(v) for v in overall.values()]])
+    ws.write(3, 0, "逐月效果")
+    monthly = res["effect_monthly"]
+    header = list(monthly[0].keys())
+    ws.write_row(4, 0, header)
+    for i, r in enumerate(monthly, start=5):
+        ws.write_row(i, 0, [_cell(r[c]) for c in header])
 
-    # c. LIFT:行=train/test/oot,列=各百分位(从 metrics 的 lift 键提取),附折线图
+    # c. PSI:3 行表 + 柱状图
     ws = wb.add_worksheet(SHEETS[2])
-    lift_cols = []
-    for k in metrics:
-        if "_lift_" in k:
-            pct = k.split("_lift_", 1)[1]
-            if pct not in lift_cols:
-                lift_cols.append(pct)
-    _table(ws, ["群体"] + lift_cols,
-           [[s] + [_cell(metrics.get(f"{s}_lift_{c}")) for c in lift_cols] for s in SPLITS])
-    chart = wb.add_chart({"type": "line"})
-    for i, s in enumerate(SPLITS, start=1):
-        chart.add_series({"name": s, "categories": [SHEETS[2], 0, 1, 0, len(lift_cols)],
-                          "values": [SHEETS[2], i, 1, i, len(lift_cols)]})
-    chart.set_title({"name": "LIFT"})
-    ws.insert_chart(0, len(lift_cols) + 2, chart)
-
-    # d. PSI:3 行表 + 柱状图
-    ws = wb.add_worksheet(SHEETS[3])
     _table(ws, ["指标", "值"], [[k, _cell(metrics.get(k))] for k in PSI_KEYS])
     chart = wb.add_chart({"type": "column"})
-    chart.add_series({"name": "PSI", "categories": [SHEETS[3], 1, 0, 3, 0],
-                      "values": [SHEETS[3], 1, 1, 3, 1]})
+    chart.add_series({"name": "PSI", "categories": [SHEETS[2], 1, 0, 3, 0],
+                      "values": [SHEETS[2], 1, 1, 3, 1]})
     chart.set_title({"name": "PSI"})
     ws.insert_chart(0, 3, chart)
 
-    # e. 分箱排序:bin_tables 三群体堆叠,oot 为 None 跳过该群体,附 bad_rate 折线图
-    ws = wb.add_worksheet(SHEETS[4])
+    # d. 分箱排序:bin_tables 三群体堆叠,oot 为 None 跳过该群体,附 bad_rate 折线图
+    ws = wb.add_worksheet(SHEETS[3])
     rows, spans = [], {}
     for s in SPLITS:
         bt = res["bin_tables"].get(s)
@@ -100,26 +90,26 @@ def final_report(cfg, run_id):
     _table(ws, ["群体"] + BIN_COLS, rows)
     chart = wb.add_chart({"type": "line"})
     for s, (r0, r1) in spans.items():
-        chart.add_series({"name": s, "categories": [SHEETS[4], r0, 1, r1, 1],
-                          "values": [SHEETS[4], r0, 5, r1, 5]})
+        chart.add_series({"name": s, "categories": [SHEETS[3], r0, 1, r1, 1],
+                          "values": [SHEETS[3], r0, 5, r1, 5]})
     chart.set_title({"name": "bad_rate"})
     ws.insert_chart(0, len(BIN_COLS) + 2, chart)
 
-    # f. 分布统计:distribution_stats 三群体,oot None → 该行数值写 null,附 spread 柱状图
-    ws = wb.add_worksheet(SHEETS[5])
+    # e. 分布统计:distribution_stats 三群体,oot None → 该行数值写 null,附 spread 柱状图
+    ws = wb.add_worksheet(SHEETS[4])
     rows = []
     for s in SPLITS:
         d = res["distribution_stats"].get(s)
         rows.append([s] + ([_cell(d[c]) for c in DIST_COLS] if d is not None else ["null"] * len(DIST_COLS)))
     _table(ws, ["群体"] + DIST_COLS, rows)
     chart = wb.add_chart({"type": "column"})
-    chart.add_series({"name": "spread", "categories": [SHEETS[5], 1, 0, 3, 0],
-                      "values": [SHEETS[5], 1, 3, 3, 3]})
+    chart.add_series({"name": "spread", "categories": [SHEETS[4], 1, 0, 3, 0],
+                      "values": [SHEETS[4], 1, 3, 3, 3]})
     chart.set_title({"name": "spread"})
     ws.insert_chart(0, len(DIST_COLS) + 2, chart)
 
-    # g. score_psi:单行表,null → "null",无图
-    ws = wb.add_worksheet(SHEETS[6])
+    # f. score_psi:单行表,null → "null",无图
+    ws = wb.add_worksheet(SHEETS[5])
     _table(ws, ["指标", "值"], [["score_psi", _cell(res["score_psi"])]])
 
     wb.close()

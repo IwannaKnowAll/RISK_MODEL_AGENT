@@ -16,7 +16,7 @@ from sklearn.model_selection import train_test_split
 from bayes_search import ALIAS, FIXED, _need, _pos_int, _score_cfg, _shape_cfg  # 复用寻参的别名/固定参数/校验,不重复造轮子
 from common.artifact import BusinessError, InvalidDataError, cli_main, read_latest
 from common.binning import apply_bins, equal_freq_bins
-from common.eval_tables import bin_table, dist_stats, metric_cols, rank_label, shape_stats
+from common.eval_tables import bin_table, dist_stats, effect_monthly, effect_row, metric_cols, rank_label, shape_stats
 from common.metrics import psi
 from common.score import calc_score
 from common.stats_io import load_wide
@@ -42,9 +42,10 @@ def _params(cfg):
                             "修正 run config 的 data.model_split.test_size 后重跑本步", code="invalid_param")
     eval_bins = _pos_int(_need(cfg.get("binning"), "eval_bins", "binning.eval_bins"), "binning.eval_bins")
     psi_bins = _pos_int(_need(cfg.get("binning"), "psi_bins", "binning.psi_bins"), "binning.psi_bins")
+    month_col = _need(cfg.get("data"), "month_col", "data.month_col")
     return {"num_boost_round": n_rounds, "early_stopping_rounds": esr, "lift_points": points,
             "test_size": float(ts), "eval_bins": eval_bins, "psi_bins": psi_bins,
-            "score": _score_cfg(cfg), "shape_rules": _shape_cfg(cfg)}
+            "month_col": month_col, "score": _score_cfg(cfg), "shape_rules": _shape_cfg(cfg)}
 
 
 def model_train(cfg, run_id):
@@ -69,6 +70,9 @@ def model_train(cfg, run_id):
         if f not in wide.columns:
             raise InvalidDataError(f"指标列 {f} 在宽表缺失",
                                    "核对列角色表与宽表连接(data_join)产物后重跑正式建模评估(model_train_eval)")
+    if p["month_col"] not in wide.columns:
+        raise InvalidDataError(f"月份列 {p['month_col']} 在宽表缺失",
+                               "核对 run config 的 data.month_col 与宽表连接(data_join)产物后重跑本步")
     y = wide[cfg["data"]["target_col"]].to_numpy(dtype=float)
     is_base = (wide["split"] == "base_data").to_numpy()
     is_oot = (wide["split"] == "test_data").to_numpy()
@@ -137,9 +141,24 @@ def model_train(cfg, run_id):
                         np.bincount(apply_bins(scores["oot"], edges_b), minlength=kb))
     else:
         bin_tables["oot"], distribution_stats["oot"], score_psi = None, None, None
+    # 模型效果表(裁决 2026-12-07):effect_overall=test+oot 合并(oot 空→退化 test);
+    # effect_monthly=全量 train+test+oot 逐月,不受 oot_ok 影响(oot 单类仍预测入表)
+    months_all = wide[p["month_col"]].to_numpy()
+    months_base = months_all[is_base]
+    if len(y_oot) and not oot_ok:
+        score_oot_full = calc_score(booster.predict(X_oot, num_iteration=best_it), **p["score"])
+    else:
+        score_oot_full = scores.get("oot", np.empty(0, dtype=float))
+    overall_row = effect_row(np.concatenate([y_te, y_oot]),
+                             np.concatenate([scores["test"], score_oot_full]), p["lift_points"])
+    monthly_rows = effect_monthly(np.concatenate([y_tr, y_te, y_oot]),
+                                  np.concatenate([scores["train"], scores["test"], score_oot_full]),
+                                  np.concatenate([months_base[idx_tr], months_base[idx_te], months_all[is_oot]]),
+                                  p["lift_points"])
     results = {"chosen_params": params, "features": feats, "metrics": metrics,
                "model_path": str(model_path), "bin_tables": bin_tables,
-               "distribution_stats": distribution_stats, "score_psi": score_psi}
+               "distribution_stats": distribution_stats, "score_psi": score_psi,
+               "effect_overall": overall_row, "effect_monthly": monthly_rows}
     if not oot_ok:
         results["warning"] = "oot 空集或标签单一类别,oot 指标/含 oot 的 PSI/bin_tables.oot/distribution_stats.oot/score_psi 置 null"
     summary = {"oot_auc": metrics["oot_auc"], "oot_ks": metrics["oot_ks"],
@@ -150,4 +169,5 @@ def model_train(cfg, run_id):
 if __name__ == "__main__":
     cli_main(STEP, TOOL, model_train,
              param_keys=["search.num_boost_round", "search.early_stopping_rounds", "search.lift_points",
-                         "data.model_split", "binning.eval_bins", "binning.psi_bins", "score", "shape_rules"])
+                         "data.model_split", "data.month_col", "binning.eval_bins", "binning.psi_bins",
+                         "score", "shape_rules"])
