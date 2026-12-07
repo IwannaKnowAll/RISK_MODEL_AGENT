@@ -23,7 +23,8 @@ from tools.common.io_utils import new_run_id
 #============== 框架自检 ===============
 
 def check():
-    """验证:五个工具 Agent 已注册、14 个工具脚本存在、状态机 18 步完整"""
+    """验证:五个工具 Agent 已注册、14 个工具脚本存在、状态机注册表结构完整。
+    步数事实源唯一归 scheduler.WORKFLOW(AGENTS 2.4 注册表镜像),不硬编码步数断言"""
     missing = [n for n in FUNCTION_LIST if n not in TOOL_REGISTRY]  # 应注册但未注册的工具 Agent 名单
     assert not missing, f"未注册的工具 Agent:{missing}"
     scripts = [  # 应存在的 14 个工具脚本路径清单
@@ -34,7 +35,12 @@ def check():
     ]
     absent = [s for s in scripts if not (ROOT / s).exists()]  # 实际缺失的工具脚本名单
     assert not absent, f"缺失工具脚本:{absent}"
-    assert len(WORKFLOW) == 18, "状态机应为 18 步"
+    # 注册表结构自检:非空、条目字段齐全、步骤英文名唯一(步数只打印实际值,消除硬编码漂移)
+    assert WORKFLOW and all({"step", "agent", "decision"} <= set(s) for s in WORKFLOW), \
+        "状态机为空或条目缺 step/agent/decision 字段"
+    names = [s["step"] for s in WORKFLOW]
+    assert all(names), "状态机步骤英文名为空"
+    assert len(names) == len(set(names)), f"状态机步骤英文名重复:{names}"
     print(f"框架自检通过:工具 Agent {len(FUNCTION_LIST)} 个已注册,工具脚本 {len(scripts)} 个就位,状态机 {len(WORKFLOW)} 步")
     print("决策点:" + ", ".join(s["step"] for s in WORKFLOW if s["decision"]))
 
