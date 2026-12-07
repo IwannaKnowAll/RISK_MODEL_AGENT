@@ -10,47 +10,48 @@
 6. 剩余规则型节点落地
 7. LLM 节点适配器开发、结构化输出校验、prompt 迭代
 8. 链路压测、幂等性、边界 case 验收
-9. 用户侧产品功能:工作流编排画布、任务列表、详情页、人工干预入口
-10. 运维体系:埋点、监控、告警、日志检索、版本管理
+9. 完善功能、tools，补足功能链路，最后再进前端
+10. 用户侧产品功能:工作流编排画布、任务列表、详情页、人工干预入口
+11. 运维体系:埋点、监控、告警、日志检索、版本管理
 
 # 裁决记录
 
 ## 2026-12-04 score 评估体系裁决(文档轮+实现轮已落)
 
-- 三步关系:贝叶斯寻参(bayes_search)计算层 → 超参挑选(hyperparam_choose)展示决策层(零计算) → 正式建模评估(model_train_eval)验证层(落全量明细表) → 最终报告(final_report)打包解读层
-- 概率转分数 calc_score:score=int(ln((1−pred)/pred)×expn/ln2−intv),pred 先 clip[eps,1−eps];expn=150、intv=300(用户给定),eps=1e-6(用户已确认);两阶段 KS/AUC/LIFT/PSI 统一在 score 上算;口径事实源 AGENT/modeling_agent.md「score 口径」
-- trials 新增 {train,test,oot}_shape/_rank 6 判断列,分箱/分布明细表不入寻参信封;shape_rules 默认 q_low=0.1/q_high=0.9/spread_min=50/pile_max=0.05/skew_max=2(用户已认可)
-- model_train_eval:oot_bin_table 扩展为 bin_tables{train,test,oot} + distribution_stats,score_psi 保留,summary 不变
-- final_report:分 sheet 产 reports/{run_id}_final_report.xlsx(依赖 xlsxwriter);LLM 解读=临时分析,结论不落库,固定标注「仅临时分析，结论仅作参考」;AGENTS.md 3.1 增唯一例外,3.2/6.3 同步引用
+- 三步关系:贝叶斯寻参(bayes\_search)计算层 → 超参挑选(hyperparam\_choose)展示决策层(零计算) → 正式建模评估(model\_train\_eval)验证层(落全量明细表) → 最终报告(final\_report)打包解读层
+- 概率转分数 calc\_score:score=int(ln((1−pred)/pred)×expn/ln2−intv),pred 先 clip\[eps,1−eps];expn=150、intv=300(用户给定),eps=1e-6(用户已确认);两阶段 KS/AUC/LIFT/PSI 统一在 score 上算;口径事实源 AGENT/modeling\_agent.md「score 口径」
+- trials 新增 {train,test,oot}\_shape/\_rank 6 判断列,分箱/分布明细表不入寻参信封;shape\_rules 默认 q\_low=0.1/q\_high=0.9/spread\_min=50/pile\_max=0.05/skew\_max=2(用户已认可)
+- model\_train\_eval:oot\_bin\_table 扩展为 bin\_tables{train,test,oot} + distribution\_stats,score\_psi 保留,summary 不变
+- final\_report:分 sheet 产 reports/{run\_id}\_final\_report.xlsx(依赖 xlsxwriter);LLM 解读=临时分析,结论不落库,固定标注「仅临时分析，结论仅作参考」;AGENTS.md 3.1 增唯一例外,3.2/6.3 同步引用
 
 # 实现记录(score 评估体系,2026-12-04 完成,feature/score-eval-impl)
 
 1. 高危备份 tag V3.2 已推送;eps=1e-6 用户确认;xlsxwriter 3.3.5 用户安装
-2. 新建 tools/common/score.py(calc_score)、tools/common/eval_tables.py(lift/metric_cols/shape_stats/rank_label/bin_table/dist_stats)、tools/final_report.py(7 sheet xlsx,零 config 键)
-3. tools/bayes_search.py trials 加 {train,test,oot}_shape/_rank 6 判断列;tools/model_train.py results=bin_tables{train,test,oot}+distribution_stats(替代 oot_bin_table);两阶段指标统一 score 口径
-4. agents/analysis_agent.py final_report 接 run_tool 真实路径;final_report_mock schema 对齐(xlsx_path/sheets/source_artifacts)
-5. L1 金样本按 score 口径重核算(int 截断 ties);新增 tests/test_score_eval.py、tests/test_final_report.py;L2/L3 回归,pytest 354 passed
+2. 新建 tools/common/score.py(calc\_score)、tools/common/eval\_tables.py(lift/metric\_cols/shape\_stats/rank\_label/bin\_table/dist\_stats)、tools/final\_report.py(7 sheet xlsx,零 config 键)
+3. tools/bayes\_search.py trials 加 {train,test,oot}\_shape/\_rank 6 判断列;tools/model\_train.py results=bin\_tables{train,test,oot}+distribution\_stats(替代 oot\_bin\_table);两阶段指标统一 score 口径
+4. agents/analysis\_agent.py final\_report 接 run\_tool 真实路径;final\_report\_mock schema 对齐(xlsx\_path/sheets/source\_artifacts)
+5. L1 金样本按 score 口径重核算(int 截断 ties);新增 tests/test\_score\_eval.py、tests/test\_final\_report.py;L2/L3 回归,pytest 354 passed
 
 ## 2026-12-04 LLM 节点适配器裁决(todo 第 7 项,文档轮+实现轮已落)
 
-- 超参评价规则:硬淘汰只保留 overfit 一条——trials 起 status 列,overfit=true→Fail 否则 Success;其余硬规则直接删除,视为错误返回错误码;按 params_sort_rules 加权排序(默认 oot_ks 1 倍权重降序,Σweight×metric,并列 trial_id 升序),默认取 TOP top_n_trials=50 候选,不出理由(筛选按规则硬规定);排序规则 config 化,预留未来 UI 自定义
+- 超参评价规则:硬淘汰只保留 overfit 一条——trials 起 status 列,overfit=true→Fail 否则 Success;其余硬规则直接删除,视为错误返回错误码;按 params\_sort\_rules 加权排序(默认 oot\_ks 1 倍权重降序,Σweight×metric,并列 trial\_id 升序),默认取 TOP top\_n\_trials=50 候选,不出理由(筛选按规则硬规定);排序规则 config 化,预留未来 UI 自定义
 - 候选对比表:寻参时计算的所有指标(含分布/单调 shape/rank 判断列)全部抽取进候选表供用户挑选
-- 报错介入全局约束:工作流中任一位置出现报错(信封 status 非 success 或退出码非 0),主 Agent 必须介入分析报错原因,不止转达 hint;口径事实源 AGENT/main_agent.md「报错介入(全局约束)」,main_agent.py 系统消息注记引用
+- 报错介入全局约束:工作流中任一位置出现报错(信封 status 非 success 或退出码非 0),主 Agent 必须介入分析报错原因,不止转达 hint;口径事实源 AGENT/main\_agent.md「报错介入(全局约束)」,main\_agent.py 系统消息注记引用
 
 # 实现记录(LLM 节点适配器,2026-12-04 完成,feature/llm-node-adapter)
 
-1. 高危备份 tag V3.3 已推送;agents/llm_client.py 新建(oai_toolfix/deepseek-flash/DEEPSEEK_API_KEY 环境变量/use_raw_api),main.py 接线
-2. eval_tables.rank_trials + L1 金样本;hyperparam_choose 真实实现(candidates/sort_rules/chosen_params=首行参数列,chosen_by=user、user_confirmed=false)+4 单测
-3. column_role_infer 真实实现:确定性覆盖(规范名>config target/month 命中>字典成员)+pending 列内部 LLM(run 级 prompt 模板,重试≤max_retries)+非法/exclude 兜底+suspect+跨 run 历史注入+manual 空表+config 回写;10 单测(fake LLM)
-4. main_agent.py 报错介入注记;修复 call_llm 全流调用(use_raw_api 仅支持 stream=True,先重现测试后修复,契约单测 2 例防回归)
-5. scheduler 旧 stub 断言改失败停止断言;全量门禁 373 例通过;真实沙箱合成数据+真实 LLM 验证 column_role_infer 通过,日志与沙箱验后已删
+1. 高危备份 tag V3.3 已推送;agents/llm\_client.py 新建(oai\_toolfix/deepseek-flash/DEEPSEEK\_API\_KEY 环境变量/use\_raw\_api),main.py 接线
+2. eval\_tables.rank\_trials + L1 金样本;hyperparam\_choose 真实实现(candidates/sort\_rules/chosen\_params=首行参数列,chosen\_by=user、user\_confirmed=false)+4 单测
+3. column\_role\_infer 真实实现:确定性覆盖(规范名>config target/month 命中>字典成员)+pending 列内部 LLM(run 级 prompt 模板,重试≤max\_retries)+非法/exclude 兜底+suspect+跨 run 历史注入+manual 空表+config 回写;10 单测(fake LLM)
+4. main\_agent.py 报错介入注记;修复 call\_llm 全流调用(use\_raw\_api 仅支持 stream=True,先重现测试后修复,契约单测 2 例防回归)
+5. scheduler 旧 stub 断言改失败停止断言;全量门禁 373 例通过;真实沙箱合成数据+真实 LLM 验证 column\_role\_infer 通过,日志与沙箱验后已删
 
 # 实现记录(链路压测/幂等/边界验收,2026-12-04 完成,feature/stress-idempotency-boundary)
 
-1. A1 真实全链路 L2 测试入常规门禁:tests/test_l2_real_workflow.py(1000 行合成 seed42,mock_mode=false 全 18 步,n_trials=6,LLM 桩替换零真实网络,结构性断言 17 artifact/信封 schema/特征数单调不增/模型与 xlsx 产物)
-2. A2 压测独立脚本 tests/stress_run.py(pytest 不收集,逐步计时+峰值内存,临时沙箱成功即清理):20 万行 seed42、n_trials=20 全链路 exit 0,合计 29.38s、峰值 369MB,耗时前三 bayes_search 7.63s/iv_decay_stats 2.75s/pre_model_importance 2.57s,结果登记 确定性节点list.md
-3. B 幂等补测 12 例:11 工具同输入重跑 results/summary 逐位一致(产出文件附加字节断言;final_report xlsx 剔除内嵌创建时间成员后逐 zip 成员比对)+调度 done 后重复 advance no-op(artifacts 字节不变);未发现幂等性问题
-4. C 边界补测 11 例:bayes/model_train 全缺失列/常量列/单月各 3 例、iv 标签全 0/单月 2 例、data_clean 与 data_join 全缺失/常量列透传、data_join 标签全 0;全部优雅退化,未发现 bug
+1. A1 真实全链路 L2 测试入常规门禁:tests/test\_l2\_real\_workflow\.py(1000 行合成 seed42,mock\_mode=false 全 18 步,n\_trials=6,LLM 桩替换零真实网络,结构性断言 17 artifact/信封 schema/特征数单调不增/模型与 xlsx 产物)
+2. A2 压测独立脚本 tests/stress\_run.py(pytest 不收集,逐步计时+峰值内存,临时沙箱成功即清理):20 万行 seed42、n\_trials=20 全链路 exit 0,合计 29.38s、峰值 369MB,耗时前三 bayes\_search 7.63s/iv\_decay\_stats 2.75s/pre\_model\_importance 2.57s,结果登记 确定性节点list.md
+3. B 幂等补测 12 例:11 工具同输入重跑 results/summary 逐位一致(产出文件附加字节断言;final\_report xlsx 剔除内嵌创建时间成员后逐 zip 成员比对)+调度 done 后重复 advance no-op(artifacts 字节不变);未发现幂等性问题
+4. C 边界补测 11 例:bayes/model\_train 全缺失列/常量列/单月各 3 例、iv 标签全 0/单月 2 例、data\_clean 与 data\_join 全缺失/常量列透传、data\_join 标签全 0;全部优雅退化,未发现 bug
 5. 全量门禁 pytest tests/ -q 397 例通过;纯测试迭代不涉高危备份;「步骤重跑语义:待定义」占位不动
 
 # 占位未定义项
