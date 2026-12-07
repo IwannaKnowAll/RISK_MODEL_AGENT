@@ -13,7 +13,7 @@ from common.stats_io import feature_file_map, load_wide
 TOOL = "tools/missing_single.py"
 
 
-def missing_single(cfg, run_id):
+def missing_single(cfg, run_id): # 
     """逐指标计算缺失率/单一值率,file_name 取自列角色表"""
     wide = load_wide(run_id)
     rows = []
@@ -27,6 +27,14 @@ def missing_single(cfg, run_id):
                      "missing_rate": float(s.isna().mean()), "single_value_rate": svr})
     return {"features": rows}, {"features": len(rows)}
 
-
+"""
+Q: cfg里包含文件路径吗？def missing_single(cfg, run_id)如何知道他该分析哪个文件？
+A: Melody，结论： 不靠 cfg 找文件，靠 run_id 检索上游信封 。cfg 里虽可能有原始数据路径（供 data_peek 用），但`missing_single` 函数体里根本没用 cfg——本步无阈值参数，cfg 只是 CLI 统一入参形式。
+文件定位链路：
+1. cli_main 解析`--config/--run-id` ，把 cfg 和 run_id 传给函数
+2. load_wide(run_id) → read_latest 按英文名精确读`artifacts/{run_id}_data_join.json` ，取信封里`results.wide_path` ，加载宽表 csv（即`data/{run_id}_joined.csv` ）
+3. feature_file_map(run_id) 读`artifacts/{run_id}_column_role_infer.json` ，取 role=feature 的`{new_name: file_key}` ，决定分析哪些列、每列属于哪个源文件
+即协议 4.2：工具按上游步骤英文名检索 artifact 作输入，路径由上游信封登记，run_id 是唯一的定位钥匙。上游信封缺失或非 success 时 read_latest 抛 BusinessError（退出码 2），提示先跑上游。
+"""
 if __name__ == "__main__":
     cli_main("missing_single_stats", TOOL, missing_single)

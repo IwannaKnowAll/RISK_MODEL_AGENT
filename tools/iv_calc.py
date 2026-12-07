@@ -65,7 +65,7 @@ def iv_calc(cfg, run_id):
                                    "核对列角色表与宽表连接(data_join)产物后重跑IV衰减率统计(iv_decay_stats)")
         x = wide[f].to_numpy(dtype=float)
         xb, yb = x[is_base], y[is_base]
-        edges = chi_merge(xb, yb, equal_freq_bins(xb, init_bins), max_bins)
+        edges = chi_merge(xb, yb, equal_freq_bins(xb, init_bins), max_bins) #仅非空样本等频分箱,返回去重后的分位边界数组。 常量列退化为 [v,v] 单箱;全空列返回空数组(无非空箱)
         iv_tt, bins = _group_iv(xb, yb, edges)
         iv_oot, _ = _group_iv(x[is_oot], y[is_oot], edges)
         iv_total, _ = _group_iv(x, y, edges)
