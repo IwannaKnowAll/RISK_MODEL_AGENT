@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # server.py — Web 前端 server 层(FastAPI + uvicorn,浏览器原生 HTML,零 CDN)
-# 用法:python server.py(固定 127.0.0.1:8000)
+# 用法:python server.py(固定 127.0.0.1:8003)
 # 信封即状态唯一事实源:状态判定复用 agents/scheduler.locate_next,零新增状态存储
 # T1:只读端点+静态托管;T3:起 run + 流式对话(SSE)
 import json
@@ -706,4 +706,4 @@ def fs_preview(path: str):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8003)
