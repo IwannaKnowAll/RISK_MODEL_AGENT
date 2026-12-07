@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # tests/test_final_report.py — L1:最终报告(final_report)真实实现 tools/final_report.py
-# fixture 手工预置 model_train_eval 信封(结构照真实产物:扁平 metrics/bin_tables/distribution_stats/score_psi)
+# fixture 手工预置 model_train_eval/shap_contrib_analysis/hyperparam_choose 三信封(结构照真实产物)
 # xlsx 断言只用标准库 zipfile + ElementTree 解包(禁引入 openpyxl 等新依赖);测试只用合成数据(AGENTS.md 8.2)
 import builtins
 import json
@@ -81,6 +81,30 @@ def _results(oot=True):
                               "psi_train_test_vs_oot": 0.0, "iv_decay_rate": 0.0}]}
 
 
+def _shap_results():
+    """shap_contrib_analysis 信封 results:2 特征×1 trial,trial_id 与 hyperparam_choose 一致;
+    drift_table/cross_trial 行序与 feature_info rank 序错开,验证按 feature 对齐而非按位置"""
+    drift = [{"feature": "f_noise", "mean_shap_test": -0.0001, "mean_shap_oot": 0.0002,
+              "mean_abs_shap_test": 0.005, "mean_abs_shap_oot": 0.006,
+              "share_test": 0.2, "share_oot": 0.25, "share_delta": 0.05},
+             {"feature": "f_signal", "mean_shap_test": 0.001, "mean_shap_oot": 0.0008,
+              "mean_abs_shap_test": 0.02, "mean_abs_shap_oot": 0.018,
+              "share_test": 0.8, "share_oot": 0.75, "share_delta": 0.05}]
+    return {"shap_top_n": 1, "sort_rules": [{"metric": "oot_ks", "weight": 1.0}],
+            "trials": [{"trial_id": 12, "drift_table": drift, "shap_max_drift_ratio": 0.05,
+                        "shap_max_drift_feature": "f_noise", "shap_mean_share_delta": 0.05}],
+            "cross_trial": [{"feature": "f_noise", "mean_share_delta": 0.06, "max_share_delta": 0.08},
+                            {"feature": "f_signal", "mean_share_delta": 0.04, "max_share_delta": 0.06}],
+            "llm_advice": {"text": "- 建议一\n- 建议二", "note": "仅参考建议，不构成决策"}}
+
+
+def _all_envelopes(envelope, oot=True):
+    """预置 final_report 全部 3 个上游信封;hyperparam_choose 仅 trial_id 被读取"""
+    envelope("model_train_eval", _results(oot))
+    envelope("shap_contrib_analysis", _shap_results())
+    envelope("hyperparam_choose", {"trial_id": 12})
+
+
 def _sheet_names(path):
     """标准库解 xl/workbook.xml:按序返回 sheet 名"""
     with zipfile.ZipFile(path) as z:
@@ -117,7 +141,7 @@ def _sheet_rows(path, idx):
 
 def test_xlsx_sheets_and_charts(sandbox, envelope):
     """xlsx 生成,6 sheet 名与顺序固定;模型稳定性 1 图+分箱排序 1 图+分布统计 5 图(spread+图1全群体叠加+三纯kde折线图)"""
-    envelope("model_train_eval", _results())
+    _all_envelopes(envelope)
     results, _ = final_report({}, RUN)
     path = sandbox / results["xlsx_path"]
     assert path.exists()
@@ -127,19 +151,21 @@ def test_xlsx_sheets_and_charts(sandbox, envelope):
 
 def test_results_summary_schema(sandbox, envelope):
     """results={xlsx_path,sheets,source_artifacts};summary={sheets,xlsx_path}"""
-    envelope("model_train_eval", _results())
+    _all_envelopes(envelope)
     results, summary = final_report({}, RUN)
     assert set(results) == {"xlsx_path", "sheets", "source_artifacts"}
     assert results["xlsx_path"] == XLSX
     assert results["sheets"] == SHEETS
-    assert results["source_artifacts"] == [f"artifacts/{RUN}_model_train_eval.json"]
+    assert results["source_artifacts"] == [f"artifacts/{RUN}_model_train_eval.json",
+                                           f"artifacts/{RUN}_shap_contrib_analysis.json",
+                                           f"artifacts/{RUN}_hyperparam_choose.json"]
     assert summary == {"sheets": 6, "xlsx_path": XLSX}
 
 
 def test_table_contents(sandbox, envelope):
     """参数与特征/模型效果(两模块纯抽取)/模型稳定性(PSI+月度)/入模变量信息 表内容与信封一致"""
     res = _results()
-    envelope("model_train_eval", res)
+    _all_envelopes(envelope)
     final_report({}, RUN)
     path = sandbox / XLSX
     # 参数与特征:参数/值两列 + 特征清单
@@ -165,10 +191,21 @@ def test_table_contents(sandbox, envelope):
     j = next(k for k, r in enumerate(rows) if r.get("A") == "各月相对末月PSI(末月为base)")
     assert rows[j + 2] == {"A": "202512", "B": "202511", "C": "100", "D": "100", "E": "0.05"}
     assert {"A": "各月相对首月PSI(首月为base)"} in rows
-    # 入模变量信息:纯表 rank 升序,null 透传
+    # 入模变量信息:纯表 rank 升序,null 透传;SHAP 9 列按 feature 对齐(fixture 行序错开)
     rows = _sheet_rows(path, 6)
+    assert list(rows[0].values()) == ["rank", "feature", "gain", "missing_rate", "iv_total", "iv_train_test",
+                                      "iv_oot", "psi_train_test_vs_oot", "iv_decay_rate",
+                                      "mean_shap_test", "mean_shap_oot", "mean_abs_shap_test", "mean_abs_shap_oot",
+                                      "share_test", "share_oot", "share_delta", "mean_share_delta", "max_share_delta"]
     assert rows[1]["A"] == "1" and rows[1]["B"] == "f_signal" and rows[1]["C"] == "120.5"
     assert rows[2]["B"] == "f_noise" and rows[2]["G"] == "null"
+    assert float(rows[1]["J"]) == 0.001 and float(rows[1]["P"]) == 0.05  # f_signal chosen trial drift
+    assert float(rows[1]["Q"]) == 0.04 and float(rows[1]["R"]) == 0.06  # f_signal cross(cross_trial 行序 f_noise 在前)
+    assert float(rows[2]["J"]) == -0.0001 and float(rows[2]["Q"]) == 0.06
+    # llm_advice 文本块:标题带固定标注,text 逐行抄录
+    i = next(j for j, r in enumerate(rows) if str(r.get("A", "")).startswith("LLM调整建议"))
+    assert rows[i]["A"] == "LLM调整建议(仅参考建议，不构成决策)"
+    assert rows[i + 1]["A"] == "- 建议一" and rows[i + 2]["A"] == "- 建议二"
     # 分布统计:图数据块转置 2 行(仅 kde_x/kde_y,首列字段名,数据横排),不再展示直方图边界/计数
     rows = _sheet_rows(path, 5)
     i = next(j for j, r in enumerate(rows) if r.get("A") == "total分布图数据")
@@ -208,7 +245,7 @@ def test_table_contents(sandbox, envelope):
 def test_oot_null(sandbox, envelope):
     """oot 全 null:不崩;PSI/分布统计写 "null",分箱排序跳过 oot 群体,分布图跳过 oot 组合图;
     模型效果纯抽取(effect_overall 退化 test 群体 fixture)"""
-    envelope("model_train_eval", _results(oot=False))
+    _all_envelopes(envelope, oot=False)
     results, summary = final_report({}, RUN)
     assert summary["sheets"] == 6
     path = sandbox / results["xlsx_path"]
@@ -228,12 +265,28 @@ def test_oot_null(sandbox, envelope):
     assert titles == ["total分布图数据", "train分布图数据", "test分布图数据"]  # oot null 跳块,图1 仅含可得群体
 
 
+def test_shap_null(sandbox, envelope):
+    """oot 空集/单类上游 SHAP 置 null(modeling_agent.md 口径):9 列全 "null" 透传,llm_advice 块写 "null",不崩"""
+    envelope("model_train_eval", _results(oot=False))
+    shap = _shap_results()
+    shap["trials"][0]["drift_table"] = None
+    shap["cross_trial"] = None
+    shap["llm_advice"] = None
+    envelope("shap_contrib_analysis", shap)
+    envelope("hyperparam_choose", {"trial_id": 12})
+    results, _ = final_report({}, RUN)
+    rows = _sheet_rows(sandbox / results["xlsx_path"], 6)
+    assert all(rows[1][c] == "null" for c in "JKLMNOPQR")
+    i = next(j for j, r in enumerate(rows) if r.get("A") == "LLM调整建议")
+    assert rows[i + 1]["A"] == "null"
+
+
 def test_note_after_last_data_row(sandbox, envelope):
     """每 sheet 全部数据之后写 3 列口径表(表头名/含义/备注,1 指标 1 行),末行=该 sheet 最后一个指标"""
-    envelope("model_train_eval", _results())
+    _all_envelopes(envelope)
     final_report({}, RUN)
     path = sandbox / XLSX
-    last_key = ["特征清单", "lift_20pct", "psi", "lift", "kde_y", "iv_decay_rate"]
+    last_key = ["特征清单", "lift_20pct", "psi", "lift", "kde_y", "LLM调整建议"]
     for idx in range(1, 7):
         rows = _sheet_rows(path, idx)
         i = next(j for j, r in enumerate(rows) if r.get("A") == "表头名")
@@ -251,7 +304,7 @@ def _zip_members(path):
 
 def test_idempotent_rerun(sandbox, envelope):
     """幂等:同输入连续执行两次,results/summary 一致,xlsx 内容成员字节一致(创建时间除外)"""
-    envelope("model_train_eval", _results())
+    _all_envelopes(envelope)
     r1, s1 = final_report({}, RUN)
     before = _zip_members(sandbox / r1["xlsx_path"])
     r2, s2 = final_report({}, RUN)
@@ -267,7 +320,7 @@ def _cli(cfg_path, sandbox):
 
 def test_cli_success(sandbox, envelope, cfg):
     """CLI 成功:exit 0,stdout 单行 JSON,信封 step/tool 合法,params=={}(零 config 键)"""
-    envelope("model_train_eval", _results())
+    _all_envelopes(envelope)
     r = _cli(cfg(), sandbox)
     assert r.returncode == 0
     assert len(r.stdout.strip().splitlines()) == 1
@@ -293,7 +346,7 @@ def test_cli_upstream_missing(sandbox, cfg):
 
 def test_xlsxwriter_missing(sandbox, envelope, monkeypatch, capsys):
     """缺 xlsxwriter:tool_missing 信封落 errors/,hint 给 pip install xlsxwriter,退出码 3"""
-    envelope("model_train_eval", _results())
+    _all_envelopes(envelope)
     real_import = builtins.__import__
 
     def fake_import(name, *args, **kwargs):

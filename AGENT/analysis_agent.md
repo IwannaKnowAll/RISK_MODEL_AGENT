@@ -6,7 +6,7 @@
 - 数据分析职能:任何数据分析工作均由本 Agent 负责;只读 artifacts/ 与宽表,根据用户需求，对中间过程与最终结果输出数据类图表统计、文本类分析建议
 - 结论落库「{run_id}_analysis_<步骤英文名>.json」(步骤英文名以 AGENTS.md「命名事实源」注册表为准);analysis 文件不入 WORKFLOW、不作任何步骤的数据输入依赖(AGENTS.md 2.4)
 - 初筛前置分析(规则初筛 fst_var_select 前置,不入 WORKFLOW):调 tools/fst_var_select.py --analyze 产 IV/PSI 分位分箱分析文件供用户定阈值参考;用户确认阈值写回分析信封 user_confirmed=true 后,筛选 Agent 才执行初筛(决策门控非数据输入依赖)
-- 最终报告(final_report):调用 tools/final_report.py,读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与 artifact;final_report 是 WORKFLOW 步骤,其 artifact 区别于 analysis 文件
+- 最终报告(final_report):调用 tools/final_report.py,读正式建模评估(model_train_eval)/SHAP贡献分析(shap_contrib_analysis)/超参挑选(hyperparam_choose)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与 artifact;final_report 是 WORKFLOW 步骤,其 artifact 区别于 analysis 文件
 - 临时分析(final_report 分析阶段,AGENTS.md 3.1 唯一例外):用户请求驱动,可新建 tools/ 函数承载计算,数值仍须出自 tools/;LLM 分析结论不落库,输出固定标注「仅临时分析，结论仅作参考」
 - 输出的任何分析必须基于项目落库的文件内容生成，禁止凭空捏造和假设
 - 职责边界未提到的操作禁止执行
@@ -40,14 +40,14 @@
 - 参数校验:screen_analysis 缺失 → missing_param(退出码 2);n_buckets 非正整数或 iv_cols/psi_cols 非非空列表 → invalid_param(退出码 2);宽表缺分析列 → invalid_data(退出码 4)
 
 **最终报告(final_report,tools/final_report.py,分析 Agent)**
-- 输入:按上游步骤英文名检索正式建模评估(model_train_eval)信封
-- 处理(裁决 2026-12-07 三轮):6 sheet 固定顺序:参数与特征/模型效果/模型稳定性/分箱排序/分布统计/入模变量信息;每 sheet 全部数据之后写 3 列口径表(表头名/含义/备注,1 指标 1 行,覆盖全部表头含图数据块字段;同名异义在备注注明模块),表头仍 A1 起;业务指标零计算纯抽取 model_train_eval 信封,图表显示参数工具内计算;float 单元格显示 4 位小数(xlsxwriter num_format,单元格值与信封全精度不变),显示常量(FLOAT_FMT/SCORE_FMT/AXIS_PAD/DIST_COLORS)为工具内常量不入 config:
+- 输入:按上游步骤英文名检索正式建模评估(model_train_eval)/SHAP贡献分析(shap_contrib_analysis)/超参挑选(hyperparam_choose)信封
+- 处理(裁决 2026-12-07 三轮):6 sheet 固定顺序:参数与特征/模型效果/模型稳定性/分箱排序/分布统计/入模变量信息;每 sheet 全部数据之后写 3 列口径表(表头名/含义/备注,1 指标 1 行,覆盖全部表头含图数据块字段;同名异义在备注注明模块),表头仍 A1 起;业务指标零计算纯抽取 model_train_eval 信封,SHAP 9 列与 llm_advice 纯抄录 shap_contrib_analysis 信封(chosen trial 由 hyperparam_choose.trial_id 定位),图表显示参数工具内计算;float 单元格显示 4 位小数(xlsxwriter num_format,单元格值与信封全精度不变),显示常量(FLOAT_FMT/SCORE_FMT/AXIS_PAD/DIST_COLORS)为工具内常量不入 config:
   - 参数与特征:chosen_params 参数/值两列表 + features 清单(内容不变)
   - 模型效果:纯表两模块无图,模块1 整体效果=effect_overall(test+oot 合并)单行表,模块2 逐月效果=effect_monthly(Total 行+逐月行);口径表 lift_Npct 行按实际表头逐列展开
   - 模型稳定性:PSI 3 行表(psi_train_test/psi_train_oot/psi_test_oot)+柱状图(保留);score_psi_monthly 三月度明细表(adjacent_month/vs_first_month/vs_last_month,各 base/test/base_sample/test_sample/psi 五列,带模块标题),无新增图
   - 分箱排序:bin_tables 三群体堆叠 + bad_rate 折线图;图 y 轴上界=min(全局最大 bad_rate+0.1,1)、下界=max(全局最小 bad_rate-0.1,0)(工具内计算)
   - 分布统计:distribution_stats 三群体表 + spread 柱状图(保留);4 图:图1=score_dist_plots total/train/test/oot 四群体 kde 叠加折线图(红/绿/蓝/黄,系列序即此,kde null 群体跳过),图2-4=train/test/oot 纯 kde 折线图(绿/蓝/黄,不展示直方图,kde null 群体无图);图数据块转置 2 行(首列字段名:kde_x/kde_y,数据横排;上游信封 edges/counts 保留不展示),oot null 跳过该块;分数列(q_low/q_high/spread/kde_x)显示 1 位小数(SCORE_FMT,单元格值全精度不变)
-  - 入模变量信息:feature_info 纯表(rank/feature/gain/missing_rate/iv_total/iv_train_test/iv_oot/psi_train_test_vs_oot/iv_decay_rate,rank 升序),无图
+  - 入模变量信息:feature_info 纯表(rank/feature/gain/missing_rate/iv_total/iv_train_test/iv_oot/psi_train_test_vs_oot/iv_decay_rate,rank 升序)+SHAP 9 列纯抄录(chosen trial drift_table 7 列 mean_shap_test/mean_shap_oot/mean_abs_shap_test/mean_abs_shap_oot/share_test/share_oot/share_delta + cross_trial 2 列 mean_share_delta/max_share_delta,按 feature 对齐追加,行序不变,null 透传;公式口径见 AGENT/modeling_agent.md「SHAP贡献分析」);宽表后空行接 llm_advice 文本块(标题行带固定标注「仅参考建议，不构成决策」,text 按换行拆行逐行写 A 列);口径表在全部数据之后;无图
   - 依赖 xlsxwriter(缺失 → tool_missing,AGENTS.md 6)
 - 产物:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx
 - LLM 解读=临时分析:用户请求驱动,可新建 tools/ 函数承载计算(数值仍出自 tools/),结论不落库,输出固定标注「仅临时分析，结论仅作参考」(AGENTS.md 3.1 例外)

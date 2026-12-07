@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 # tools/final_report.py — 最终报告(final_report),口径见 AGENT/analysis_agent.md「步骤详细口径」
-# 读正式建模评估(model_train_eval)信封,分 sheet 整合评估表与图,产 reports/{run_id}_final_report.xlsx
+# 读正式建模评估(model_train_eval)/SHAP贡献分析(shap_contrib_analysis)/超参挑选(hyperparam_choose)信封,
+# 分 sheet 整合评估表与图,产 reports/{run_id}_final_report.xlsx
 # 三轮裁决(2026-12-07):6 sheet=参数与特征/模型效果/模型稳定性/分箱排序/分布统计/入模变量信息;
 # 每 sheet 全部数据之后写 3 列口径表(表头名/含义/备注,1 指标 1 行),表头仍 A1 起;
 # float 单元格显示 4 位小数(值与信封全精度不变);月度 PSI 五列 base/test/base_sample/test_sample/psi;
 # bad_rate 折线图轴界±AXIS_PAD;分布统计 4 图(图1 全群体 kde 叠加红绿蓝黄,图2-4 各群体纯 kde 折线),图数据块转置 2 行(kde_x/kde_y);
 # 分数列(q_low/q_high/spread/kde_x)显示 1 位小数(SCORE_FMT,值全精度不变)
+# 入模变量信息扩 SHAP 9 列(chosen trial drift_table 7 列+cross_trial 2 列,按 feature 对齐纯抄录)+llm_advice 文本块
 # 本步零 config 键(param_keys=[]);依赖 xlsxwriter,缺失 → tool_missing 信封(退出码 3,hint 给安装命令)
 import sys
 from pathlib import Path
@@ -34,6 +36,9 @@ DIST_COLORS = {"total": "#FF0000", "train": "#00B050", "test": "#0070C0", "oot":
 NOTE_HEADER = ["表头名", "含义", "备注"]
 INFO_COLS = ["rank", "feature", "gain", "missing_rate", "iv_total", "iv_train_test",
              "iv_oot", "psi_train_test_vs_oot", "iv_decay_rate"]
+SHAP_TRIAL_COLS = ["mean_shap_test", "mean_shap_oot", "mean_abs_shap_test", "mean_abs_shap_oot",
+                   "share_test", "share_oot", "share_delta"]  # chosen trial drift_table 7 列
+SHAP_CROSS_COLS = ["mean_share_delta", "max_share_delta"]  # cross_trial 2 列
 # 各 sheet 口径表文案(表头名/含义/备注,1 指标 1 行,写在全部数据之后;同名异义在备注注明模块)
 NOTE_PARAMS = [
     ("参数", "超参数名", "来源=超参挑选(hyperparam_choose)用户确认的chosen_params,正式建模评估(model_train_eval)训练用参数组"),
@@ -103,6 +108,16 @@ NOTE_INFO = [
     ("iv_oot", "oot IV", "oot群体IV"),
     ("psi_train_test_vs_oot", "train+test vs oot PSI", "基准train+test、对比oot"),
     ("iv_decay_rate", "IV衰减率", "(iv_oot-iv_train_test)/iv_train_test,正值=oot IV高于基准;iv_train_test≈0置null"),
+    ("mean_shap_test", "test群体平均SHAP(带符号)", "本列及以下6列纯抄录SHAP贡献分析(shap_contrib_analysis)chosen trial drift_table(chosen trial=超参挑选hyperparam_choose确认trial_id),按feature对齐,null透传;公式口径见AGENT/modeling_agent.md「SHAP贡献分析」"),
+    ("mean_shap_oot", "oot群体平均SHAP(带符号)", ""),
+    ("mean_abs_shap_test", "test群体平均绝对SHAP", ""),
+    ("mean_abs_shap_oot", "oot群体平均绝对SHAP", ""),
+    ("share_test", "test群体内SHAP贡献占比", ""),
+    ("share_oot", "oot群体内SHAP贡献占比", ""),
+    ("share_delta", "SHAP贡献占比漂移", ""),
+    ("mean_share_delta", "跨trial平均占比漂移", "本列与max_share_delta列纯抄录SHAP贡献分析cross_trial(TOP trials逐特征汇总),按feature对齐,null透传"),
+    ("max_share_delta", "跨trial最大占比漂移", ""),
+    ("LLM调整建议", "llm_advice.text按换行拆行逐行抄录", "来源=SHAP贡献分析llm_advice,标题行固定标注「仅参考建议，不构成决策」(AGENTS.md 3.1例外二)"),
 ]
 
 
@@ -136,7 +151,7 @@ def _note_table(ws, r, rows, fmt):
 
 
 def final_report(cfg, run_id):
-    """读 model_train_eval 信封,6 sheet 固定顺序整合评估表与图,返回 (results, summary)"""
+    """读 model_train_eval/shap_contrib_analysis/hyperparam_choose 信封,6 sheet 固定顺序整合评估表与图,返回 (results, summary)"""
     try:
         import xlsxwriter
     except ImportError as e:
@@ -272,15 +287,35 @@ def final_report(cfg, run_id):
     ws.insert_chart(cmp_row, 0, cmp_chart)
     _note_table(ws, r, NOTE_DIST, fmt)
 
-    # f. 入模变量信息:feature_info 纯表(rank 升序),无图
+    # f. 入模变量信息:feature_info 纯表(rank 升序)+SHAP 9 列纯抄录(按 feature 对齐)+llm_advice 文本块,无图
     ws = wb.add_worksheet(SHEETS[5])
     info = res["feature_info"]
-    _table(ws, INFO_COLS, [[_cell(d[c]) for c in INFO_COLS] for d in info], fmt)
-    _note_table(ws, len(info) + 1, NOTE_INFO, fmt)
+    shap = read_latest(run_id, "shap_contrib_analysis")["results"]
+    chosen_id = read_latest(run_id, "hyperparam_choose")["results"]["trial_id"]
+    trial = next(t for t in shap["trials"] if t["trial_id"] == chosen_id)
+    # oot 空集/单类上游置 null(modeling_agent.md 口径):drift_table/cross_trial null → 9 列全 "null" 透传
+    drift = {d["feature"]: d for d in trial["drift_table"] or []}
+    cross = {d["feature"]: d for d in shap["cross_trial"] or []}
+    rows = []
+    for d in info:
+        dt, ct = drift.get(d["feature"]), cross.get(d["feature"])
+        rows.append([_cell(d[c]) for c in INFO_COLS]
+                    + [_cell(dt[c]) if dt else "null" for c in SHAP_TRIAL_COLS]
+                    + [_cell(ct[c]) if ct else "null" for c in SHAP_CROSS_COLS])
+    _table(ws, INFO_COLS + SHAP_TRIAL_COLS + SHAP_CROSS_COLS, rows, fmt)
+    r = len(info) + 2  # 宽表后空一行,llm_advice 标题行(带固定标注)
+    advice = shap["llm_advice"]
+    ws.write(r, 0, f"LLM调整建议({advice['note']})" if advice else "LLM调整建议")
+    lines = advice["text"].splitlines() if advice else ["null"]
+    for i, line in enumerate(lines, start=r + 1):
+        ws.write_string(i, 0, line)
+    _note_table(ws, r + len(lines) + 2, NOTE_INFO, fmt)
 
     wb.close()
     results = {"xlsx_path": str(xlsx_path), "sheets": SHEETS,
-               "source_artifacts": [f"artifacts/{run_id}_model_train_eval.json"]}
+               "source_artifacts": [f"artifacts/{run_id}_model_train_eval.json",
+                                    f"artifacts/{run_id}_shap_contrib_analysis.json",
+                                    f"artifacts/{run_id}_hyperparam_choose.json"]}
     summary = {"sheets": len(SHEETS), "xlsx_path": str(xlsx_path)}
     return results, summary
 
