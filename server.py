@@ -58,6 +58,20 @@ def step_label(step):
     return f"{STEP_CN.get(step, step)}({step})"
 
 
+_STEP_ORDER = [s["step"] for s in WORKFLOW]  # 注册表序(回退锚/作废范围推导用)
+
+
+def _turn_anchor(state):
+    """对话轮步骤锚:该轮 executed 与 locate 步的最大注册表序;done=末步;无步可锚 None"""
+    if state.get("state") == "done":
+        return len(_STEP_ORDER) - 1
+    idxs = [_STEP_ORDER.index(e["step"]) for e in state.get("executed", [])
+            if e.get("step") in _STEP_ORDER]
+    if state.get("step") in _STEP_ORDER:
+        idxs.append(_STEP_ORDER.index(state["step"]))
+    return max(idxs) if idxs else None
+
+
 #============== run 扫描与状态判定 ===============
 
 RUN_ID_RE = re.compile(r"^(\d{8}_\d{6})_")  # run_id 格式 YYYYMMDD_HHMMSS(协议 5.4)
@@ -196,6 +210,8 @@ class RunSession:
         self.display = []        # 前端展示历史(用户原始 query/助手全文)
         self.step_params = {}    # {步骤英文名: 额外入参},与 main.py 同口径
         self.events = RunEvents()  # 过程事件队列(/events SSE 事实源)
+        self.msg_marks = []      # 与 display 1:1 对齐:该展示条目录入时 messages 长度(回退截断锚)
+        self.notes = []          # [(messages 下标, 步骤注册表序)] confirm 系统注记登记(回退联删)
 
 
 _sessions = {}
@@ -267,9 +283,11 @@ def _chat_turn(sess, run_id, query, q):
         sess.events.emit({"type": "state_read_end"})
         _emit_state(sess, state)
         q.put({"type": "state", "state": state})
+        anchor = _turn_anchor(state)
+        sess.msg_marks.append(len(sess.messages))
         sess.messages.append({"role": "user",
                               "content": f"[run_id={run_id}] {query}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
-        sess.display.append({"role": "user", "content": query})
+        sess.display.append({"role": "user", "content": query, "step_idx": anchor})
         prev = ""
         response = []
         for response in sess.bot.run(sess.messages):
@@ -278,8 +296,9 @@ def _chat_turn(sess, run_id, query, q):
             prev = cur
             if delta:
                 q.put({"type": "token", "delta": delta})
+        sess.msg_marks.append(len(sess.messages))
         sess.messages.extend(response)
-        sess.display.append({"role": "assistant", "content": prev})
+        sess.display.append({"role": "assistant", "content": prev, "step_idx": anchor})
         q.put({"type": "done"})
     except Exception as e:
         q.put({"type": "error", "message": str(e)})
@@ -519,6 +538,7 @@ def confirm(run_id: str, step: str = Body(...), decisions: dict = Body(...)):
     # 系统注记入对话历史:下一轮 LLM 可见确认事实;不进本轮 LLM
     sess.messages.append({"role": "user",
                           "content": f"[系统注记] 用户已确认 {step_label(step)},user_confirmed=true,按 WORKFLOW 继续"})
+    sess.notes.append((len(sess.messages) - 1, _STEP_ORDER.index(step)))
     sess.events.emit({"type": "confirmed", "step": step, "label": step_label(step)})
     threading.Thread(target=_advance_bg, args=(sess, run_id), daemon=True).start()
     return {"run_id": run_id, "step": step, "status": "confirmed"}
@@ -542,6 +562,90 @@ def retry(run_id: str):
     sess.events.emit({"type": "retry", "step": loc["step"], "label": step_label(loc["step"])})
     threading.Thread(target=_advance_bg, args=(sess, run_id), daemon=True).start()
     return {"run_id": run_id, "step": loc["step"], "status": "retrying"}
+
+
+#============== 对话回退(T6,步骤断点级;信封即事实源,scheduler 凭 locate_next 自然重定位) ===============
+
+def _rollback_plan(run_id, step):
+    """作废范围:目标步及下游 artifacts+errors 信封;目标≤初筛时 analysis 信封联删;
+    目标=初筛时 stat_wide_merge 信封本体保留、仅删 results.waterfall 键(完成判定键)。
+    csv 派生列与数据文件不清理(重跑时工具覆写)"""
+    i = _STEP_ORDER.index(step)
+    fst_i = _STEP_ORDER.index("fst_var_select")
+    will_delete, will_modify = [], []
+    targets = _STEP_ORDER[i:] + (["analysis_fst_var_select"] if i <= fst_i else [])
+    for s in targets:
+        for d in ("artifacts", "errors"):
+            p = ROOT / d / f"{run_id}_{s}.json"
+            if p.exists():
+                will_delete.append(str(p.relative_to(ROOT)))
+    if i == fst_i:
+        env = _read_envelope(run_id, "stat_wide_merge")
+        if env and "waterfall" in (env.get("results") or {}):
+            will_modify.append({"path": f"artifacts/{run_id}_stat_wide_merge.json",
+                                "key": "results.waterfall"})
+    return will_delete, will_modify
+
+
+def _rollback_gate(run_id, step):
+    """回退门控:step∈注册表(400);该步已完成才有可作废产物(409)"""
+    _check_run_id(run_id)
+    _load_run_config(run_id)
+    if step not in _STEP_ORDER:
+        _bad_param(f"非 WORKFLOW 步骤:{step}")
+    if not _step_done(run_id, step):
+        raise HTTPException(status_code=409, detail=f"{step_label(step)} 未完成,无可作废产物")
+
+
+@app.get("/api/runs/{run_id}/rollback")
+def rollback_preview(run_id: str, step: str):
+    """回退预清单(只读):将删信封路径 + 将改键项,交用户确认后 POST 执行"""
+    _rollback_gate(run_id, step)
+    will_delete, will_modify = _rollback_plan(run_id, step)
+    return {"run_id": run_id, "step": step, "label": step_label(step),
+            "will_delete": will_delete, "will_modify": will_modify}
+
+
+def _truncate_session(sess, i):
+    """对话展示层回撤:首个锚≥目标序的展示条目起截断 display/messages;
+    无锚达标时仅联删步序≥目标的 confirm 注记(后台推进不产生展示条目)"""
+    cut = next((k for k, d in enumerate(sess.display)
+                if d.get("step_idx") is not None and d["step_idx"] >= i), None)
+    if cut is not None:
+        msg_cut = sess.msg_marks[cut]
+        del sess.display[cut:]
+        del sess.msg_marks[cut:]
+        del sess.messages[msg_cut:]
+        sess.notes = [(idx, s) for idx, s in sess.notes if idx < msg_cut]
+    else:
+        for idx, s in sorted(sess.notes, reverse=True):
+            if s >= i:
+                del sess.messages[idx]
+        sess.notes = [(idx, s) for idx, s in sess.notes if s < i]
+
+
+@app.post("/api/runs/{run_id}/rollback")
+def rollback(run_id: str, step: str = Body(..., embed=True)):
+    """执行回退:删目标步及下游信封(初筛特例删 waterfall 键)+对话回撤;
+    不自动推进——scheduler 凭 locate_next 自然重定位,下一轮对话/重试继续"""
+    _rollback_gate(run_id, step)
+    sess = _get_session(run_id)
+    if not sess.lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")
+    try:
+        will_delete, will_modify = _rollback_plan(run_id, step)
+        for rel in will_delete:
+            (ROOT / rel).unlink()
+        for m in will_modify:
+            env = json.loads((ROOT / m["path"]).read_text(encoding="utf-8"))
+            del env["results"]["waterfall"]
+            (ROOT / m["path"]).write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
+        _truncate_session(sess, _STEP_ORDER.index(step))
+    finally:
+        sess.lock.release()
+    sess.events.emit({"type": "rollback", "step": step, "label": step_label(step)})
+    return {"run_id": run_id, "step": step, "status": "rolled_back",
+            "deleted": will_delete, "modified": will_modify, "locate": locate_next(run_id)}
 
 
 #============== 资源管理器与文件预览 ===============

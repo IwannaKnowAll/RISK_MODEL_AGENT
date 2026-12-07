@@ -285,3 +285,103 @@ def test_run_config_readonly(client):
     data = client.get(f"/api/runs/{rid}/config").json()
     assert data["run_id"] == rid
     assert "screen_rules" in data["config"] and "search_space" in data["config"]["search"]
+
+
+#============== T6:rollback 回退(步骤断点级) ===============
+
+def _full_to_cluster(tmp_path, rid):
+    """落 data_peek..correlation_cluster success(stat_wide_merge 带 waterfall+analysis 确认)"""
+    _prefix(tmp_path, rid, "correlation_cluster")
+    _mk_env(tmp_path, rid, "correlation_cluster")
+
+
+def test_rollback_preview_plan(client, tmp_path):
+    """预清单:目标步及下游信封将删、analysis 联删;上游保留;目标≠初筛无改键项"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _full_to_cluster(tmp_path, rid)
+    resp = client.get(f"/api/runs/{rid}/rollback", params={"step": "psi_stats"})
+    assert resp.status_code == 200
+    plan = resp.json()
+    dele = set(plan["will_delete"])
+    assert f"artifacts/{rid}_psi_stats.json" in dele
+    assert f"artifacts/{rid}_stat_wide_merge.json" in dele
+    assert f"artifacts/{rid}_correlation_cluster.json" in dele
+    assert f"artifacts/{rid}_analysis_fst_var_select.json" in dele
+    assert f"artifacts/{rid}_iv_decay_stats.json" not in dele  # 上游保留
+    assert plan["will_modify"] == []
+
+
+def test_rollback_executes_and_relocates(client, tmp_path):
+    """执行:目标及下游信封删除、上游保留;locate_next 自然重定位到目标步 pending"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _full_to_cluster(tmp_path, rid)
+    resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "psi_stats"})
+    assert resp.status_code == 200
+    for s in ("psi_stats", "stat_wide_merge", "correlation_cluster", "analysis_fst_var_select"):
+        assert not (tmp_path / "artifacts" / f"{rid}_{s}.json").exists()
+    assert (tmp_path / "artifacts" / f"{rid}_iv_decay_stats.json").exists()
+    loc = server.locate_next(rid)
+    assert loc["state"] == "pending" and loc["step"] == "psi_stats"
+
+
+def test_rollback_fst_special(client, tmp_path):
+    """初筛特例:stat_wide_merge 信封本体保留、仅删 results.waterfall 键;
+    analysis 信封联删;locate 路由 analysis_agent(前置分析门)"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _full_to_cluster(tmp_path, rid)
+    resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "fst_var_select"})
+    assert resp.status_code == 200
+    env = json.loads((tmp_path / "artifacts" / f"{rid}_stat_wide_merge.json").read_text(encoding="utf-8"))
+    assert "waterfall" not in env["results"] and env["status"] == "success"
+    assert not (tmp_path / "artifacts" / f"{rid}_analysis_fst_var_select.json").exists()
+    assert not (tmp_path / "artifacts" / f"{rid}_correlation_cluster.json").exists()
+    loc = server.locate_next(rid)
+    assert loc["state"] == "pending" and loc["step"] == "fst_var_select"
+    assert loc["agent"] == "analysis_agent"
+
+
+def test_rollback_gates(client, tmp_path):
+    """门控:非法步骤 400;目标步未完成 409;run 忙 409"""
+    rid = client.post("/api/runs").json()["run_id"]
+    assert client.post(f"/api/runs/{rid}/rollback", json={"step": "not_a_step"}).status_code == 400
+    assert client.post(f"/api/runs/{rid}/rollback", json={"step": "data_peek"}).status_code == 409
+    _mk_env(tmp_path, rid, "data_peek")
+    sess = server._get_session(rid)
+    sess.lock.acquire()
+    try:
+        assert client.post(f"/api/runs/{rid}/rollback", json={"step": "data_peek"}).status_code == 409
+    finally:
+        sess.lock.release()
+
+
+def test_rollback_truncates_display_and_messages(client, tmp_path):
+    """对话回撤:首个锚≥目标的轮起截断 display/messages;confirm 注记按步序联删"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _prefix(tmp_path, rid, "stat_wide_merge")  # data_peek..psi_stats success
+    sess = server._get_session(rid)
+    sess.messages = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1"},
+                     {"role": "user", "content": "[系统注记] 列角色推断"},
+                     {"role": "user", "content": "q2"}, {"role": "assistant", "content": "a2"}]
+    sess.display = [{"role": "user", "content": "q1", "step_idx": 1},
+                    {"role": "assistant", "content": "a1", "step_idx": 1},
+                    {"role": "user", "content": "q2", "step_idx": 6},
+                    {"role": "assistant", "content": "a2", "step_idx": 6}]
+    sess.msg_marks = [0, 1, 3, 4]
+    sess.notes = [(2, 1)]
+    assert client.post(f"/api/runs/{rid}/rollback", json={"step": "psi_stats"}).status_code == 200
+    assert [d["content"] for d in sess.display] == ["q1", "a1"]
+    assert [m["content"] for m in sess.messages] == ["q1", "a1", "[系统注记] 列角色推断"]
+    assert sess.notes == [(2, 1)]
+    # 再回退到列角色推断:注记步序≥目标,联删
+    assert client.post(f"/api/runs/{rid}/rollback", json={"step": "column_role_infer"}).status_code == 200
+    assert sess.display == [] and sess.messages == [] and sess.notes == []
+
+
+def test_turn_anchor():
+    """轮锚:executed 与 locate 步的最大注册表序;done=末步;空轮 None"""
+    steps = [s["step"] for s in server.WORKFLOW]
+    st = {"state": "paused", "step": "fst_var_select",
+          "executed": [{"step": "psi_stats"}, {"step": "stat_wide_merge"}]}
+    assert server._turn_anchor(st) == steps.index("fst_var_select")
+    assert server._turn_anchor({"state": "done", "executed": []}) == len(steps) - 1
+    assert server._turn_anchor({"state": "pending", "step": "data_peek", "executed": []}) == 0

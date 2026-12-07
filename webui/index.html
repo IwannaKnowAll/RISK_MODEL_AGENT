@@ -123,6 +123,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
       <span>对话</span>
       <select id="run-select" title="run 切换入口"></select>
       <button id="run-new" title="起新 run(复制 default_config)">新建</button>
+      <button id="run-rollback" title="回退至步骤断点(目标步及下游信封作废)" disabled>回退</button>
     </div>
     <div id="chat-messages" class="col-body">
       <div class="placeholder">选择或新建 run 开始对话</div>
@@ -815,6 +816,82 @@ function renderFailCard(step, err) {
   card.appendChild(row);
 }
 
+/* ============ 对话回退(T6):选已完成步→预清单→执行;回撤由 rollback 事件重渲染承载 ============ */
+async function renderRollbackCard() {
+  if (!store.runId || activeCard("rollback")) return;
+  const st = await (await fetch("/api/runs/" + store.runId + "/steps")).json();
+  const doneSteps = st.steps.filter((s) => s.done);
+  if (!doneSteps.length) { addLine("无可回退步骤(尚无已完成步骤)", "msg-system"); return; }
+  const card = cardShell("rollback", "对话回退(步骤断点级)");
+  const bar = document.createElement("div");
+  bar.className = "cc-toolbar";
+  const label = document.createElement("span");
+  label.textContent = "回退至";
+  const select = document.createElement("select");
+  const opt0 = document.createElement("option");
+  opt0.value = "";
+  opt0.textContent = "选择目标步骤(该步及下游作废)";
+  select.appendChild(opt0);
+  for (const s of doneSteps) {
+    const opt = document.createElement("option");
+    opt.value = s.step;
+    opt.textContent = s.label;
+    select.appendChild(opt);
+  }
+  bar.appendChild(label);
+  bar.appendChild(select);
+  card.appendChild(bar);
+  const list = document.createElement("div");
+  list.className = "fail-detail";
+  card.appendChild(list);
+  const row = document.createElement("div");
+  row.className = "cc-actions";
+  const btn = document.createElement("button");
+  btn.textContent = "执行回退";
+  btn.disabled = true;
+  row.appendChild(btn);
+  const hint = document.createElement("span");
+  hint.className = "cc-hint";
+  hint.textContent = "上游信封保留;初筛回退仅删 waterfall 键;不自动推进";
+  row.appendChild(hint);
+  card.appendChild(row);
+  select.addEventListener("change", async () => {
+    btn.disabled = true;
+    list.textContent = "";
+    if (!select.value) return;
+    const resp = await fetch("/api/runs/" + store.runId + "/rollback?step=" + encodeURIComponent(select.value));
+    if (!resp.ok) {
+      const e = await resp.json();
+      list.textContent = "预清单获取失败:" + (e.detail || resp.status);
+      return;
+    }
+    const plan = await resp.json();
+    const lines = ["将删除信封:"].concat(plan.will_delete.length ? plan.will_delete : ["(无)"]);
+    if (plan.will_modify.length) {
+      lines.push("将修改(仅删键,信封本体保留):");
+      for (const m of plan.will_modify) lines.push(m.path + " → 删 " + m.key);
+    }
+    list.textContent = lines.join("\n");
+    list.style.whiteSpace = "pre-wrap";
+    btn.disabled = false;
+  });
+  btn.addEventListener("click", async () => {
+    const resp = await fetch("/api/runs/" + store.runId + "/rollback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ step: select.value }),
+    });
+    if (!resp.ok) {
+      const e = await resp.json();
+      addLine("回退失败:" + (e.detail || resp.status), "msg-error");
+      return;
+    }
+    disableCard(card); // rollback 事件随后重渲染消息流
+    refreshRuns();
+  });
+}
+$("run-rollback").addEventListener("click", renderRollbackCard);
+
 /* ============ 过程事件 SSE(/events):事件→UI 映射,断线 EventSource 自动重连+Last-Event-ID 补发 ============ */
 let es = null;
 const lastEventIds = {}; // run_id → 已收最大事件 id(切换回补发)
@@ -865,6 +942,12 @@ function handleProcessEvent(e) {
   } else if (e.type === "advance_error") {
     addLine("推进异常:" + e.message, "msg-error");
     setChatEnabled(!store.streaming && !!store.runId);
+  } else if (e.type === "rollback") {
+    /* 展示历史已服务端按步骤锚截断:重渲染同步回撤(信封即事实源) */
+    switchRun(store.runId).then(() => {
+      addLine("已回退至 " + e.label + ",目标步及下游信封已作废,发送消息继续推进", "msg-system");
+    });
+    refreshTree();
   }
 }
 function openEvents(runId) {
@@ -883,6 +966,7 @@ async function switchRun(runId) {
   const box = $("chat-messages");
   box.innerHTML = "";
   setChatEnabled(false);
+  $("run-rollback").disabled = !runId;
   openEvents(runId);
   if (!runId) {
     box.innerHTML = '<div class="placeholder">选择或新建 run 开始对话</div>';
