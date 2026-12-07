@@ -364,6 +364,7 @@ def _assert_oot_null(results, summary, oot_rows):
     assert isinstance(results["distribution_stats"]["train"], dict)
     assert results["score_psi"] is None
     assert results["score_dist_plots"]["oot"] is None
+    assert isinstance(results["score_dist_plots"]["total"], dict)  # total=全量,不受 oot 不可用影响
     assert "warning" in results
     assert summary == {"oot_auc": None, "oot_ks": None, "score_psi": None, "oot_rows": oot_rows}
 
@@ -629,7 +630,8 @@ def _ref_full(wide):
 
 
 def test_score_psi_monthly_golden(sandbox, envelope):
-    """月度 PSI:独立复训全量 score 逐月,base 等频 psi_bins 边界套两群体手算对照;month=被比较月"""
+    """月度 PSI:独立复训全量 score 逐月,base 等频 psi_bins 边界套两群体手算对照;
+    行字段 base/test/base_sample/test_sample/psi,样本数=对应月全量样本数"""
     wide = _setup(sandbox, envelope, _golden_wide())
     results, _ = model_train(CFG, RUN)
     s_full, m_full = _ref_full(wide)
@@ -641,15 +643,23 @@ def test_score_psi_monthly_golden(sandbox, envelope):
         return _ref_psi(edges, base, act)
 
     got = results["score_psi_monthly"]
-    assert [d["month"] for d in got["adjacent_month"]] == months[1:].tolist()
+    sizes = {m.item(): int((m_full == m).sum()) for m in months}
+    assert [d["test"] for d in got["adjacent_month"]] == months[1:].tolist()
+    assert [d["base"] for d in got["adjacent_month"]] == months[:-1].tolist()
     for i, d in enumerate(got["adjacent_month"]):
         assert d["psi"] == pytest.approx(ref(groups[months[i]], groups[months[i + 1]]), abs=1e-6)
-    assert [d["month"] for d in got["vs_first_month"]] == months[1:].tolist()
+    assert [d["test"] for d in got["vs_first_month"]] == months[1:].tolist()
+    assert all(d["base"] == months[0].item() for d in got["vs_first_month"])
     for i, d in enumerate(got["vs_first_month"], start=1):
         assert d["psi"] == pytest.approx(ref(groups[months[0]], groups[months[i]]), abs=1e-6)
-    assert [d["month"] for d in got["vs_last_month"]] == months[:-1].tolist()
+    assert [d["test"] for d in got["vs_last_month"]] == months[:-1].tolist()
+    assert all(d["base"] == months[-1].item() for d in got["vs_last_month"])
     for i, d in enumerate(got["vs_last_month"]):
         assert d["psi"] == pytest.approx(ref(groups[months[-1]], groups[months[i]]), abs=1e-6)
+    for rows in got.values():
+        for d in rows:
+            assert list(d) == ["base", "test", "base_sample", "test_sample", "psi"]
+            assert d["base_sample"] == sizes[d["base"]] and d["test_sample"] == sizes[d["test"]]
 
 
 def test_score_dist_plots_golden(sandbox, envelope):
@@ -660,7 +670,17 @@ def test_score_dist_plots_golden(sandbox, envelope):
     best_it = booster.best_iteration
     is_oot = (wide["split"] == "test_data").to_numpy()
     parts = {"train": X_base.iloc[idx_tr], "test": X_base.iloc[idx_te], "oot": wide.loc[is_oot, FEATS]}
-    assert set(results["score_dist_plots"]) == {"train", "test", "oot"}
+    assert set(results["score_dist_plots"]) == {"total", "train", "test", "oot"}
+    s_full, _ = _ref_full(wide)  # total=全量 train+test+oot score
+    counts, edges = np.histogram(s_full, bins=20)
+    dp = results["score_dist_plots"]["total"]
+    assert dp["edges"] == pytest.approx(edges.tolist())
+    assert dp["counts"] == counts.tolist()
+    lo, hi = float(s_full.min()), float(s_full.max())
+    grid = np.linspace(lo, hi, 100)
+    ref = gaussian_kde(s_full)(grid) * len(s_full) * (hi - lo) / 20
+    assert dp["kde_x"] == pytest.approx(grid.tolist())
+    assert dp["kde_y"] == pytest.approx(ref.tolist(), abs=1e-9)
     for s, X in parts.items():
         score = _ref_score(booster.predict(X, num_iteration=best_it))
         dp = results["score_dist_plots"][s]

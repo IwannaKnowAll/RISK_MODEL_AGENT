@@ -165,10 +165,11 @@ def dist_stats(y_arr, score, rules, n_bins):
 
 
 def score_psi_monthly(score, months, n_bins):
-    """模型稳定性月度 PSI(裁决 2026-12-07 二轮,口径见 AGENT/modeling_agent.md「正式建模评估」):
+    """模型稳定性月度 PSI(裁决 2026-12-07 三轮扩列,口径见 AGENT/modeling_agent.md「正式建模评估」):
     全量 train+test+oot score 按 month 分组(升序);adjacent_month=上一月为 base,
     vs_first_month=首月为 base,vs_last_month=末月为 base;base 等频 n_bins 定边界套两群体;
-    score 无空值不设 missing 箱;单月 → 三序列为空;month=被比较月"""
+    score 无空值不设 missing 箱;单月 → 三序列为空;
+    行字段 {base,test,base_sample,test_sample,psi}:base=基准月,test=被比较月,样本数=对应月全量样本数"""
     score = np.asarray(score, dtype=float)
     months = np.asarray(months)
     uniq = np.unique(months)  # 升序
@@ -178,19 +179,18 @@ def score_psi_monthly(score, months, n_bins):
     ends = np.searchsorted(ms, uniq, side="right")
     groups = [ss[int(a):int(b)] for a, b in zip(starts, ends)]
 
-    def _pair(base, act):
-        edges = equal_freq_bins(base, n_bins)
+    def _row(b, t):
+        edges = equal_freq_bins(groups[b], n_bins)
         k = len(edges) - 1
-        return psi(np.bincount(apply_bins(base, edges), minlength=k),
-                   np.bincount(apply_bins(act, edges), minlength=k))
+        return {"base": uniq[b].item(), "test": uniq[t].item(),
+                "base_sample": len(groups[b]), "test_sample": len(groups[t]),
+                "psi": psi(np.bincount(apply_bins(groups[b], edges), minlength=k),
+                           np.bincount(apply_bins(groups[t], edges), minlength=k))}
 
     n = len(uniq)
-    return {"adjacent_month": [{"month": uniq[i + 1].item(), "psi": _pair(groups[i], groups[i + 1])}
-                               for i in range(n - 1)],
-            "vs_first_month": [{"month": uniq[i].item(), "psi": _pair(groups[0], groups[i])}
-                               for i in range(1, n)],
-            "vs_last_month": [{"month": uniq[i].item(), "psi": _pair(groups[-1], groups[i])}
-                              for i in range(n - 1)]}
+    return {"adjacent_month": [_row(i, i + 1) for i in range(n - 1)],
+            "vs_first_month": [_row(0, i) for i in range(1, n)],
+            "vs_last_month": [_row(n - 1, i) for i in range(n - 1)]}
 
 
 def dist_plot_data(score, n_bins):
