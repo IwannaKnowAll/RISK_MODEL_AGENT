@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>风控建模 AGENT</title>
+<style>
+/* ============ 全局与三栏布局 ============ */
+/* 最小宽:CHAT 320 / 预览框 480 / 资源管理器 160;窗口 <960px 横向滚动不压缩 */
+:root {
+  --min-chat: 320px; --min-preview: 480px; --min-explorer: 160px;
+  --border: #d9d9d9; --bg: #fafafa; --bg-head: #f0f0f0;
+  --accent: #1a66cc; --danger: #c0392b; --muted: #999;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body { font: 13px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; overflow: auto; }
+#app { display: flex; height: 100vh; min-height: 600px; min-width: 972px; /* 320+480+160+2*6 分界线 */ }
+.col { display: flex; flex-direction: column; overflow: hidden; background: #fff; }
+#chat { flex: none; min-width: var(--min-chat); border-right: 1px solid var(--border); }
+#preview { flex: 1 1 auto; min-width: var(--min-preview); }
+#explorer { flex: none; min-width: var(--min-explorer); border-left: 1px solid var(--border); }
+.splitter { flex: none; width: 6px; cursor: col-resize; background: var(--bg-head); }
+.splitter:hover, .splitter.dragging { background: var(--accent); }
+.col-head { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+  background: var(--bg-head); border-bottom: 1px solid var(--border); font-weight: 600; }
+.col-body { flex: 1 1 auto; overflow: auto; }
+button { font: inherit; padding: 2px 8px; border: 1px solid var(--border); border-radius: 3px;
+  background: #fff; cursor: pointer; }
+button:hover { border-color: var(--accent); color: var(--accent); }
+button:disabled { color: var(--muted); cursor: not-allowed; border-color: var(--border); }
+select { font: inherit; max-width: 100%; }
+.spacer { flex: 1; }
+
+/* ============ CHAT 列(T3 接入流式对话) ============ */
+#chat-messages { padding: 8px; }
+#chat-input-row { flex: none; display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
+#chat-input { flex: 1; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 3px; }
+.placeholder { color: var(--muted); padding: 16px; }
+
+/* ============ 预览框:视图切换 ============ */
+#preview-tabs { display: flex; gap: 4px; }
+#preview-tabs button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.view { display: none; height: 100%; overflow: auto; }
+.view.active { display: block; }
+#file-preview-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+  border-bottom: 1px solid var(--border); background: var(--bg); position: sticky; top: 0; }
+#file-preview-name { font-weight: 600; word-break: break-all; }
+
+/* csv/表格预览:横向滚动 + 首列 sticky */
+.table-wrap { overflow: auto; max-height: calc(100% - 40px); }
+table.preview-table { border-collapse: separate; border-spacing: 0; white-space: nowrap; }
+.preview-table th, .preview-table td { border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border); padding: 3px 8px; text-align: left; }
+.preview-table th { background: var(--bg-head); position: sticky; top: 0; z-index: 2; }
+.preview-table th:first-child, .preview-table td:first-child {
+  position: sticky; left: 0; z-index: 1; background: var(--bg); }
+.preview-table th:first-child { z-index: 3; background: var(--bg-head); }
+.null-val { color: var(--muted); }
+
+/* json 树视图 */
+#json-tree { padding: 8px; font-family: Menlo, Consolas, monospace; font-size: 12px; }
+#json-tree details { padding-left: 16px; }
+#json-tree summary { cursor: pointer; }
+#json-tree .jkey { color: #8250df; }
+#json-tree .jstr { color: #0a7d32; }
+#json-tree .jnum { color: #1a66cc; }
+
+/* ============ 资源管理器目录树 ============ */
+#fs-tree { padding: 4px; font-size: 12px; }
+.tree-node { white-space: nowrap; }
+.tree-row { display: flex; align-items: center; gap: 4px; padding: 1px 4px; cursor: pointer;
+  border-radius: 3px; }
+.tree-row:hover { background: var(--bg-head); }
+.tree-row.selected { background: #dce9fb; }
+.tree-arrow { width: 12px; flex: none; color: var(--muted); }
+.tree-children { padding-left: 14px; }
+.ftype { flex: none; font-size: 10px; padding: 0 3px; border-radius: 2px; color: #fff; }
+.ftype-csv { background: #2e8b57; } .ftype-json { background: #b8860b; }
+.ftype-py { background: #3572a5; } .ftype-md { background: #6a737d; }
+.ftype-xlsx { background: #1d6f42; } .ftype-txt { background: #888; }
+.ftype-other { background: #bbb; }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- CHAT 列:run 切换入口在顶部;消息流与输入 T3 接入 -->
+  <div id="chat" class="col">
+    <div class="col-head">
+      <span>对话</span>
+      <select id="run-select" title="run 切换入口"></select>
+    </div>
+    <div id="chat-messages" class="col-body">
+      <div class="placeholder">流式对话待接入(T3)</div>
+    </div>
+    <div id="chat-input-row">
+      <input id="chat-input" placeholder="输入消息(T3 接入)" disabled>
+      <button id="chat-send" disabled>发送</button>
+    </div>
+  </div>
+  <div id="split-1" class="splitter"></div>
+
+  <!-- 预览框:文件预览 + 任务列表/详情/画布视图切换(D4) -->
+  <div id="preview" class="col">
+    <div class="col-head">
+      <div id="preview-tabs">
+        <button data-view="file" class="active">文件预览</button>
+        <button data-view="runs">任务列表</button>
+        <button data-view="detail">详情</button>
+        <button data-view="canvas">画布</button>
+      </div>
+      <span class="spacer"></span>
+      <button id="explorer-restore" hidden>显示资源管理器</button>
+    </div>
+    <div class="col-body">
+      <div id="view-file" class="view active">
+        <div id="file-preview-head" hidden>
+          <span id="file-preview-name"></span>
+          <span class="spacer"></span>
+          <button id="json-view-toggle" hidden>切换表格视图</button>
+        </div>
+        <div id="file-preview-body"><div class="placeholder">单击右侧资源管理器中的 csv/json 文件预览</div></div>
+      </div>
+      <div id="view-runs" class="view"><div class="placeholder">run 级任务列表待接入(T7)</div></div>
+      <div id="view-detail" class="view"><div class="placeholder">单 run 步骤详情待接入(T7)</div></div>
+      <div id="view-canvas" class="view"><div class="placeholder">只读工作流画布待接入(T7)</div></div>
+    </div>
+  </div>
+  <div id="split-2" class="splitter"></div>
+
+  <!-- 资源管理器:隐藏仅经切换按钮(D2),展开态存前端 store 隐藏不丢 -->
+  <div id="explorer" class="col">
+    <div class="col-head">
+      <span>资源</span>
+      <span class="spacer"></span>
+      <button id="tree-refresh" title="刷新目录树">刷新</button>
+      <button id="explorer-hide" title="隐藏资源管理器">隐藏</button>
+    </div>
+    <div id="fs-tree" class="col-body"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ============ 前端状态 store(零新增后端状态存储) ============ */
+const store = {
+  runId: null,            // 当前 run(CHAT 顶部切换)
+  expanded: new Set(),    // 目录树展开态:隐藏/恢复不丢
+  selectedPath: null,     // 当前预览文件相对路径
+  jsonView: "tree",       // json 预览视图:tree / table
+  explorerHidden: false,
+  chatWidth: 0, explorerWidth: 0,
+};
+const MIN = { chat: 320, preview: 480, explorer: 160 };
+const SPLITTERS = 12; // 两条 6px 分界线
+const $ = (id) => document.getElementById(id);
+const app = $("app"), chatEl = $("chat"), explorerEl = $("explorer");
+
+/* ============ 三栏宽度:初始比例 33%/57%/10%,拖动钳制最小值 ============ */
+function totalWidth() { return app.clientWidth; }
+function clampWidths() {
+  const total = totalWidth();
+  const maxChat = total - MIN.preview - (store.explorerHidden ? 0 : store.explorerWidth + 6) - SPLITTERS;
+  store.chatWidth = Math.max(MIN.chat, Math.min(store.chatWidth, Math.max(MIN.chat, maxChat)));
+  if (!store.explorerHidden) {
+    const maxExp = total - MIN.chat - MIN.preview - SPLITTERS;
+    store.explorerWidth = Math.max(MIN.explorer, Math.min(store.explorerWidth, Math.max(MIN.explorer, maxExp)));
+  }
+  chatEl.style.width = store.chatWidth + "px";
+  explorerEl.style.width = store.explorerWidth + "px";
+}
+function initWidths() {
+  const total = totalWidth();
+  store.chatWidth = Math.max(MIN.chat, Math.round(total * 0.33));
+  store.explorerWidth = Math.max(MIN.explorer, Math.round(total * 0.10));
+  clampWidths();
+}
+/* 分界线拖动:拖至最小值即止,不可折叠为零(D2) */
+function bindSplitter(el, onMove) {
+  el.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    el.classList.add("dragging");
+    const move = (ev) => { onMove(ev); clampWidths(); };
+    const up = () => {
+      el.classList.remove("dragging");
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseup", up);
+    };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", up);
+  });
+}
+bindSplitter($("split-1"), (ev) => {
+  store.chatWidth = ev.clientX - app.getBoundingClientRect().left;
+});
+bindSplitter($("split-2"), (ev) => {
+  const rect = app.getBoundingClientRect();
+  store.explorerWidth = rect.right - ev.clientX;
+});
+window.addEventListener("resize", clampWidths);
+
+/* ============ 资源管理器隐藏/恢复(仅切换按钮触发,恢复入口在预览框右上角) ============ */
+function setExplorerHidden(hidden) {
+  store.explorerHidden = hidden;
+  explorerEl.style.display = hidden ? "none" : "";
+  $("split-2").style.display = hidden ? "none" : "";
+  $("explorer-restore").hidden = !hidden;
+  clampWidths(); // 隐藏后预览框自动占满;恢复回到原宽度(expanded 态在 store 不丢)
+}
+$("explorer-hide").addEventListener("click", () => setExplorerHidden(true));
+$("explorer-restore").addEventListener("click", () => setExplorerHidden(false));
+
+/* ============ 目录树 ============ */
+function ftypeClass(name) {
+  const ext = name.split(".").pop().toLowerCase();
+  return ["csv", "json", "py", "md", "xlsx", "txt"].includes(ext) ? "ftype-" + ext : "ftype-other";
+}
+function ftypeLabel(name) {
+  const ext = name.split(".").pop().toLowerCase();
+  return ext.length <= 4 && ext !== name.toLowerCase() ? ext : "file";
+}
+function renderTree(nodes, container) {
+  container.textContent = "";
+  for (const n of nodes) {
+    const wrap = document.createElement("div");
+    wrap.className = "tree-node";
+    const row = document.createElement("div");
+    row.className = "tree-row";
+    row.title = n.path;
+    const arrow = document.createElement("span");
+    arrow.className = "tree-arrow";
+    row.appendChild(arrow);
+    if (n.type === "dir") {
+      const open = store.expanded.has(n.path);
+      arrow.textContent = open ? "▾" : "▸";
+      const label = document.createElement("span");
+      label.textContent = n.name;
+      row.appendChild(label);
+      wrap.appendChild(row);
+      const children = document.createElement("div");
+      children.className = "tree-children";
+      children.style.display = open ? "" : "none";
+      if (open) renderTree(n.children, children);
+      wrap.appendChild(children);
+      row.addEventListener("click", () => {
+        if (store.expanded.has(n.path)) store.expanded.delete(n.path);
+        else store.expanded.add(n.path);
+        refreshTree();
+      });
+    } else {
+      const badge = document.createElement("span");
+      badge.className = "ftype " + ftypeClass(n.name);
+      badge.textContent = ftypeLabel(n.name);
+      row.appendChild(badge);
+      const label = document.createElement("span");
+      label.textContent = n.name;
+      row.appendChild(label);
+      if (n.path === store.selectedPath) row.classList.add("selected");
+      row.addEventListener("click", () => previewFile(n.path));
+      wrap.appendChild(row);
+    }
+    container.appendChild(wrap);
+  }
+}
+let treeCache = null;
+async function refreshTree() {
+  const resp = await fetch("/api/fs/tree");
+  const data = await resp.json();
+  treeCache = data.children;
+  renderTree(treeCache, $("fs-tree"));
+}
+$("tree-refresh").addEventListener("click", refreshTree);
+
+/* ============ 文件预览(后端截断:csv 前 5 行;json 整棵,树/表格切换) ============ */
+function switchView(name) {
+  document.querySelectorAll("#preview-tabs button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.view === name));
+  document.querySelectorAll(".view").forEach((v) =>
+    v.classList.toggle("active", v.id === "view-" + name));
+}
+document.querySelectorAll("#preview-tabs button").forEach((b) =>
+  b.addEventListener("click", () => switchView(b.dataset.view)));
+
+async function previewFile(path) {
+  store.selectedPath = path;
+  store.jsonView = "tree";
+  switchView("file");
+  const body = $("file-preview-body");
+  body.innerHTML = '<div class="placeholder">加载中…</div>';
+  const resp = await fetch("/api/fs/preview?path=" + encodeURIComponent(path));
+  $("file-preview-head").hidden = false;
+  $("file-preview-name").textContent = path;
+  if (!resp.ok) {
+    const err = await resp.json();
+    $("json-view-toggle").hidden = true;
+    body.innerHTML = "";
+    const d = document.createElement("div");
+    d.className = "placeholder";
+    d.textContent = err.detail || "预览失败";
+    body.appendChild(d);
+    if (treeCache) renderTree(treeCache, $("fs-tree"));
+    return;
+  }
+  const data = await resp.json();
+  if (data.kind === "table") {
+    $("json-view-toggle").hidden = true;
+    renderCsvTable(data, body);
+  } else {
+    renderJsonPreview(data, body);
+  }
+  if (treeCache) renderTree(treeCache, $("fs-tree"));
+}
+/* csv 表格:空单元格空白;横向滚动 + 首列 sticky(CSS) */
+function renderCsvTable(data, body) {
+  body.innerHTML = "";
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrap";
+  const table = document.createElement("table");
+  table.className = "preview-table";
+  const thead = document.createElement("thead");
+  const hr = document.createElement("tr");
+  for (const c of data.columns) {
+    const th = document.createElement("th");
+    th.textContent = c;
+    hr.appendChild(th);
+  }
+  thead.appendChild(hr);
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const row of data.rows) {
+    const tr = document.createElement("tr");
+    for (const v of row) {
+      const td = document.createElement("td");
+      td.textContent = v === null ? "" : String(v); // csv 空单元格空白
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  wrap.appendChild(table);
+  body.appendChild(wrap);
+}
+/* json:默认树视图;顶层为 list[dict] 时可切换表格(前 5 行) */
+let jsonCache = null;
+function renderJsonPreview(data, body) {
+  jsonCache = data;
+  const toggle = $("json-view-toggle");
+  const tableable = Array.isArray(data.data) && data.data.length > 0 &&
+    data.data.every((r) => r !== null && typeof r === "object" && !Array.isArray(r));
+  toggle.hidden = false;
+  toggle.disabled = !tableable && store.jsonView === "tree";
+  toggle.title = tableable ? "" : "顶层非 list[dict],无表格视图";
+  toggle.textContent = store.jsonView === "tree" ? "切换表格视图" : "切换树视图";
+  body.innerHTML = "";
+  if (store.jsonView === "table" && tableable) {
+    renderCsvTable({
+      columns: Object.keys(data.data[0]),
+      rows: data.data.slice(0, 5).map((r) => Object.values(r)),
+    }, body);
+  } else {
+    const tree = document.createElement("div");
+    tree.id = "json-tree";
+    tree.appendChild(jsonNode(data.data, null, 0));
+    body.appendChild(tree);
+  }
+}
+$("json-view-toggle").addEventListener("click", () => {
+  store.jsonView = store.jsonView === "tree" ? "table" : "tree";
+  renderJsonPreview(jsonCache, $("file-preview-body"));
+});
+/* json 树节点:对象/数组可折叠(默认展开前两层);null 灰色 */
+function jsonNode(val, key, depth) {
+  const keySpan = (k) => {
+    const s = document.createElement("span");
+    s.className = "jkey";
+    s.textContent = k === null ? "" : k + ": ";
+    return s;
+  };
+  if (val !== null && typeof val === "object") {
+    const isArr = Array.isArray(val);
+    const entries = isArr ? val.map((v, i) => [i, v]) : Object.entries(val);
+    const det = document.createElement("details");
+    det.open = depth < 2;
+    const sum = document.createElement("summary");
+    if (key !== null) sum.appendChild(keySpan(key));
+    sum.appendChild(document.createTextNode(isArr ? "[" + entries.length + "]" : "{" + entries.length + "}"));
+    det.appendChild(sum);
+    for (const [k, v] of entries) det.appendChild(jsonNode(v, String(k), depth + 1));
+    return det;
+  }
+  const line = document.createElement("div");
+  if (key !== null) line.appendChild(keySpan(key));
+  const v = document.createElement("span");
+  if (val === null) { v.className = "null-val"; v.textContent = "null"; }
+  else if (typeof val === "string") { v.className = "jstr"; v.textContent = JSON.stringify(val); }
+  else { v.className = "jnum"; v.textContent = String(val); }
+  line.appendChild(v);
+  return line;
+}
+
+/* ============ run 切换入口(CHAT 顶部;对话语义 T3 接入) ============ */
+async function refreshRuns() {
+  const resp = await fetch("/api/runs");
+  const data = await resp.json();
+  const sel = $("run-select");
+  sel.textContent = "";
+  const opt0 = document.createElement("option");
+  opt0.value = "";
+  opt0.textContent = "选择 run";
+  sel.appendChild(opt0);
+  for (const r of data.runs) {
+    const opt = document.createElement("option");
+    opt.value = r.run_id;
+    opt.textContent = r.run_id + " · " + r.status;
+    sel.appendChild(opt);
+  }
+  if (store.runId) sel.value = store.runId;
+}
+$("run-select").addEventListener("change", (e) => { store.runId = e.target.value || null; });
+
+/* ============ 初始化 ============ */
+initWidths();
+refreshTree();
+refreshRuns();
+</script>
+</body>
+</html>
