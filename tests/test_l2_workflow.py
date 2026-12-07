@@ -117,7 +117,7 @@ def test_l2_mock_end_to_end(sandbox):
     assert _read_env("model_train_eval")["results"]["bin_tables"]
     fr = _read_env("final_report")["results"]
     assert fr["xlsx_path"] == f"reports/{RUN}_final_report.xlsx"
-    assert fr["sheets"] == ["参数与特征", "指标总览", "LIFT", "PSI", "分箱排序", "分布统计", "score_psi"]
+    assert fr["sheets"] == ["参数与特征", "模型效果", "PSI", "分箱排序", "分布统计", "score_psi"]
     assert fr["source_artifacts"] == [f"artifacts/{RUN}_model_train_eval.json"]
 
     # 断言 5:全程无失败信封

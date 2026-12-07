@@ -32,6 +32,12 @@ def _dist():
             "pile_ratio": 0.02, "shape": "正常", "rank": "单调递减"}
 
 
+def _effect_row(total, bad):
+    """效果行 fixture(字段与 common.eval_tables.effect_row 一致)"""
+    return {"total": total, "bad": bad, "bad_rate": bad / total, "ks": 0.5, "auc": 0.8,
+            "lift_5pct": 3.0, "lift_10pct": 2.5, "lift_20pct": 2.0}
+
+
 def _results(oot=True):
     """model_train_eval 信封 results:oot=False 时 oot 相关全 null(真实实现的 oot 不可用口径)"""
     metrics = {"importance_features": 2, "n_trees": 10}
@@ -52,7 +58,11 @@ def _results(oot=True):
             "model_path": f"models/{RUN}_model.txt",
             "bin_tables": {"train": _bin_rows(), "test": _bin_rows(), "oot": _bin_rows() if oot else None},
             "distribution_stats": {"train": _dist(), "test": _dist(), "oot": _dist() if oot else None},
-            "score_psi": 0.015 if oot else None}
+            "score_psi": 0.015 if oot else None,
+            "effect_overall": _effect_row(100, 40) if oot else _effect_row(60, 27),
+            "effect_monthly": [{"month": "Total", **_effect_row(200, 90)},
+                               {"month": 202511, **_effect_row(100, 45)},
+                               {"month": 202512, **_effect_row(100, 45)}]}
 
 
 def _sheet_names(path):
@@ -90,13 +100,13 @@ def _sheet_rows(path, idx):
 
 
 def test_xlsx_sheets_and_charts(sandbox, envelope):
-    """xlsx 生成,7 sheet 名与顺序固定;LIFT/PSI/分箱排序/分布统计 4 图,score_psi 无图"""
+    """xlsx 生成,6 sheet 名与顺序固定;PSI/分箱排序/分布统计 3 图,模型效果/score_psi 无图"""
     envelope("model_train_eval", _results())
     results, _ = final_report({}, RUN)
     path = sandbox / results["xlsx_path"]
     assert path.exists()
-    assert _sheet_names(path) == SHEETS == ["参数与特征", "指标总览", "LIFT", "PSI", "分箱排序", "分布统计", "score_psi"]
-    assert _chart_count(path) == 4
+    assert _sheet_names(path) == SHEETS == ["参数与特征", "模型效果", "PSI", "分箱排序", "分布统计", "score_psi"]
+    assert _chart_count(path) == 3
 
 
 def test_results_summary_schema(sandbox, envelope):
@@ -107,11 +117,11 @@ def test_results_summary_schema(sandbox, envelope):
     assert results["xlsx_path"] == XLSX
     assert results["sheets"] == SHEETS
     assert results["source_artifacts"] == [f"artifacts/{RUN}_model_train_eval.json"]
-    assert summary == {"sheets": 7, "xlsx_path": XLSX}
+    assert summary == {"sheets": 6, "xlsx_path": XLSX}
 
 
 def test_table_contents(sandbox, envelope):
-    """参数与特征/指标总览(去 lift_*)/LIFT/PSI/score_psi 表内容与信封一致"""
+    """参数与特征/模型效果(两模块纯抽取)/PSI/score_psi 表内容与信封一致"""
     res = _results()
     envelope("model_train_eval", res)
     final_report({}, RUN)
@@ -121,41 +131,41 @@ def test_table_contents(sandbox, envelope):
     assert rows[0] == {"A": "参数", "B": "值"}
     assert rows[1] == {"A": "num_leaves", "B": "4"}
     assert {"A": "特征清单"} in rows and {"A": "f_signal"} in rows and {"A": "f_noise"} in rows
-    # 指标总览:无 lift 键,逐行 指标/值
+    # 模型效果:模块1 effect_overall 单行表(A1 表头+行1 数据),模块2 逐月效果
     rows = _sheet_rows(path, 2)
-    keys = [r["A"] for r in rows[1:]]
-    assert keys == [k for k in res["metrics"] if "_lift_" not in k]
-    # LIFT:行=群体,列=百分位
-    rows = _sheet_rows(path, 3)
-    assert rows[0] == {"A": "群体", "B": "5pct", "C": "10pct", "D": "20pct"}
-    assert rows[1]["A"] == "train" and float(rows[1]["B"]) == 3.0
-    assert rows[3]["A"] == "oot" and float(rows[3]["D"]) == 2.0
+    assert list(rows[0].values()) == list(res["effect_overall"].keys())
+    assert rows[1]["A"] == "100" and float(rows[1]["D"]) == 0.5
+    i = next(j for j, r in enumerate(rows) if r.get("A") == "逐月效果")
+    assert list(rows[i + 1].values()) == list(res["effect_monthly"][0].keys())
+    assert [rows[i + 2 + j]["A"] for j in range(3)] == ["Total", "202511", "202512"]
+    assert rows[i + 2]["B"] == "200" and rows[i + 3]["B"] == "100"
     # PSI:3 行表
-    rows = _sheet_rows(path, 4)
+    rows = _sheet_rows(path, 3)
     assert [r["A"] for r in rows[1:]] == ["psi_train_test", "psi_train_oot", "psi_test_oot"]
     assert float(rows[1]["B"]) == 0.01
     # score_psi:单行表
-    rows = _sheet_rows(path, 7)
+    rows = _sheet_rows(path, 6)
     assert rows[1] == {"A": "score_psi", "B": "0.015"}
 
 
 def test_oot_null(sandbox, envelope):
-    """oot 全 null:不崩;LIFT/PSI/分布统计/score_psi 写 "null",分箱排序跳过 oot 群体"""
+    """oot 全 null:不崩;PSI/分布统计/score_psi 写 "null",分箱排序跳过 oot 群体;
+    模型效果纯抽取(effect_overall 退化 test 群体 fixture)"""
     envelope("model_train_eval", _results(oot=False))
     results, summary = final_report({}, RUN)
-    assert summary["sheets"] == 7
+    assert summary["sheets"] == 6
     path = sandbox / results["xlsx_path"]
     assert _sheet_names(path) == SHEETS
-    lift = _sheet_rows(path, 3)
-    assert lift[3]["A"] == "oot" and all(lift[3][c] == "null" for c in ("B", "C", "D"))
-    psi = _sheet_rows(path, 4)
+    eff = _sheet_rows(path, 2)
+    assert eff[1]["A"] == "60"
+    psi = _sheet_rows(path, 3)
     assert psi[2]["B"] == "null" and psi[3]["B"] == "null"
-    bins = _sheet_rows(path, 5)
+    bins = _sheet_rows(path, 4)
     assert "oot" not in [r.get("A") for r in bins[1:]]
     assert [r["A"] for r in bins[1:]].count("train") == 3
-    dist = _sheet_rows(path, 6)
+    dist = _sheet_rows(path, 5)
     assert dist[3]["A"] == "oot" and all(dist[3][c] == "null" for c in "BCDEFGH")
-    assert _sheet_rows(path, 7)[1]["B"] == "null"
+    assert _sheet_rows(path, 6)[1]["B"] == "null"
 
 
 def _zip_members(path):
@@ -188,7 +198,7 @@ def test_cli_success(sandbox, envelope, cfg):
     assert len(r.stdout.strip().splitlines()) == 1
     s = json.loads(r.stdout.strip())
     assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_final_report.json"
-    assert s["summary"] == {"sheets": 7, "xlsx_path": XLSX}
+    assert s["summary"] == {"sheets": 6, "xlsx_path": XLSX}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "final_report" and env["tool"] == "tools/final_report.py"
     assert env["params"] == {}

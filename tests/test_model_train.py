@@ -26,7 +26,7 @@ FEATS = ["f_signal", "f_noise"]
 POINTS = [0.01, 0.05, 0.1, 0.9, 0.95, 0.99]
 CHOSEN = {"num_leaves": 4, "learning_rate": 0.1, "random_state": 7}
 CFG = {
-    "data": {"target_col": "target", "model_split": {"test_size": 0.3}},
+    "data": {"target_col": "target", "month_col": "month", "model_split": {"test_size": 0.3}},
     "binning": {"eval_bins": 5, "psi_bins": 5},
     "score": {"expn": 150, "intv": 300, "eps": 1e-6},
     "shape_rules": {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": 2},
@@ -50,6 +50,7 @@ def _golden_wide():
         "f_noise": rng.normal(size=n),
         "target": y.astype(float),
         "split": ["base_data"] * 200 + ["test_data"] * 60,
+        "month": [202511] * 100 + [202512] * 100 + [202601] * 60,
     })
 
 
@@ -95,6 +96,31 @@ def _ref_lift(y, score):
         k = max(1, math.ceil(p * len(y)))
         out[f"{int(round(p * 100))}pct"] = float(ys[:k].mean()) / float(y.mean())
     return out
+
+
+def _ref_effect_row(y, score):
+    """效果行手算:total/bad/bad_rate + KS/AUC(sklearn -score)+ LIFT 手算;单类 → KS/AUC/LIFT null"""
+    out = {"total": len(y), "bad": int(y.sum()), "bad_rate": float(y.mean())}
+    if len(np.unique(y)) < 2:
+        out.update({"ks": None, "auc": None})
+        out.update({f"lift_{int(round(p * 100))}pct": None for p in POINTS})
+        return out
+    fpr, tpr, _ = roc_curve(y, -score)
+    out["ks"] = float(np.max(tpr - fpr))
+    out["auc"] = roc_auc_score(y, -score)
+    for pct, v in _ref_lift(y, score).items():
+        out[f"lift_{pct}"] = v
+    return out
+
+
+def _assert_effect_row(got, ref):
+    """效果行逐键对照:null 严格相等,数值 1e-6"""
+    assert set(got) == set(ref)
+    for k, v in ref.items():
+        if v is None:
+            assert got[k] is None
+        else:
+            assert got[k] == pytest.approx(v, abs=1e-6)
 
 
 def _ref_psi(edges, expected_score, actual_score):
@@ -170,7 +196,8 @@ def test_results_shape_and_summary(sandbox, envelope):
     _setup(sandbox, envelope, _golden_wide())
     results, summary = model_train(CFG, RUN)
     assert set(results) == {"chosen_params", "features", "metrics", "model_path",
-                            "bin_tables", "distribution_stats", "score_psi"}
+                            "bin_tables", "distribution_stats", "score_psi",
+                            "effect_overall", "effect_monthly"}
     assert set(results["bin_tables"]) == {"train", "test", "oot"}
     assert set(results["distribution_stats"]) == {"train", "test", "oot"}
     assert results["chosen_params"] == CHOSEN and results["features"] == FEATS
@@ -251,6 +278,56 @@ def test_bin_tables_dist_stats_and_score_psi(sandbox, envelope):
     assert results["score_psi"] == pytest.approx(_ref_psi(edges_b, base_score, scores["oot"]), abs=1e-6)
 
 
+def test_effect_tables_golden(sandbox, envelope):
+    """裁决 2026-12-07:effect_overall=test+oot 合并,effect_monthly=全量逐月(month 升序+Total 行);
+    独立重训+手算对照(1e-6),LIFT 单尾 k 口径同 trials"""
+    wide = _setup(sandbox, envelope, _golden_wide())
+    results, _ = model_train(CFG, RUN)
+    booster, idx_tr, idx_te, X_base, y_base = _ref_train(wide)
+    best_it = booster.best_iteration
+    is_oot = (wide["split"] == "test_data").to_numpy()
+    y_oot = wide.loc[is_oot, "target"].to_numpy(dtype=float)
+    s_tr = _ref_score(booster.predict(X_base.iloc[idx_tr], num_iteration=best_it))
+    s_te = _ref_score(booster.predict(X_base.iloc[idx_te], num_iteration=best_it))
+    s_oot = _ref_score(booster.predict(wide.loc[is_oot, FEATS], num_iteration=best_it))
+    _assert_effect_row(results["effect_overall"],
+                       _ref_effect_row(np.concatenate([y_base[idx_te], y_oot]),
+                                       np.concatenate([s_te, s_oot])))
+    y_full = np.concatenate([y_base[idx_tr], y_base[idx_te], y_oot])
+    s_full = np.concatenate([s_tr, s_te, s_oot])
+    m_base = wide.loc[~is_oot, "month"].to_numpy()
+    m_full = np.concatenate([m_base[idx_tr], m_base[idx_te], wide.loc[is_oot, "month"].to_numpy()])
+    rows = results["effect_monthly"]
+    assert [r["month"] for r in rows] == ["Total", 202511, 202512, 202601]
+    _assert_effect_row({k: v for k, v in rows[0].items() if k != "month"}, _ref_effect_row(y_full, s_full))
+    for r, m in zip(rows[1:], [202511, 202512, 202601]):
+        mask = m_full == m
+        _assert_effect_row({k: v for k, v in r.items() if k != "month"},
+                           _ref_effect_row(y_full[mask], s_full[mask]))
+
+
+def test_month_column_missing(sandbox, envelope):
+    """month 列在宽表缺失 → invalid_data(退出码 4 语义)"""
+    wide = _golden_wide().drop(columns=["month"])
+    _setup(sandbox, envelope, wide)
+    with pytest.raises(InvalidDataError, match="month"):
+        model_train(CFG, RUN)
+
+
+def test_effect_monthly_single_class(sandbox, envelope):
+    """单类月(oot 全 1)→ 该月行 KS/AUC/LIFT null,计数字段正常;effect_overall 仍 test+oot 合并"""
+    wide = _golden_wide()
+    wide.loc[wide["split"] == "test_data", "target"] = 1.0
+    _setup(sandbox, envelope, wide)
+    results, _ = model_train(CFG, RUN)
+    row = next(r for r in results["effect_monthly"] if r["month"] == 202601)
+    assert row["total"] == 60 and row["bad"] == 60 and row["bad_rate"] == 1.0
+    assert row["ks"] is None and row["auc"] is None
+    for p in POINTS:
+        assert row[f"lift_{int(round(p * 100))}pct"] is None
+    assert results["effect_overall"]["total"] == 120  # test 60 + oot 60
+
+
 def test_reproducible(sandbox, envelope):
     """L3:同配置重跑两次 results/summary 逐位一致"""
     _setup(sandbox, envelope, _golden_wide())
@@ -283,6 +360,8 @@ def test_oot_empty(sandbox, envelope):
     results, summary = model_train(CFG, RUN)
     _assert_oot_null(results, summary, 0)
     assert (sandbox / results["model_path"]).exists()
+    assert results["effect_overall"]["total"] == 60  # oot 空 → effect_overall 退化为 test 群体
+    assert results["effect_monthly"][0]["total"] == 200
 
 
 def test_oot_single_class(sandbox, envelope):
@@ -324,6 +403,7 @@ def test_chosen_invalid(sandbox, envelope):
     lambda c: c["search"].pop("early_stopping_rounds"),
     lambda c: c["search"].pop("lift_points"),
     lambda c: c["data"].pop("model_split"),
+    lambda c: c["data"].pop("month_col"),
     lambda c: c["data"]["model_split"].pop("test_size"),
     lambda c: c["binning"].pop("eval_bins"),
     lambda c: c["binning"].pop("psi_bins"),
@@ -430,7 +510,7 @@ def _cli(cfg_path, sandbox):
 
 
 def test_cli_success(sandbox, envelope, cfg):
-    """CLI 成功:exit 0,信封 step/tool/params(8 键)/summary 合法"""
+    """CLI 成功:exit 0,信封 step/tool/params(9 键)/summary 合法"""
     _setup(sandbox, envelope, _golden_wide())
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 0
@@ -442,7 +522,7 @@ def test_cli_success(sandbox, envelope, cfg):
     assert env["params"] == {
         "search.num_boost_round": 30, "search.early_stopping_rounds": 5,
         "search.lift_points": POINTS, "data.model_split": {"test_size": 0.3},
-        "binning.eval_bins": 5, "binning.psi_bins": 5,
+        "data.month_col": "month", "binning.eval_bins": 5, "binning.psi_bins": 5,
         "score": CFG["score"], "shape_rules": CFG["shape_rules"]}
     assert env["results"]["model_path"] == f"models/{RUN}_model.txt"
 

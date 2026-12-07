@@ -152,7 +152,7 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     fr = _read_env("final_report")["results"]
     assert fr["xlsx_path"] == f"reports/{RUN}_final_report.xlsx"
     assert (Path("reports") / f"{RUN}_final_report.xlsx").exists()
-    assert fr["sheets"] == ["参数与特征", "指标总览", "LIFT", "PSI", "分箱排序", "分布统计", "score_psi"]
+    assert fr["sheets"] == ["参数与特征", "模型效果", "PSI", "分箱排序", "分布统计", "score_psi"]
 
     # 断言 5:全程无失败信封
     assert not Path("errors").exists() or not list(Path("errors").glob("*.json"))
