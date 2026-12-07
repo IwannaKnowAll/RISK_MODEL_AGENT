@@ -14,9 +14,9 @@ from common.artifact import BusinessError, InvalidDataError, write_artifact
 
 CFG = {"peek_rows": 5}
 
-# 金样本:6 行 × 3 列;样本(前 5 行)串长最小 1、最大 5
-# 列宽:a=int64→8,b=float64→8,s=object→8+49+[1,5]=[58,62]
-# 内存:n_rows×(8+Σ列宽) → min=6×(8+74)=492,max=6×(8+78)=516
+# 金样本:6 行 × 3 列;样本(前 5 行)串长 2/4/1/3/5,平均 3
+# 列宽:a=int64→8,b=float64→8,s=object→8+49+3=60
+# 内存:n_rows×(8+Σ列宽) → 6×(8+76)=504
 GOLD_CSV = (
     "a,b,s\n"
     "1,1.5,ab\n"
@@ -54,8 +54,7 @@ def test_golden_sample(sandbox):
     assert e["n_rows"] == 6
     assert len(e["preview"]) == 5 and e["preview"][0] == {"a": 1, "b": 1.5, "s": "ab"}
     assert e["file_size"]["bytes"] == len(GOLD_CSV.encode("utf-8"))
-    assert e["mem_estimate"]["bytes_min"] == 492
-    assert e["mem_estimate"]["bytes_max"] == 516
+    assert e["mem_estimate"]["bytes"] == 504
     assert summary["file_key"] == "gold" and summary["files"] == 1
     # 成功信封落 artifacts/,schema 关键字段齐全
     env = json.loads((sandbox / "artifacts" / f"{RUN}_data_peek.json").read_text(encoding="utf-8"))
@@ -68,15 +67,15 @@ def test_bool_and_int_width(sandbox):
     path = _write_csv(sandbox, "flag.csv", "flag,v\nTrue,1\nFalse,2\nTrue,3\nFalse,4\n")
     e = _peek(CFG, RUN, path)[0]["flag"]
     assert e["dtypes"]["flag"] == "bool"
-    assert e["mem_estimate"]["bytes_min"] == 68 and e["mem_estimate"]["bytes_max"] == 68
+    assert e["mem_estimate"]["bytes"] == 68
 
 
 def test_object_with_nan(sandbox):
-    """object 列含缺失:串长按非空样本计,3 行 → min=3×(8+8+58)=222,max=3×(8+8+60)=228"""
+    """object 列含缺失:串长按非空样本均值计(1+3)/2=2,3 行 → 3×(8+8+59)=225"""
     path = _write_csv(sandbox, "nan.csv", "v,s\n1,x\n2,\n3,yyy\n")
     e = _peek(CFG, RUN, path)[0]["nan"]
     assert e["n_rows"] == 3
-    assert e["mem_estimate"]["bytes_min"] == 222 and e["mem_estimate"]["bytes_max"] == 228
+    assert e["mem_estimate"]["bytes"] == 225
 
 
 def test_single_column(sandbox):
@@ -84,7 +83,7 @@ def test_single_column(sandbox):
     path = _write_csv(sandbox, "one.csv", "v\n1\n2\n3\n")
     e = _peek(CFG, RUN, path)[0]["one"]
     assert e["columns"] == ["v"] and e["n_rows"] == 3
-    assert e["mem_estimate"]["bytes_min"] == 48
+    assert e["mem_estimate"]["bytes"] == 48
 
 
 def test_header_only(sandbox):
@@ -92,7 +91,7 @@ def test_header_only(sandbox):
     path = _write_csv(sandbox, "head.csv", "a,b\n")
     e = _peek(CFG, RUN, path)[0]["head"]
     assert e["n_rows"] == 0 and e["preview"] == []
-    assert e["mem_estimate"]["bytes_min"] == 0 and e["mem_estimate"]["bytes_max"] == 0
+    assert e["mem_estimate"]["bytes"] == 0
 
 
 def test_merge_and_overwrite(sandbox):

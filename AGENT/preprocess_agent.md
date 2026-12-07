@@ -108,7 +108,7 @@
 **数据窥探(data_peek,tools/csv_peek.py,预处理 Agent)**
 - 单文件剖析:只读前「peek_rows」行(默认 5,用 nrows 限内存)+ 完整列名 + 各列 dtype(样本推断)
 - 总行数:只读最窄列(usecols)计数
-- 文件体积直接取磁盘 stat,不读数据;全量内存按固定公式预估:n_rows×(8+Σ列宽),bool=1、数值/日期=itemsize、object/str=8+49+样本串长(最小~最大区间);单位自适应 B/KB/MB/GB,信封同存原始字节与可读串
+- 文件体积直接取磁盘 stat,不读数据;全量内存按固定公式预估:n_rows×(8+Σ列宽),bool=1、数值/日期=itemsize、object/str=8+49+样本平均串长(四舍五入取整,单值预估);单位自适应 B/KB/MB/GB,信封同存原始字节与可读串
 - 调用接口:--input 路径直传,一次一文件,收任意 CSV 路径;文件缺失 → status=「error」(退出码 2),类型不支持 → 「invalid_data」(退出码 4)
 - Agent 接线:preprocess_agent(step=data_peek) 必传 input=文件实际路径(用户在对话中提供),直传 --input;多文件分别调用
 - 信封合并:多次调用按 file_key(文件名去扩展名)合并 results 进同一 {run_id}_data_peek.json,同文件重跑覆盖更新;失败信封落 errors/{run_id}_data_peek.json
