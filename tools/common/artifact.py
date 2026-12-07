@@ -29,9 +29,10 @@ class InvalidDataError(Exception):
 
 #============== 信封落库 ===============
 
-def write_artifact(run_id, step, tool, params, status, results=None, summary=None, error=None, out_dir="artifacts"):
+def write_artifact(run_id, step, tool, params, status, results=None, summary=None, error=None, out_dir="artifacts", name=None):
     """写出统一信封,返回文件路径。step 用命名事实源英文名,如「data_peek」「bayes_search」。
-    成功信封落 artifacts/;失败信封落 errors/,不与 artifacts/ 冲突(协议 5.3)"""
+    成功信封落 artifacts/;失败信封落 errors/,不与 artifacts/ 冲突(协议 5.3)。
+    name:自定义文件名(如分析文件「{run_id}_analysis_<步骤英文名>.json」,AGENTS 2.4),缺省「{run_id}_{step}.json」"""
     env = {
         "run_id": run_id,
         "step": step,
@@ -44,7 +45,7 @@ def write_artifact(run_id, step, tool, params, status, results=None, summary=Non
     }
     if status != "success":
         env["error"] = error or {"code": "unknown_error", "message": "未知错误", "hint": "检查工具日志"}
-    out = Path(out_dir) / f"{run_id}_{step}.json"
+    out = Path(out_dir) / (name or f"{run_id}_{step}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
     return str(out)
