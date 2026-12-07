@@ -26,17 +26,15 @@ def _human_size(n_bytes):
 
 
 def _column_width(dtype, sample):
-    """单列每行宽度(字节)固定公式:bool=1、数值/日期=itemsize、object/str=8+49+样本串长。
-    返回 (最小宽度, 最大宽度);object 列按样本非空串长的最小~最大给区间"""
+    """单列每行宽度(字节)固定公式:bool=1、数值/日期=itemsize、object/str=8+49+样本平均串长。
+    返回单一宽度;object 列按样本非空串长的平均值四舍五入取整"""
     if dtype.kind == "b":
-        return 1, 1
+        return 1
     if dtype.kind in ("i", "u", "f", "M"):
-        w = dtype.itemsize
-        return w, w
+        return dtype.itemsize
     lens = sample.dropna().astype(str).str.len()
-    lo = int(lens.min()) if len(lens) else 0
-    hi = int(lens.max()) if len(lens) else 0
-    return 8 + 49 + lo, 8 + 49 + hi
+    avg = int(round(lens.mean())) if len(lens) else 0
+    return 8 + 49 + avg
 
 
 def peek(cfg, run_id, input_path):
@@ -55,15 +53,14 @@ def peek(cfg, run_id, input_path):
     if df.shape[1] == 0:
         raise InvalidDataError(f"CSV 文件无有效列: {p}", "检查文件内容后重跑数据窥探(data_peek)")
 
-    # 逐列宽度(样本推断),object 列为区间
+    # 逐列宽度(样本推断),str 列取样本平均串长
     widths = {c: _column_width(df[c].dtype, df[c]) for c in df.columns}
-    # 总行数:只读最窄列(usecols)计数,按最小宽度选列
-    narrowest = min(df.columns, key=lambda c: widths[c][0])
+    # 总行数:只读最窄列(usecols)计数
+    narrowest = min(df.columns, key=lambda c: widths[c])
     n_rows = len(pd.read_csv(p, usecols=[narrowest]))
 
-    # 全量内存预估:n_rows×(8+Σ列宽),object 列取区间两端
-    mem_min = n_rows * (8 + sum(w[0] for w in widths.values()))
-    mem_max = n_rows * (8 + sum(w[1] for w in widths.values()))
+    # 全量内存预估:n_rows×(8+Σ列宽),单值平均预估
+    mem_bytes = n_rows * (8 + sum(widths.values()))
     file_bytes = p.stat().st_size
 
     entry = {
@@ -73,10 +70,7 @@ def peek(cfg, run_id, input_path):
         "n_rows": n_rows,
         "preview": json.loads(df.to_json(orient="records")),
         "file_size": {"bytes": file_bytes, "human": _human_size(file_bytes)},
-        "mem_estimate": {
-            "bytes_min": mem_min, "bytes_max": mem_max,
-            "human_min": _human_size(mem_min), "human_max": _human_size(mem_max),
-        },
+        "mem_estimate": {"bytes": mem_bytes, "human": _human_size(mem_bytes)},
     }
     # 信封合并:读已有成功信封 results,按 file_key(文件名去扩展名)覆盖更新
     env_path = Path("artifacts") / f"{run_id}_data_peek.json"
@@ -88,7 +82,7 @@ def peek(cfg, run_id, input_path):
     results[p.stem] = entry
     summary = {"files": len(results), "file_key": p.stem, "n_rows": n_rows,
                "columns": len(entry["columns"]), "file_size": entry["file_size"]["human"],
-               "mem_estimate": f'{entry["mem_estimate"]["human_min"]} ~ {entry["mem_estimate"]["human_max"]}'}
+               "mem_estimate": entry["mem_estimate"]["human"]}
     return results, summary
 
 
