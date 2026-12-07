@@ -6,7 +6,8 @@ import pytest
 from sklearn.metrics import roc_auc_score, roc_curve
 
 from common.artifact import BusinessError
-from common.eval_tables import bin_table, dist_stats, lift, metric_cols, rank_label, rank_trials, shape_stats
+from common.eval_tables import (bin_table, dist_stats, effect_monthly, effect_row, lift, metric_cols,
+                                rank_label, rank_trials, shape_stats)
 from common.score import calc_score
 
 RULES = {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": 2}
@@ -53,6 +54,65 @@ def test_lift_ties_stable():
     y = np.array([1, 0, 0, 0], dtype=float)
     score = np.array([5, 5, 5, 5], dtype=np.int64)
     assert lift(y, score, [0.25]) == {"25pct": pytest.approx(4.0, abs=1e-6)}
+
+
+#============== effect_row / effect_monthly 模型效果表(手算金样本,裁决 2026-12-07)==============
+
+def test_effect_row_golden():
+    """整体效果行:total/bad/bad_rate + KS/AUC(sklearn -score 对照)+ LIFT 手算(8/3、4/3)"""
+    y = np.array([1, 1, 0, 0, 1, 0, 0, 0], dtype=float)
+    score = np.array([10, 20, 30, 40, 50, 60, 70, 80], dtype=np.int64)
+    got = effect_row(y, score, [0.25, 0.5])
+    assert got["total"] == 8 and got["bad"] == 3
+    assert got["bad_rate"] == pytest.approx(3 / 8, abs=1e-6)
+    fpr, tpr, _ = roc_curve(y, -score)
+    assert got["ks"] == pytest.approx(float(np.max(tpr - fpr)), abs=1e-6)
+    assert got["auc"] == pytest.approx(roc_auc_score(y, -score), abs=1e-6)
+    assert got["lift_25pct"] == pytest.approx(8 / 3, abs=1e-6)
+    assert got["lift_50pct"] == pytest.approx(4 / 3, abs=1e-6)
+    assert set(got) == {"total", "bad", "bad_rate", "ks", "auc", "lift_25pct", "lift_50pct"}
+
+
+def test_effect_row_single_class():
+    """单一类别群体:KS/AUC/LIFT 置 null,total/bad/bad_rate 正常"""
+    y = np.zeros(6)
+    got = effect_row(y, np.arange(6), [0.25])
+    assert got["total"] == 6 and got["bad"] == 0 and got["bad_rate"] == 0.0
+    assert got["ks"] is None and got["auc"] is None and got["lift_25pct"] is None
+
+
+def test_effect_monthly_golden():
+    """逐月效果:月份交错输入 → Total 行+month 升序;逐月 KS/AUC sklearn 对照、LIFT 手算;
+    202511 组(y=[1,1,0,0],score=[10,30,50,70])lift25=lift50=2;202512 组 lift25=2、lift50=1"""
+    y = np.array([1, 1, 1, 0, 0, 1, 0, 0], dtype=float)
+    score = np.array([10, 20, 30, 40, 50, 60, 70, 80], dtype=np.int64)
+    months = np.array([202511, 202512] * 4)
+    rows = effect_monthly(y, score, months, [0.25, 0.5])
+    assert [r["month"] for r in rows] == ["Total", 202511, 202512]
+    total = rows[0]
+    assert total["total"] == 8 and total["bad"] == 4 and total["bad_rate"] == pytest.approx(0.5, abs=1e-6)
+    for r, m in zip(rows[1:], [202511, 202512]):
+        mask = months == m
+        assert r["total"] == 4 and r["bad"] == 2 and r["bad_rate"] == pytest.approx(0.5, abs=1e-6)
+        fpr, tpr, _ = roc_curve(y[mask], -score[mask])
+        assert r["ks"] == pytest.approx(float(np.max(tpr - fpr)), abs=1e-6)
+        assert r["auc"] == pytest.approx(roc_auc_score(y[mask], -score[mask]), abs=1e-6)
+    assert rows[1]["lift_25pct"] == pytest.approx(2.0, abs=1e-6)
+    assert rows[1]["lift_50pct"] == pytest.approx(2.0, abs=1e-6)
+    assert rows[2]["lift_25pct"] == pytest.approx(2.0, abs=1e-6)
+    assert rows[2]["lift_50pct"] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_effect_monthly_single_class_month():
+    """单类月:该月行 KS/AUC/LIFT null,计数字段正常;其余月不受影响"""
+    y = np.array([1, 0, 1, 0, 0, 0, 0, 0], dtype=float)
+    score = np.arange(8) * 10
+    months = np.array([202511] * 4 + [202512] * 4)
+    rows = effect_monthly(y, score, months, [0.25])
+    r = rows[2]
+    assert r["month"] == 202512 and r["total"] == 4 and r["bad"] == 0 and r["bad_rate"] == 0.0
+    assert r["ks"] is None and r["auc"] is None and r["lift_25pct"] is None
+    assert rows[1]["ks"] is not None
 
 
 @pytest.mark.parametrize("score,shape", [

@@ -55,6 +55,55 @@ def metric_cols(y_arr, score, points):
     return out
 
 
+def effect_row(y_arr, score, points):
+    """模型效果单行(裁决 2026-12-07,口径见 AGENT/modeling_agent.md「正式建模评估」):
+    total/bad/bad_rate + KS/AUC/LIFT;群体标签单一类别 → KS/AUC/LIFT 置 null,计数字段正常"""
+    y_arr = np.asarray(y_arr, dtype=float)
+    total = len(y_arr)
+    bad = int(y_arr.sum())
+    out = {"total": total, "bad": bad, "bad_rate": float(y_arr.mean())}
+    if bad == 0 or bad == total:
+        out.update({"ks": None, "auc": None})
+        out.update({f"lift_{int(round(p * 100))}pct": None for p in points})
+    else:
+        out.update(metric_cols(y_arr, score, points))
+    return out
+
+
+def effect_monthly(y_arr, score, months, points):
+    """逐月效果表:Total 行 + month 升序逐月行。一次全局排序 + 坏数前缀和聚合算 LIFT,
+    禁逐月循环切片重算;逐月 KS/AUC 用排序后组连续切片调 common.metrics;
+    LIFT 单尾 k=max(1,ceil(p*n_g)) 与 lift() 逐位一致;单类月 KS/AUC/LIFT 置 null"""
+    y_arr = np.asarray(y_arr, dtype=float)
+    months = np.asarray(months)
+    rows = [{"month": "Total", **effect_row(y_arr, score, points)}]
+    uniq = np.unique(months)  # 升序
+    codes = np.searchsorted(uniq, months)
+    order = np.lexsort((score, codes))  # 先按月分组、组内分数升序
+    ys, ss, cs = y_arr[order], np.asarray(score)[order], codes[order]
+    cb = np.concatenate(([0.0], np.cumsum(ys)))  # 坏数前缀和(0/1 标签整数精确)
+    starts = np.searchsorted(cs, np.arange(len(uniq)), side="left")
+    ends = np.searchsorted(cs, np.arange(len(uniq)), side="right")
+    for g, m in enumerate(uniq):
+        s, e = int(starts[g]), int(ends[g])
+        n_g = e - s
+        bad = int(cb[e] - cb[s])
+        rate = bad / n_g
+        row = {"month": m.item(), "total": n_g, "bad": bad, "bad_rate": rate}
+        if bad == 0 or bad == n_g:
+            row.update({"ks": None, "auc": None})
+            row.update({f"lift_{int(round(p * 100))}pct": None for p in points})
+        else:
+            row["ks"] = ks(ys[s:e], -ss[s:e])
+            row["auc"] = auc(ys[s:e], -ss[s:e])
+            for p in points:
+                k = max(1, math.ceil(p * n_g))
+                bad_top = cb[s + k] - cb[s]
+                row[f"lift_{int(round(p * 100))}pct"] = float(bad_top / k) / rate
+        rows.append(row)
+    return rows
+
+
 def shape_stats(score, rules):
     """分布形态:分位跨度/偏度/单一整数分最大堆积占比;三标签可并存「|」连接,均未命中「正常」。
     阈值来自 config「shape_rules」:q_low/q_high/spread_min/pile_max/skew_max"""

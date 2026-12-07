@@ -107,6 +107,8 @@
 
 进度:第 11 项 pre_model_importance 改全量 K 折完成(2026-12-07,feature/pre-model-kfold,推翻 12-03「base 单次训练+oot 验证、不早停」裁决):全量宽表(含 oot 行)KFold(shuffle,seed 读新增 config lgbm.kfold={n_splits:5,seed:42,early_stopping_rounds:10}),每折训练折训练、验证折早停,num_iterations 作轮数上限;gain K 折求和后全特征归一得 gain_ratio,rank 按汇总 gain 降序(并列按存活顺序),新增 gain_pos_folds(gain>0 折数)/fold_inclusion_rate(次数/k);oot_auc/oot_ks 改 cv_auc/cv_ks(各折验证折均值),验证折单一类别折跳过、全部折无效→null+warning;样本数<n_splits→invalid_data;kfold 缺参/非法参校验同 pre_model_params 模式;stat_wide_complete 并入列扩为六列(含新两字段),mocks 两文件同步 schema;L1 金样本 56 例(独立 KFold 重训 gain/正折数 1e-6 对照、sklearn 逐折 AUC/KS 均值对照、单一类别折跳过、重跑逐位一致)、全量门禁 425 例通过。
 
+进度:最终报告大修完成(2026-12-07,feature/report-effect-overhaul,裁决 2026-12-07):model_train_eval 新增模型效果表 effect_overall(test+oot 合并群体,oot 空→退化 test)与 effect_monthly(全量 train+test+oot 按 data.month_col 分组,Total 行+逐月行 month 升序),字段 total/bad/bad_rate/ks/auc/lift_*(分位点复用 search.lift_points,单尾 k=max(1,ceil(p*n)) 口径);common/eval_tables.py 新增 effect_row/effect_monthly(一次全局排序+坏数前缀和聚合算 LIFT,禁逐月循环切片重算,逐月 KS/AUC 组连续切片);单一类别群体/月 KS/AUC/LIFT 置 null;month 列缺失→invalid_data;final_report 改 6 sheet:参数与特征/模型效果(纯表两模块零计算纯抽取,无图)/PSI/分箱排序/分布统计/score_psi,删「指标总览」长列表与「LIFT」sheet(图 4→3),本步仍零 config 键;L1 新增效果表金样本/单类月/month 缺失/oot 退化边界,全量门禁 433 例通过。
+
 ## 四、mock 路由(已确认:保留全局开关)
 
 - mock_mode 全局布尔不改,tool_runner 路由零改动

@@ -379,10 +379,10 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 ### 16. 正式建模评估(model_train_eval)
 
 - 步骤名:正式建模评估(model_train_eval);建模 Agent;tools/model_train.py
-- 输入:final_var_select selected 指标;hyperparam_choose chosen_params(必含 random_state);config search.num_boost_round/early_stopping_rounds/lift_points、data.model_split.test_size、binning.eval_bins/psi_bins、score、shape_rules
-- 处理:训练口径与 bayes_search 完全一致(base_data 行 train_test_split(random_state=chosen_params 值)划 train/test、test 早停、best_iteration 预测概率转 score,oot 仅报告);训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path 交 model_save 登记保存校验;评估指标对齐 bayes_search trials 行口径(importance_features/n_trees/三群体 KS/AUC/LIFT 18 列/PSI 3 列/shape/rank 6 判断列,统一在 score 上算,见 AGENT/modeling_agent.md「score 口径」);bin_tables{train,test,oot} 等频 eval_bins 箱表(箱、区间、样本、坏数、坏率、累计占比、lift);distribution_stats(三群体分位数/跨度/偏度/堆积占比/shape 与 rank 标签);score_psi(base 全体分数 vs oot,等频 psi_bins)
-- 输出:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, bin_tables, distribution_stats, score_psi, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
-- 失败:通用协议;oot 空集/单类 → oot 指标、含 oot 的 PSI、bin_tables.oot、distribution_stats.oot、score_psi 置 null+warning 正常落库
+- 输入:final_var_select selected 指标;hyperparam_choose chosen_params(必含 random_state);config search.num_boost_round/early_stopping_rounds/lift_points、data.model_split.test_size、data.month_col、binning.eval_bins/psi_bins、score、shape_rules
+- 处理:训练口径与 bayes_search 完全一致(base_data 行 train_test_split(random_state=chosen_params 值)划 train/test、test 早停、best_iteration 预测概率转 score,oot 仅报告);训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path 交 model_save 登记保存校验;评估指标对齐 bayes_search trials 行口径(importance_features/n_trees/三群体 KS/AUC/LIFT 18 列/PSI 3 列/shape/rank 6 判断列,统一在 score 上算,见 AGENT/modeling_agent.md「score 口径」);bin_tables{train,test,oot} 等频 eval_bins 箱表(箱、区间、样本、坏数、坏率、累计占比、lift);distribution_stats(三群体分位数/跨度/偏度/堆积占比/shape 与 rank 标签);score_psi(base 全体分数 vs oot,等频 psi_bins);模型效果表(裁决 2026-12-07):effect_overall=test+oot 合并群体(oot 空→退化 test),effect_monthly=全量 train+test+oot 按 data.month_col 分组(Total 行+逐月行 month 升序),字段 total/bad/bad_rate/ks/auc/lift_*(分位点复用 search.lift_points,单尾 k 口径),单一类别群体/月 KS/AUC/LIFT 置 null
+- 输出:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, bin_tables, distribution_stats, score_psi, effect_overall, effect_monthly, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
+- 失败:通用协议;oot 空集/单类 → oot 指标、含 oot 的 PSI、bin_tables.oot、distribution_stats.oot、score_psi 置 null+warning 正常落库;month 列缺失 → invalid_data
 - 真实样例:未执行,无真实样例
 - 禁止项:oot 不得参与训练/早停;评估指标只能由 tools/ 计算;划分口径见建模 Agent「划分口径」
 
@@ -400,7 +400,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 
 - 步骤名:最终报告(final_report);分析 Agent;tools/final_report.py
 - 输入:model_train_eval 信封(按英文名检索)
-- 处理:分 sheet 整合评估表与图(表+图):参数与特征/指标总览/LIFT/PSI/分箱排序(bin_tables)/分布统计(distribution_stats)/score_psi;LLM 解读=临时分析(用户请求驱动,可新建 tools/ 函数承载计算,数值仍出自 tools/,结论不落库,固定标注「仅临时分析，结论仅作参考」,AGENTS.md 3.1 例外)
+- 处理:6 sheet 固定顺序(裁决 2026-12-07):参数与特征(chosen_params 两列表+features 清单)/模型效果(纯表两模块零计算纯抽取:模块1 整体效果=effect_overall 单行表,模块2 逐月效果=effect_monthly,无图)/PSI(3 行表+柱状图)/分箱排序(bin_tables 三群体堆叠+bad_rate 折线图)/分布统计(distribution_stats 三群体+spread 柱状图)/score_psi(单行表无图);LLM 解读=临时分析(用户请求驱动,可新建 tools/ 函数承载计算,数值仍出自 tools/,结论不落库,固定标注「仅临时分析，结论仅作参考」,AGENTS.md 3.1 例外)
 - 输出:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx;区别于分析文件 {run_id}_analysis_<步骤英文名>.json(后者不入 WORKFLOW、不作任何步骤数据输入依赖)
 - 失败:通用协议;依赖缺失(xlsxwriter)→ tool_missing 提示安装命令
 - 真实样例:未执行,无真实样例
