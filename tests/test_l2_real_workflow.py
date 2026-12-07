@@ -7,6 +7,7 @@
 import json
 from pathlib import Path
 
+import pandas as pd
 from qwen_agent.tools.base import TOOL_REGISTRY
 
 from agents.scheduler import WORKFLOW, advance
@@ -51,6 +52,14 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     # 起 run:default_config 全量复制,mock_mode=false 真实计算;字典列名配置使 12 特征走确定性覆盖
     from tools.mocks.gen_synth_data import generate
     paths = generate()
+    # 部分键场景:X1/Y 增 ds 日期列(由 Y month 派生,同 cust_no 同值),X2 仅 cust_no;
+    # x 键 test_id+ds,X2 缺 ds → 顺序累积按 test_id 单键接入
+    y_df = pd.read_csv(paths["data_y"])
+    x1_df = pd.read_csv(paths["data_x"][0])
+    y_df["ds"] = y_df["month"] * 100 + 15
+    x1_df["ds"] = x1_df["cust_no"].map(y_df.set_index("cust_no")["ds"])
+    x1_df.to_csv(paths["data_x"][0], index=False)
+    y_df.to_csv(paths["data_y"], index=False)
     cfg = json.loads((ROOT / "config" / "default_config.json").read_text(encoding="utf-8"))
     cfg["mock_mode"] = False
     cfg["tool_timeout_seconds"] = 120
@@ -75,10 +84,15 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     roles = {(x["file_key"], x["column"]): x["role"] for x in r["results"]["column_roles"]}
     assert all(roles[(fk, "cust_no")] == "test_id" for fk in ("synth_X1", "synth_X2", "synth_Y"))
     assert roles[("synth_Y", "label")] == "target" and roles[("synth_Y", "month")] == "month"
-    # 模拟确认:角色卡写回 + run 级 config 登记映射与连接键
+    # 部分键:key_matrix 派生 X1 有 ds、X2 无 ds
+    assert roles[("synth_X1", "ds")] == "ds" and ("synth_X2", "ds") not in roles
+    km = r["results"]["key_matrix"]
+    assert km["synth_X1"]["ds"] is True and km["synth_X2"]["ds"] is False
+    # 模拟确认:角色卡写回 + run 级 config 登记映射与连接键(x 键双键,X2 部分键)
     _confirm("column_role_infer", phase="confirmed")
     _update_cfg(column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
-                x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
+                x_join_x_keys=["test_id", "ds"], y_join_x_keys=["test_id", "ds"],
+                id_cols=["test_id"], ds_cols=["ds"])
 
     # 推进至指标终筛(final_var_select)决策暂停:真实统计筛选,只断言结构性
     r = advance(RUN, config=CFG)
@@ -111,6 +125,10 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
 
     # 断言 3:上下游特征数单调不增(真实统计,不断言具体数值)
     n_join = _read_env("data_join")["results"]["n_features"]
+    # 部分键连接明细:X1 双键为基,X2 按 test_id 单键接入
+    jd = _read_env("data_join")["results"]["join_details"]
+    assert jd[0]["file_key"] == "synth_X1" and jd[0]["keys"] == ["test_id", "ds"]
+    assert jd[1]["file_key"] == "synth_X2" and jd[1]["keys"] == ["test_id"]
     waterfall = _read_env("stat_wide_merge")["results"]["waterfall"]
     n_screen = waterfall[-1]["remaining_count"]
     n_select = len(_read_env("final_var_select")["results"]["selected"])

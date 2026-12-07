@@ -156,6 +156,34 @@ def test_manual_mode_empty_roles(sandbox, cfg, envelope, monkeypatch):
     assert len(roles) == 7 and all(r["role"] is None for r in roles)
 
 
+def test_key_matrix_auto(sandbox, cfg, envelope, monkeypatch):
+    """key_matrix 由角色表确定性派生:X1 有 test_id+mobile,Y 有 test_id+ds,其余键 false"""
+    _write_dict(sandbox)
+    _peek_env(envelope, x_cols=("test_id", "mobile", "f001"), y_cols=("test_id", "ds", "label", "month"))
+    cfg(data=_data_cfg(), prompts={"column_role_infer": TEMPLATE})
+
+    def boom(messages):
+        raise AssertionError("全确定性覆盖不应调用 LLM")
+
+    monkeypatch.setattr("agents.llm_client.call_llm", boom)
+    resp = _call()
+    assert resp["exit_code"] == 0
+    assert _env(resp)["results"]["key_matrix"] == {
+        "synth_X1": {"test_id": True, "id_number": False, "mobile": True, "ds": False},
+        "synth_Y": {"test_id": True, "id_number": False, "mobile": False, "ds": True}}
+
+
+def test_key_matrix_manual_all_false(sandbox, cfg, envelope):
+    """通路2 role=null → key_matrix 全 false(待用户人工指定)"""
+    _peek_env(envelope)
+    cfg(data=_data_cfg(), prompts={"column_role_infer": TEMPLATE})
+    resp = _call(mode="manual")
+    assert resp["exit_code"] == 0
+    km = _env(resp)["results"]["key_matrix"]
+    assert set(km) == {"synth_X1", "synth_Y"}
+    assert all(v is False for m in km.values() for v in m.values())
+
+
 def test_dict_file_missing_invalid_data(sandbox, cfg, envelope):
     """配置了字典列名但文件不存在 → invalid_data 退出码 4"""
     _peek_env(envelope)

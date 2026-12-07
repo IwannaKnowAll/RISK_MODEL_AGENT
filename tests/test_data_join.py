@@ -30,10 +30,11 @@ BASE_ROLES = (_roles("x1", [("k1", "id_number"), ("k2", "id_number"), ("f_a", "f
               + _roles("y", [("k1", "id_number"), ("target", "target"), ("month", "month")]))
 
 
-def _setup(sandbox, envelope, x1=X1_CSV, x2=X2_CSV, y=Y_CSV, roles=None, x_names=("x1", "x2")):
+def _setup(sandbox, envelope, x1=X1_CSV, x2=X2_CSV, y=Y_CSV, roles=None, x_names=("x1", "x2"), x3=None):
     """写清洗 csv 到 data/ + 预置上游信封,返回 cfg dict"""
     (sandbox / "data").mkdir(exist_ok=True)
-    for fk, content in zip(x_names, [x1, x2][:len(x_names)]):
+    contents = [x1, x2] + ([x3] if x3 is not None else [])
+    for fk, content in zip(x_names, contents[:len(x_names)]):
         (sandbox / "data" / f"{RUN}_X_Cleaned{fk}.csv").write_text(content, encoding="utf-8")
     (sandbox / "data" / f"{RUN}_Y_Cleaned.csv").write_text(y, encoding="utf-8")
     envelope("pre_join_clean", {})
@@ -50,9 +51,9 @@ def test_golden_join(sandbox, envelope):
     results, summary = join(cfg, RUN, precheck=False, force=False)
     assert results["phase"] == "joined" and results["n_rows"] == 4 and results["n_features"] == 2
     assert results["join_details"] == [
-        {"file_key": "x1", "rows": 4, "unmatched": 0, "match_rate": 1.0},
-        {"file_key": "x2", "rows": 3, "unmatched": 1, "match_rate": 0.75},
-        {"file_key": "y", "rows": 4, "unmatched": 1, "match_rate": 0.75}]
+        {"file_key": "x1", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2"]},
+        {"file_key": "x2", "rows": 3, "unmatched": 1, "match_rate": 0.75, "keys": ["k1", "k2"]},
+        {"file_key": "y", "rows": 4, "unmatched": 1, "match_rate": 0.75, "keys": ["k1"]}]
     assert results["target_dist"] == {"0": 2, "1": 2}
     h = results["health"]
     assert h["base_data"] == 2 and h["test_data"] == 2 and h["bad_rate"] == 0.5
@@ -63,18 +64,18 @@ def test_golden_join(sandbox, envelope):
 
 
 def test_precheck_pending(sandbox, envelope):
-    """X 间匹配率 2/3<100% → phase=precheck_pending,不产 joined.csv"""
+    """X 间匹配率 2/4<100%(与正式连接同口径,分母=累积宽表行数)→ phase=precheck_pending,不产 joined.csv"""
     cfg = _setup(sandbox, envelope, x2="k1,k2,f_b\n1,10,7\n2,20,8\n9,90,9\n")
     results, summary = join(cfg, RUN, precheck=True, force=False)
     assert results["phase"] == "precheck_pending"
-    assert results["pairs"] == [{"left": "x1", "right": "x2", "match_rate": 2 / 3}]
-    assert summary == {"pairs": 1}
+    assert results["steps"] == [{"file_key": "x2", "keys": ["k1", "k2"], "match_rate": 0.5}]
+    assert summary == {"steps": 1}
     assert not (sandbox / "data" / f"{RUN}_joined.csv").exists()
 
 
 def test_precheck_all_match(sandbox, envelope):
-    """预检全 100%(分母 min 两侧键数)→ 直接正式连接"""
-    cfg = _setup(sandbox, envelope)
+    """预检全 100%(每步保留率=1,与正式连接同口径)→ 直接正式连接"""
+    cfg = _setup(sandbox, envelope, x2="k1,k2,f_b\n1,10,7\n2,20,8\n3,30,9\n4,40,10\n")
     results, _ = join(cfg, RUN, precheck=True, force=False)
     assert results["phase"] == "joined"
 
@@ -108,10 +109,98 @@ def test_upstream_missing(sandbox):
         join(cfg, RUN, precheck=False, force=False)
 
 
-def test_x_key_missing_column(sandbox, envelope):
-    """x 键在某 X 缺列 → InvalidDataError(退出码 4 语义)"""
+def test_partial_key_x_join(sandbox, envelope):
+    """x 键在某 X 缺列(部分键文件)→ 按该文件可用键子集连接,合法;
+    x2 仅 k1:基 x1(2 键)4 行,按 k1 inner 留 2 行,Y left 保 4 行"""
     cfg = _setup(sandbox, envelope, x2="k1,f_b\n1,7\n2,8\n")
-    with pytest.raises(InvalidDataError, match="k2"):
+    results, _ = join(cfg, RUN, precheck=False, force=False)
+    assert results["phase"] == "joined" and results["n_rows"] == 4
+    assert results["join_details"][1]["keys"] == ["k1"]
+    assert results["join_details"][1]["match_rate"] == 0.5
+
+
+def test_x_key_missing_in_all(sandbox, envelope):
+    """x 键在全部 data_X 缺列 → InvalidDataError(退出码 4 语义)"""
+    cfg = _setup(sandbox, envelope)
+    cfg["data"]["x_join_x_keys"] = ["k1", "k2", "k9"]
+    with pytest.raises(InvalidDataError, match="k9"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_partial_key_three_x(sandbox, envelope):
+    """3X 部分键金样本:x2 全 3 键为基(登记序第 2),x1 双键、x3 单键按登记序接入;
+    每步键=交集,全程保留 3 行;Y 4 行 left 保 4,匹配 3"""
+    roles = (_roles("x1", [("k1", "id_number"), ("k2", "id_number"), ("f_a", "feature")])
+             + _roles("x2", [("k1", "id_number"), ("k2", "id_number"), ("k3", "id_number"), ("f_b", "feature")])
+             + _roles("x3", [("k1", "id_number"), ("f_c", "feature")])
+             + _roles("y", [("k1", "id_number"), ("target", "target"), ("month", "month")]))
+    cfg = _setup(sandbox, envelope,
+                 x2="k1,k2,k3,f_b\n1,10,100,7\n2,20,200,8\n3,30,300,9\n",
+                 x3="k1,f_c\n1,0.1\n2,0.2\n3,0.3\n4,0.4\n",
+                 roles=roles, x_names=("x1", "x2", "x3"))
+    cfg["data"]["x_join_x_keys"] = ["k1", "k2", "k3"]
+    results, summary = join(cfg, RUN, precheck=False, force=False)
+    assert results["phase"] == "joined" and results["n_rows"] == 4 and results["n_features"] == 3
+    assert results["join_details"] == [
+        {"file_key": "x2", "rows": 3, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2", "k3"]},
+        {"file_key": "x1", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2"]},
+        {"file_key": "x3", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1"]},
+        {"file_key": "y", "rows": 4, "unmatched": 1, "match_rate": 0.75, "keys": ["k1"]}]
+    assert summary == {"n_rows": 4, "n_features": 3, "base_data": 2, "test_data": 2}
+
+
+def test_empty_key_intersection(sandbox, envelope):
+    """x2 仅 k3,与累积键集 {k1,k2} 交集为空 → InvalidDataError"""
+    roles = (_roles("x1", [("k1", "id_number"), ("k2", "id_number"), ("f_a", "feature")])
+             + _roles("x2", [("k3", "id_number"), ("f_b", "feature")])
+             + _roles("y", [("k1", "id_number"), ("target", "target"), ("month", "month")]))
+    cfg = _setup(sandbox, envelope, x2="k3,f_b\n100,7\n200,8\n", roles=roles)
+    cfg["data"]["x_join_x_keys"] = ["k1", "k2", "k3"]
+    with pytest.raises(InvalidDataError, match="无公共"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_x_no_available_key(sandbox, envelope):
+    """某 X 无任何可用 x 键 → InvalidDataError,无法接入"""
+    cfg = _setup(sandbox, envelope, x2="f_b\n7\n8\n")
+    with pytest.raises(InvalidDataError, match="无任何可用"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_partial_key_duplicate_subset(sandbox, envelope):
+    """部分键文件按其可用键子集查重复:x2 仅 k1 且 k1 重复 → InvalidDataError"""
+    cfg = _setup(sandbox, envelope, x2="k1,f_b\n1,7\n1,8\n")
+    with pytest.raises(InvalidDataError, match="重复"):
+        join(cfg, RUN, precheck=False, force=False)
+
+
+def test_y_key_union_coverage(sandbox, envelope):
+    """y 键 k2 仅存在于部分 X(并集覆盖)→ 合法;合并后宽表含 k2,Y left 全匹配"""
+    roles = (_roles("x1", [("k1", "id_number"), ("k2", "id_number"), ("f_a", "feature")])
+             + _roles("x2", [("k1", "id_number"), ("f_b", "feature")])
+             + _roles("y", [("k2", "id_number"), ("target", "target"), ("month", "month")]))
+    cfg = _setup(sandbox, envelope,
+                 x1="k1,k2,f_a\n1,10,0.5\n2,20,1.5\n",
+                 x2="k1,f_b\n1,7\n2,8\n",
+                 y="k2,target,month\n10,0,202512\n20,1,202601\n", roles=roles)
+    cfg["data"]["x_join_x_keys"] = ["k1"]
+    cfg["data"]["y_join_x_keys"] = ["k2"]
+    results, _ = join(cfg, RUN, precheck=False, force=False)
+    assert results["phase"] == "joined" and results["n_rows"] == 2
+    assert results["join_details"][-1]["match_rate"] == 1.0
+
+
+def test_y_key_missing_in_all_x(sandbox, envelope):
+    """y 键存在于 Y 但全部 X 缺失 → 合并后宽表校验兜底 InvalidDataError"""
+    roles = (_roles("x1", [("k1", "id_number"), ("f_a", "feature")])
+             + _roles("x2", [("k1", "id_number"), ("f_b", "feature")])
+             + _roles("y", [("k2", "id_number"), ("target", "target"), ("month", "month")]))
+    cfg = _setup(sandbox, envelope,
+                 x1="k1,f_a\n1,0.5\n2,1.5\n", x2="k1,f_b\n1,7\n2,8\n",
+                 y="k2,target,month\n10,0,202512\n20,1,202601\n", roles=roles)
+    cfg["data"]["x_join_x_keys"] = ["k1"]
+    cfg["data"]["y_join_x_keys"] = ["k2"]
+    with pytest.raises(InvalidDataError, match="合并后宽表"):
         join(cfg, RUN, precheck=False, force=False)
 
 
