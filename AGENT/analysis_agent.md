@@ -41,12 +41,12 @@
 
 **最终报告(final_report,tools/final_report.py,分析 Agent)**
 - 输入:按上游步骤英文名检索正式建模评估(model_train_eval)信封
-- 处理(裁决 2026-12-07 二轮):6 sheet 固定顺序:参数与特征/模型效果/模型稳定性/分箱排序/分布统计/入模变量信息;原 PSI sheet 更名「模型稳定性」,原 score_psi sheet 删除(score_psi 值不再进报告,信封字段保留);每 sheet 在有数据的最后一行的下一行写一行口径注释(统计量含义、以什么 data 为基计算;含图数据块/多模块的 sheet 放全部数据之后),表头仍 A1 起;全 sheet 零计算纯抽取 model_train_eval 信封:
+- 处理(裁决 2026-12-07 三轮):6 sheet 固定顺序:参数与特征/模型效果/模型稳定性/分箱排序/分布统计/入模变量信息;每 sheet 全部数据之后写 3 列口径表(表头名/含义/备注,1 指标 1 行,覆盖全部表头含图数据块字段;同名异义在备注注明模块),表头仍 A1 起;业务指标零计算纯抽取 model_train_eval 信封,图表显示参数工具内计算;float 单元格显示 4 位小数(xlsxwriter num_format,单元格值与信封全精度不变),显示常量(FLOAT_FMT/AXIS_PAD/DIST_COLORS)为工具内常量不入 config:
   - 参数与特征:chosen_params 参数/值两列表 + features 清单(内容不变)
-  - 模型效果:纯表两模块无图,模块1 整体效果=effect_overall(test+oot 合并)单行表,模块2 逐月效果=effect_monthly(Total 行+逐月行)
-  - 模型稳定性:PSI 3 行表(psi_train_test/psi_train_oot/psi_test_oot)+柱状图(保留);score_psi_monthly 三月度明细表(adjacent_month/vs_first_month/vs_last_month,各 month/psi 两列,带模块标题),无新增图
-  - 分箱排序:bin_tables 三群体堆叠 + bad_rate 折线图(内容不变)
-  - 分布统计:distribution_stats 三群体表 + spread 柱状图(保留);score_dist_plots train/test/oot 三张直方图+kde 趋势线组合图(图数据写表下方单元格,oot null 跳过该图)
+  - 模型效果:纯表两模块无图,模块1 整体效果=effect_overall(test+oot 合并)单行表,模块2 逐月效果=effect_monthly(Total 行+逐月行);口径表 lift_Npct 行按实际表头逐列展开
+  - 模型稳定性:PSI 3 行表(psi_train_test/psi_train_oot/psi_test_oot)+柱状图(保留);score_psi_monthly 三月度明细表(adjacent_month/vs_first_month/vs_last_month,各 base/test/base_sample/test_sample/psi 五列,带模块标题),无新增图
+  - 分箱排序:bin_tables 三群体堆叠 + bad_rate 折线图;图 y 轴上界=min(全局最大 bad_rate+0.1,1)、下界=max(全局最小 bad_rate-0.1,0)(工具内计算)
+  - 分布统计:distribution_stats 三群体表 + spread 柱状图(保留);4 图:图1=score_dist_plots total/train/test/oot 四群体 kde 叠加折线图(红/绿/蓝/黄,系列序即此,kde null 群体跳过),图2-4=train/test/oot 直方图+kde 组合图(绿/蓝/黄,柱与线同色);图数据块转置 5 行(首列字段名:左边界/右边界/计数/kde_x/kde_y,数据横排),oot null 跳过该块
   - 入模变量信息:feature_info 纯表(rank/feature/gain/missing_rate/iv_total/iv_train_test/iv_oot/psi_train_test_vs_oot/iv_decay_rate,rank 升序),无图
   - 依赖 xlsxwriter(缺失 → tool_missing,AGENTS.md 6)
 - 产物:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx
