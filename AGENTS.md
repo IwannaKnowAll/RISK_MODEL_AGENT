@@ -11,7 +11,7 @@
 | 主题 | 唯一事实源 | 其余位置 |
 |---|---|---|
 | 红线 3.1-3.7 | AGENTS | 只引用 |
-| 命名注册表(18 步中英文名) | AGENTS 2.4 | 项目文档禁止另起中文名 |
+| 命名注册表(19 步中英文名) | AGENTS 2.4 | 项目文档禁止另起中文名 |
 | 信封 schema/status/退出码/run_id | AGENTS 4、5 | 只引用 |
 | 缺工具协议 | AGENTS 6 | 只引用 |
 | Git/测试/依赖 | AGENTS 7、8、9 | 只引用 |
@@ -48,6 +48,7 @@
   | 统计量宽表补齐 | stat_wide_complete | 统计 | artifact:簇号/gain 并入宽表,被初筛剔除指标填 null |
   | 指标终筛 | final_var_select | 筛选(用户确认) | artifact |
   | 贝叶斯寻参 | bayes_search | 建模 | artifact |
+  | SHAP贡献分析 | shap_contrib_analysis | 建模 | artifact |
   | 超参挑选 | hyperparam_choose | 建模(用户确认) | artifact |
   | 正式建模评估 | model_train_eval | 建模 | artifact |
   | 模型保存 | model_save | 建模 | artifact + models/{run_id}_model.txt |
@@ -65,7 +66,9 @@
 
 3. 绝对不可违反的规则
 
-- 3.1 所有涉及数学计算的工作流，只有通过调用tools/下的函数产生的结果才是合法的，禁止模型通过推理产生结论。唯一例外:分析 Agent 在最终报告(final_report)分析阶段、由用户请求驱动的临时分析——可新建 tools/ 函数承载计算,数值仍须出自 tools/;LLM 仅产出文本分析结论,结论不落库,输出固定标注「仅临时分析，结论仅作参考」
+- 3.1 所有涉及数学计算的工作流，只有通过调用tools/下的函数产生的结果才是合法的，禁止模型通过推理产生结论。例外仅以下两处:
+  - 例外一:分析 Agent 在最终报告(final_report)分析阶段、由用户请求驱动的临时分析——可新建 tools/ 函数承载计算,数值仍须出自 tools/;LLM 仅产出文本分析结论,结论不落库,输出固定标注「仅临时分析，结论仅作参考」
+  - 例外二:SHAP贡献分析(shap_contrib_analysis)的 LLM 调整建议——数值仍须出自 tools/,LLM 仅产出文本调整建议,落库信封 llm_advice 字段,固定标注「仅参考建议，不构成决策」;口径见 AGENT/modeling_agent.md「SHAP贡献分析」
 - 3.2 禁止模型在计算过程中自行构建轮子。缺工具或缺依赖时,停止并提示用户,不得现场编写替代计算代码(3.1 例外情形除外)
 - 3.3 事实源中要求落库的中间过程必须以 JSON 格式持久化落库到 artifacts/
 - 3.4 代码迭代前必须通过迭代前检查;高危重构前必须完成 Git 备份(见「Git 版本管理规则」),检查或备份失败不得改码

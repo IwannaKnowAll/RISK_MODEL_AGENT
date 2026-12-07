@@ -1,10 +1,10 @@
 # 确定性节点 list
 
 - 日期:2026-12-03 | 对应 todo_list.md 第 5、6 项
-- 范围:WORKFLOW 18 步中可替换 Mock 的确定性工具节点;顺序事实源见 项目文档.md WORKFLOW,命名事实源见 AGENTS.md 2.4
-- 现状:WORKFLOW 确定性节点全部已实现(16 步 15 个工具脚本,stat_merge 承担 2 步,含 final_report;2026-12-04);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
+- 范围:WORKFLOW 19 步中可替换 Mock 的确定性工具节点;顺序事实源见 项目文档.md WORKFLOW,命名事实源见 AGENTS.md 2.4
+- 现状:原 18 步确定性节点全部已实现(16 步 15 个工具脚本,stat_merge 承担 2 步,含 final_report;2026-12-04);SHAP贡献分析(shap_contrib_analysis)新步文档轮已落、实现待做(2026-12-07);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
 
-## 一、节点分类(18 步)
+## 一、节点分类(19 步)
 
 | 中文名 | 英文名 | 类型 | 真实工具脚本 | 现状 |
 |---|---|---|---|---|
@@ -22,12 +22,13 @@
 | 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | 已实现 |
 | 指标终筛 | final_var_select | 确定性(规则型)+决策点 | tools/final_var_select.py | 已实现(工具部分;确认交互走调度 paused) |
 | 贝叶斯寻参 | bayes_search | 确定性 | tools/bayes_search.py | 已实现 |
+| SHAP贡献分析 | shap_contrib_analysis | 确定性(漂移计算)+LLM 建议(AGENTS 3.1 例外二) | tools/shap_contrib.py + agents/modeling_agent.py | 待实现(文档轮 2026-12-07) |
 | 超参挑选 | hyperparam_choose | Agent 级(排序呈现)+决策点 | agents/modeling_agent.py | 已实现(rank_trials TOP N 候选,2026-12-04) |
 | 正式建模评估 | model_train_eval | 确定性 | tools/model_train.py | 已实现 |
 | 模型保存 | model_save | 确定性(模型登记保存校验) | tools/model_save.py | 已实现 |
 | 最终报告 | final_report | 确定性(xlsx 打包;LLM 解读=临时分析,不入本步计算) | tools/final_report.py | 已实现 |
 
-- 确定性节点 16 步(15 个工具脚本,stat_merge 承担 2 步);Agent 级 2 步(column_role_infer/hyperparam_choose)不在本清单替换范围(属 todo 第 7 项,已于 2026-12-04 完成,见第三节末进度)
+- 确定性节点 16 步(15 个工具脚本,stat_merge 承担 2 步);Agent 级 2 步(column_role_infer/hyperparam_choose)不在本清单替换范围(属 todo 第 7 项,已于 2026-12-04 完成,见第三节末进度);SHAP贡献分析为混合节点(工具漂移计算+LLM 建议),实现待做
 - 决策点 3 处:列角色推断、指标终筛、超参挑选;其中指标终筛的工具计算部分属确定性,确认交互仍走调度 paused 机制
 
 ## 二、公共模块现状(tools/common/)

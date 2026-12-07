@@ -95,12 +95,12 @@ HEADER = """# 分层文档包:L0 意图 / L1 事实表 / L2 步骤契约
 事实源:AGENTS.md、项目文档.md、AGENT/*.md、todo_list.md;本包不新增规则,仅重组照录。
 样例来源:run 20261130_131625 真实落库信封(摘录、脱敏);未执行步骤标「未执行,无真实样例」。"""
 
-IMPLEMENT_STATE = """实现状态注(2026-12-04 核验,随分支实现进度手工更新):
-- WORKFLOW 确定性节点全部已实现(含 final_report,进度与口径见 确定性节点list.md);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
-- score 评估体系已落地:calc_score/eval_tables 通用函数,寻参与建模评估指标统一 score 口径(expn=150/intv=300/eps=1e-6),final_report 产 7 sheet xlsx
-- 通用工具文件清单(list_files)脚本 tools/common/list_files.py 未创建,执行前按缺工具协议落 tool_missing"""
+IMPLEMENT_STATE = """实现状态注(2026-12-07 核验,随分支实现进度手工更新):
+- 原 18 步 WORKFLOW 确定性节点全部已实现(含 final_report,进度与口径见 确定性节点list.md);SHAP贡献分析(shap_contrib_analysis)新步文档轮已落、实现待做(2026-12-07);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
+- score 评估体系已落地:calc_score/eval_tables 通用函数,寻参与建模评估指标统一 score 口径(expn=150/intv=300/eps=1e-6),final_report 产 6 sheet xlsx(裁决 2026-12-07)
+- 通用工具文件清单(list_files)tools/common/list_files.py 已实现,不入 WORKFLOW"""
 
-L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
+L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 
 通用协议(适用全部步骤;不在此复述,详见 AGENTS.md「工具调用协议」「产物落库协议」「缺工具处理协议」):
 - CLI 形式与上游依赖检索:AGENTS.md 4.1、4.2
@@ -366,17 +366,27 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 - 真实样例:未执行,无真实样例
 - 禁止项:oot 不得参与寻参;目标函数/约束/搜索空间不得硬编码;划分口径见 AGENT/modeling_agent.md「划分口径」,与统计口径不共通;测试场景固定 TPE_seed 与超参保证复现(L3)
 
-### 15. 超参挑选(hyperparam_choose)
+### 15. SHAP贡献分析(shap_contrib_analysis)
 
-- 步骤名:超参挑选(hyperparam_choose);建模 Agent(用户确认);无计算,建模 Agent 解读
-- 输入:bayes_search 信封 trials(webui 确认卡读 bayes_search 信封,非自身)
-- 处理:呈现 top top_n_trials 候选多张结构化对比表(核心指标表:参数组×三群体 AUC/KS×train-test gap×分布形态/排序性 6 判断列×objective_value/overfit;LIFT 表 18 列;PSI 表 3 列),全取 trials 行零计算,按超参评价规则(占位)给出推荐;决策点用户指定一组或要求微调
-- 输出:{run_id}_hyperparam_choose.json,{chosen_params, chosen_by:"user", trial_id, user_confirmed};decisions 形状 {trial_id, chosen_params}
+- 步骤名:SHAP贡献分析(shap_contrib_analysis);建模 Agent;tools/shap_contrib.py
+- 输入:bayes_search 信封 trials;建模宽表 data/{run_id}_joined.csv;config params_sort_rules/shap_top_n(默认 20),重训与指标口径同 bayes_search(search/data.model_split/score/binning)
+- 处理:复用 rank_trials 排序取 TOP shap_top_n;逐 trial 按 bayes_search 同口径重训(random_state=trial 值、test 早停、best_iteration);booster.predict(pred_contrib=True) 精确 TreeSHAP 算 test/oot 两群体贡献漂移:share=群体内 mean_abs_shap 占比,share_delta=|share_oot−share_test|∈[0,1];逐 trial drift_table+摘要 3 列(shap_max_drift_ratio/shap_max_drift_feature/shap_mean_share_delta),cross_trial 逐特征汇总按 mean_share_delta 降序;LLM 读漂移表产文本调整建议落 llm_advice(AGENTS.md 3.1 例外二,固定标注「仅参考建议，不构成决策」);口径见 AGENT/modeling_agent.md「SHAP贡献分析」
+- 输出:{run_id}_shap_contrib_analysis.json,results={shap_top_n, sort_rules, trials, cross_trial, llm_advice, warning?};summary={n_trials_analyzed, top_drift_feature, max_share_delta}
+- 失败:通用协议;排序 metric 缺失/null → business_error;oot 空集/单类 → 漂移字段与 llm_advice 置 null+warning 正常落库
+- 真实样例:未执行,无真实样例
+- 禁止项:数值必须出自 tools/,LLM 禁止推理产出漂移数值;重训口径不得偏离 bayes_search;无决策点,建议不构成决策
+
+### 16. 超参挑选(hyperparam_choose)
+
+- 步骤名:超参挑选(hyperparam_choose);建模 Agent(用户确认);无计算,纯抽取呈现
+- 输入:bayes_search 信封 trials + shap_contrib_analysis 信封(webui 确认卡读此两信封,非自身)
+- 处理:rank_trials(params_sort_rules 加权,overfit→Fail 否则 Success)排序取 TOP top_n_trials;candidates=trials 全列+status+SHAP 漂移摘要 3 列(按 trial_id 纯抽取 shap 信封,TOP shap_top_n 之外置 null);呈现多张结构化对比表(核心指标表:参数组×三群体 AUC/KS×train-test gap×分布形态/排序性 6 判断列×objective_value/overfit;LIFT 表 18 列;PSI 表 3 列),零计算不出推荐理由;决策点用户挑选(默认 chosen=排序第 1 名)
+- 输出:{run_id}_hyperparam_choose.json,{candidates, sort_rules, chosen_params, chosen_by:"user", trial_id, user_confirmed};decisions 形状 {trial_id, chosen_params}
 - 失败:通用协议;user_confirmed=false 停止等确认
 - 真实样例:未执行,无真实样例
-- 禁止项:无计算;不替用户做超参决定;超参评价规则当前占位,不得虚构规则
+- 禁止项:无计算;不替用户做超参决定;不出推荐理由;排序逻辑不消费 shap 列
 
-### 16. 正式建模评估(model_train_eval)
+### 17. 正式建模评估(model_train_eval)
 
 - 步骤名:正式建模评估(model_train_eval);建模 Agent;tools/model_train.py
 - 输入:final_var_select selected 指标;hyperparam_choose chosen_params(必含 random_state);config search.num_boost_round/early_stopping_rounds/lift_points、data.model_split.test_size、data.month_col、binning.eval_bins/psi_bins、score、shape_rules
@@ -386,7 +396,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 - 真实样例:未执行,无真实样例
 - 禁止项:oot 不得参与训练/早停;评估指标只能由 tools/ 计算;划分口径见建模 Agent「划分口径」
 
-### 17. 模型保存(model_save)
+### 18. 模型保存(model_save)
 
 - 步骤名:模型保存(model_save);建模 Agent;tools/model_save.py
 - 输入:model_train_eval 信封 model_path;final_var_select selected
@@ -396,7 +406,7 @@ L2_TEMPLATE = """## L2 步骤契约(18 步全展开)
 - 真实样例:未执行,无真实样例
 - 禁止项:模型文件不入 git(models/ 在 .gitignore)
 
-### 18. 最终报告(final_report)
+### 19. 最终报告(final_report)
 
 - 步骤名:最终报告(final_report);分析 Agent;tools/final_report.py
 - 输入:model_train_eval 信封(按英文名检索)
@@ -424,7 +434,7 @@ def build():
     registry = "\n".join(extract_table(agents_md, ["中文名", "英文名", "执行 Agent", "产物形态"]))
     common_tools = "\n".join(extract_table(agents_md, ["中文名", "英文名", "脚本", "产物形态"]))
     red_lines = [l for l in extract_section(agents_md, "3. 绝对不可违反的规则", "4. 工具调用协议")
-                 if l.strip().startswith("- 3.")]
+                 if l.strip().startswith("- 3.") or l.strip().startswith("- 例外")]
     goal = first_line_starting(proj_md, "1. 目标:")
     arch = "\n".join(extract_section(
         proj_md, "1. 执行架构(目标与非目标、角色拓扑、调用链的事实源):",
@@ -447,12 +457,12 @@ def build():
 
     l1 = (
         "## L1 事实表(照录)\n\n"
-        "### 表 1 命名注册表(照录 AGENTS.md 2.4,18 步)\n\n"
+        "### 表 1 命名注册表(照录 AGENTS.md 2.4,19 步)\n\n"
         f"{registry}\n\n"
         "> 「执行 Agent」列与 项目文档.md WORKFLOW 同源,改则同改。\n\n"
         "通用工具(照录 AGENTS.md 2.5,不入 WORKFLOW、不作任何步骤上游依赖):\n\n"
         f"{common_tools}\n\n"
-        "### 表 2 WORKFLOW(照录项目文档.md【2】2,18 行,顺序即执行顺序)\n\n"
+        "### 表 2 WORKFLOW(照录项目文档.md【2】2,19 行,顺序即执行顺序)\n\n"
         f"{workflow}\n\n"
         "> 「执行 Agent」列与 AGENTS.md 2.4 注册表同源,改则同改。\n\n"
         "### 表 3 目录树(照录项目文档.md【2】4)\n\n"
