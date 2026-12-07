@@ -6,7 +6,7 @@
 - 数据窥探(data_peek):调用 tools/csv_peek.py;对每个输入文件单独执行,结果按 file_key 合并进同一信封
 - 列角色推断(column_role_infer):必须环节,不提供跳过选项;单一决策卡(角色 + 连接键 + 新列名合并一张卡,无独立映射卡);8 值封闭枚举:索引 test_id / 身份证 id_number / 日期 ds / 手机号 mobile / 标签 target / 月份 month / 指标 feature / 无关 exclude;exclude 禁止 LLM 推断,仅用户下拉选择;双通路——通路1 预处理 Agent 内部 LLM 语义推断(默认,基于原始列名 + 跨 run 历史确认记录参考,预填进可编辑确认卡),通路2 用户人工指定(mode=manual 空表,搜索/规则筛选批量归入角色),两通路可组合;LLM 判不出的列兜底:data_X → feature,data_Y → target;data_X 中字典不存在的列标 feature+suspect=true(疑似无关,置顶提示);用户确认后由新列名生成 column_mapping,写入 run 级 config 并落库。本步骤无计算(LLM 仅做语义归属,禁止数值计算)
 - 拼表前清洗(pre_join_clean):调用 tools/data_clean.py;先执行列名映射(config data.column_mapping);仅对【指标】列按 clean_rules 将特殊值转 np.nan(规则由客户输入,输入后沉淀进 config,后续流程直接调用无需重复输入);ds 日期列转 %Y%m%d;月份不派生,month_col 以 data_Y 自带列为唯一来源。成功产 artifact {run_id}_pre_join_clean.json(清洗摘要写入信封 results),清洗结果写 data/{run_id}_X_Cleaned<file_key>.csv(X 多文件时逐文件产出)与 data/{run_id}_Y_Cleaned.csv;失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
-- 宽表连接(data_join):调用 tools/data_join.py,读取拼表前清洗(pre_join_clean)产出的清洗 csv 文件;连接键来自角色卡连接键标记(join_key):X join X 键先将各 data_X 相互 inner join,Y join X 键再以 data_Y 为基表连接;正式连接前先执行快速预检(--precheck,各 data_X 间 X join X 键两两匹配率),异常先提示不进入正式连接;键缺失、重复匹配或非法角色作键 → 报错提示用户回角色卡改标后重跑,禁止 Agent 推理 join key 候选;按 config split_col 整型切分点与 month_col 派生划分(month <= 切分点 → base_data,month > 切分点 → test_data);清洗摘要见拼表前清洗(pre_join_clean)产物
+- 宽表连接(data_join):调用 tools/data_join.py,读取拼表前清洗(pre_join_clean)产出的清洗 csv 文件;连接键来自角色卡连接键标记(join_key):X join X 键将各 data_X 顺序累积 inner join(基文件=可用 x 键最多的 X,每步连接键=该文件可用键与累积宽表已有键的交集,允许部分键文件),Y join X 键再以 data_Y 为基表连接;正式连接前先执行快速预检(--precheck,与正式连接同顺序同每步键集算匹配率),异常先提示不进入正式连接;键缺失、键交集为空、重复匹配或非法角色作键 → 报错提示用户回角色卡改标后重跑,禁止 Agent 推理 join key 候选;按 config split_col 整型切分点与 month_col 派生划分(month <= 切分点 → base_data,month > 切分点 → test_data);清洗摘要见拼表前清洗(pre_join_clean)产物
 - 呈现数据体检摘要(行数、base_data/test_data 样本量、各月样本量、坏率)
 - 职责边界未提到的操作禁止执行
 
@@ -61,7 +61,7 @@
 - 每列记录字段:file_key(所属文件)、column(原始列名)、role(枚举值,单值字符串)、join_key(连接键枚举组合)、new_name(新列名,身份/日期角色锁定为角色值)、suspect(疑似无关标记)、basis(推断依据)、source(inferred / user_modified);suspect/basis 落信封供追溯,前端不展示
 - LLM 推断参考:字段名 + 跨 run 历史确认记录(扫 artifacts/*_column_role_infer.json 取 user_confirmed=true,run_id 倒序,原始列名→role/新列名,仅取新 8 值行);确定性覆盖优先级:列名命中规范名→角色 > config target_col/month_col 命中 > data_X 字典成员→feature > LLM;LLM 输出非法/缺失/data_X 判不出 → feature,data_Y 判不出 → target;LLM 禁止输出 exclude
 - 疑似无关列:data_X 中字典不存在的列 → feature + suspect=true,确认表置顶重点提示,用户可下拉改 exclude;未配置字典时不做疑似无关标记(suspect 恒 false)
-- 确认时校验:target 在 data_Y 中恰好 1 列;month 在 data_Y 中至多 1 列,为 0 时须日期(ds)恰好 1 列(供派生月份,多余日期列改标 exclude)且无列映射为 month(防派生列撞名);每文件 test_id/id_number/mobile/ds 至少其一;y_join_x 键 ≥1 且在 Y 与 X 两侧同名存在;x_join_x 键须存在于全部 data_X;feature 仅 data_X;映射后列名重复/跨 data_X 同名指标冲突校验沿用「数据规范」3
+- 确认时校验:target 在 data_Y 中恰好 1 列;month 在 data_Y 中至多 1 列,为 0 时须日期(ds)恰好 1 列(供派生月份,多余日期列改标 exclude)且无列映射为 month(防派生列撞名);每文件 test_id/id_number/mobile/ds 至少其一;y_join_x 键 ≥1 且存在于 data_Y 并存在于至少一个 data_X(并集覆盖即可,合并后宽表存在性由宽表连接(data_join)兜底校验);每个 x_join_x 键存在于至少一个 data_X,且每个 data_X 至少有 1 个可用 x_join_x 键(允许部分键文件);feature 仅 data_X;映射后列名重复/跨 data_X 同名指标冲突校验沿用「数据规范」3
 - 决策点:用户逐一确认或改标(角色/连接键/新列名同卡编辑),确认后生成 column_mapping 写入 config 并落库
 
 5. data_Y 必含列与划分口径(实际列名由用户指定,规范名写入 config):
@@ -69,7 +69,7 @@
 - 月份列 month_col:格式「%Y%m」整型;data_Y 自带 month 列时以其为来源;无 month 列时由拼表前清洗(pre_join_clean)从 Y 唯一日期(ds)列派生 month 列(%Y%m 整型,如 202403),config 记 month_col="month"、month_derive_from="ds";用于划分与 PSI 月度监控
 - 划分:config「split_col」固定只能输入一个整型切分点(如 202601);month <= 切分点的样本为 base_data(基准 data),month > 切分点的样本为 test_data(对比 data);划分由宽表连接(data_join)派生写入宽表 split 列;train/test/oot 与 base_data/test_data 的派生映射待定义(见 todo_list.md)
 
-6. 连接:先各 data_X 之间按 x_join_x_keys 相互 inner join,再以 data_Y 为基表按 y_join_x_keys 连接为一张建模宽表;复合键(多列)按列列表 merge,不做字符串拼接。连接必须在所有统计量计算之前完成;此后全部工具只读宽表,不再触碰原始文件。连接键来自用户确认的连接键标记:x_join_x 键须存在于全部 data_X,y_join_x 键须存在于 data_Y 与 X 侧且 ≥1;target/month/feature/exclude 角色列作键 → 报错信封(含列名与角色)。快速预检(--precheck)先于正式连接:各 data_X 间 x_join_x 键两两匹配率,任一 <100% → 落信封 phase=precheck_pending 提示用户,不进入正式连接(决策点,不设硬阈值;用户回角色卡改标重跑,或对话明确继续后 force 跳过预检正式连接);无 x_join_x 键或仅 1 个 data_X 跳过预检。键缺失或重复匹配 → status=「invalid_data」,展示异常详情,提示用户回角色卡改标后重跑,禁止 Agent 推理 join key 候选。正式连接逐文件展示行数、未匹配行数、匹配率;匹配率<100% → 展示行数差与缺失行数占比,提示「请检查关联键」,转交用户判断是否继续(决策点,不设硬阈值、不写 config)
+6. 连接:先各 data_X 之间按 x_join_x_keys 顺序累积 inner join——基文件取可用 x_join_x 键最多的 data_X(并列按 config data.data_x 登记顺序取先),其余 data_X 按登记顺序逐个接入,每步连接键=该文件可用 x 键与累积宽表已有 x 键的交集(允许部分键文件,如某 X 仅有 test_id+mobile),交集为空 → invalid_data;再以 data_Y 为基表按 y_join_x_keys 连接为一张建模宽表;复合键(多列)按列列表 merge,不做字符串拼接,不做键值归一化。连接必须在所有统计量计算之前完成;此后全部工具只读宽表,不再触碰原始文件。连接键来自用户确认的连接键标记:每个 x_join_x 键存在于至少一个 data_X 且每个 data_X 至少有 1 个可用 x 键,y_join_x 键 ≥1 且存在于 data_Y 并存在于至少一个 data_X(合并后宽表存在性由工具兜底校验);target/month/feature/exclude 角色列作键 → 报错信封(含列名与角色)。重复匹配校验:各 data_X 按其可用 x 键子集查重复,data_Y 与合并后宽表按 y_join_x_keys 查重复。快速预检(--precheck)先于正式连接:按正式连接同一顺序、同一每步键集逐步算匹配率,任一 <100% → 落信封 phase=precheck_pending 提示用户,不进入正式连接(决策点,不设硬阈值;用户回角色卡改标重跑,或对话明确继续后 force 跳过预检正式连接);无 x_join_x 键或仅 1 个 data_X 跳过预检。键缺失、键交集为空或重复匹配 → status=「invalid_data」,展示异常详情,提示用户回角色卡改标后重跑,禁止 Agent 推理 join key 候选。正式连接逐文件展示行数、未匹配行数、匹配率与该步实际连接键;匹配率<100% → 展示行数差与缺失行数占比,提示「请检查关联键」,转交用户判断是否继续(决策点,不设硬阈值、不写 config)
 
 7. 数据体检(加载后强制,含在 join 产物中):行数、base_data/test_data 样本量、各月样本量、坏率;标签取值非 0/1 → 数据校验失败(退出码 4)终止
 
@@ -124,7 +124,7 @@
 - 决策点(单卡):角色卡五列=所属文件/原始列名/角色/连接键/新列名;角色 8 值单选下拉(显示「中文名(英文名)」,传英文名);连接键复选下拉 X join X / Y join X / Not Key(默认),Not Key 与前两者互斥;身份/日期角色新列名锁定为角色值,其他角色可自定义;冲突后缀在新列名列标注;确认后生成 column_mapping 写入 run 级 config 并落库,改标记录 source=user_modified
 - 确认写入:run 级 config config/runs/{run_id}.json(起 run 时复制 default_config.json 创建,本 run 全部工具统一读取),不改 default_config.json;[CONFIRM] 回传由 webui server 结构化分流(校验+写 config+更新信封),不进主 Agent LLM;确认后 server 注记通知主 Agent 继续 WORKFLOW 下一步拼表前清洗(pre_join_clean)
 - 信封阶段:results.phase=roles_pending(待确认)/ confirmed(已确认);前端按 phase 渲染角色卡或收起
-- 产物:{run_id}_column_role_infer.json(列角色表:file_key/column/role/join_key/new_name/suspect/basis/source)
+- 产物:{run_id}_column_role_infer.json(列角色表:file_key/column/role/join_key/new_name/suspect/basis/source;results.key_matrix=文件×键可用性矩阵 {file_key: {规范键名: true/false}},由角色表确定性派生,元数据整理非计算,供确认卡辅助展示哪个文件有哪些连接键)
 
 **拼表前清洗(pre_join_clean,tools/data_clean.py,预处理 Agent)**
 - 列名映射:按 config data.column_mapping 逐文件执行改名(规范名 + 冲突后缀);后续规则匹配均基于改名后列名
@@ -134,10 +134,10 @@
 - 成功产 artifact {run_id}_pre_join_clean.json:清洗摘要(逐文件 clean_rules 命中、ds 转换、month 派生)写入信封 results;清洗结果写 data/{run_id}_X_Cleaned<file_key>.csv(X 多文件时逐文件产出)与 data/{run_id}_Y_Cleaned.csv,供宽表连接(data_join)读取;失败信封落 errors/{run_id}_pre_join_clean.json
 
 **宽表连接(data_join,tools/data_join.py,预处理 Agent)**
-- 读取拼表前清洗(pre_join_clean)产出的清洗 csv 文件;先各 data_X 按 x_join_x_keys 相互 inner join,再以 data_Y 为基表按 y_join_x_keys 连接,产出建模宽表 data/{run_id}_joined.csv;复合键按列列表 merge,不拼接字符串
-- 快速预检(--precheck,先于正式连接):各 data_X 间 x_join_x 键两两匹配率,落同一信封 results.phase=precheck_pending;任一 <100% → 提示用户不进正式连接(决策点,不设硬阈值;用户回角色卡改标重跑,或对话明确继续 → 主 Agent 传 force=true 跳过预检正式连接);全部 100%、无 x_join_x 键或仅 1 个 data_X → 跳过/通过预检直接正式连接
-- 连接键:config x_join_x_keys/y_join_x_keys(确认时由 join_key 标记列的 new_name 写入);y_join_x_keys ≥1 必需;x 键须存在于全部 data_X,y 键须存在于 Y 与 X 侧;target/month/feature/exclude 角色列作键 → 报错信封含列名与角色;键缺失或重复匹配 → status=「invalid_data」,提示用户回角色卡改标后重跑,禁止 Agent 推理候选
-- 连接校验(内置,不设硬阈值、不写 config):正式连接逐文件展示行数、未匹配行数、匹配率;匹配率<100% → 展示行数差与缺失行数占比,提示「请检查关联键」,转交用户判断是否继续(决策点)
+- 读取拼表前清洗(pre_join_clean)产出的清洗 csv 文件;先各 data_X 按 x_join_x_keys 顺序累积 inner join(基文件=可用 x 键最多的 X,并列按 config data.data_x 顺序取先;每步连接键=该文件可用 x 键 ∩ 累积宽表已有 x 键,交集为空 → invalid_data),再以 data_Y 为基表按 y_join_x_keys 连接,产出建模宽表 data/{run_id}_joined.csv;复合键按列列表 merge,不拼接字符串、不做键值归一化
+- 快速预检(--precheck,先于正式连接):按正式连接同一顺序、同一每步键集逐步算匹配率,落同一信封 results.phase=precheck_pending、results.steps=[{file_key, keys, match_rate}](逐步明细)、summary.steps=步数;任一 <100% → 提示用户不进正式连接(决策点,不设硬阈值;用户回角色卡改标重跑,或对话明确继续 → 主 Agent 传 force=true 跳过预检正式连接);全部 100%、无 x_join_x 键或仅 1 个 data_X → 跳过/通过预检直接正式连接
+- 连接键:config x_join_x_keys/y_join_x_keys(确认时由 join_key 标记列的 new_name 写入);y_join_x_keys ≥1 必需;每个 x 键存在于至少一个 data_X 且每个 data_X 至少有 1 个可用 x 键,y 键存在于 Y(X 侧存在性由合并后宽表校验兜底);target/month/feature/exclude 角色列作键 → 报错信封含列名与角色;重复匹配:各 data_X 按其可用 x 键子集查重复,Y 与合并后宽表按 y 键查重复;键缺失、键交集为空或重复匹配 → status=「invalid_data」,提示用户回角色卡改标后重跑,禁止 Agent 推理候选
+- 连接校验(内置,不设硬阈值、不写 config):正式连接逐文件展示行数、未匹配行数、匹配率与该步实际连接键(join_details 每步含 keys 字段);匹配率<100% → 展示行数差与缺失行数占比,提示「请检查关联键」,转交用户判断是否继续(决策点)
 - 派生划分:按 config「split_col」整型切分点与 month_col 比较,month <= 切分点 → base_data,month > 切分点 → test_data,写入宽表 split 列
 - 产物:{run_id}_data_join.json(results.phase=precheck_pending 预检待裁决 / joined 正式连接完成;行数、逐文件匹配明细、target 分布、清洗摘要,及数据体检摘要:base_data/test_data 样本量、各月样本量、坏率)
 - 此后全部步骤只读宽表,不再触碰原始文件

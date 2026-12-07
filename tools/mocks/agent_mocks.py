@@ -72,7 +72,13 @@ def column_role_infer_mock(p):
                 basis = "MOCK:data_Y 兜底 target"
             roles.append({"file_key": fk, "column": col, "role": role, "join_key": jk,
                           "new_name": new, "suspect": False, "basis": basis, "source": "inferred"})
-    results = {"phase": "roles_pending", "column_roles": roles, "user_confirmed": False}
+    # 文件×键可用性矩阵:与真实实现同口径,由角色表确定性派生(延迟导入避免模块级循环)
+    from agents.preprocess_agent import CANONICAL_ID
+    key_matrix = {fk: {k: any(r["file_key"] == fk and r["role"] == k for r in roles)
+                       for k in CANONICAL_ID}
+                  for fk in data_x + [data_y]}
+    results = {"phase": "roles_pending", "column_roles": roles, "key_matrix": key_matrix,
+               "user_confirmed": False}
     summary = {"files": len(data_x) + 1, "columns": len(roles),
                "features": sum(r["role"] == "feature" for r in roles)}
     out = write_artifact(run_id, "column_role_infer", TOOL, params=p, status="success",
