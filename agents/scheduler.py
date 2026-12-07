@@ -9,7 +9,7 @@ from qwen_agent.tools.base import TOOL_REGISTRY
 
 import agents  # noqa: F401 触发五个工具 Agent 注册,供 TOOL_REGISTRY 直调
 
-#============== 状态机步骤表(项目文档【2】2 WORKFLOW 代码镜像,18 步,唯一代码事实源,同源改则同改) ===============
+#============== 状态机步骤表(项目文档【2】2 WORKFLOW 代码镜像,19 步,唯一代码事实源,同源改则同改) ===============
 
 WORKFLOW = [
     {"step": "data_peek",            "agent": "preprocess_agent", "decision": False},
@@ -26,6 +26,7 @@ WORKFLOW = [
     {"step": "stat_wide_complete",   "agent": "stats_agent",      "decision": False},
     {"step": "final_var_select",           "agent": "screen_agent",     "decision": True},
     {"step": "bayes_search",         "agent": "modeling_agent",   "decision": False},
+    {"step": "shap_contrib_analysis", "agent": "modeling_agent",  "decision": False},
     {"step": "hyperparam_choose",    "agent": "modeling_agent",   "decision": True},
     {"step": "model_train_eval",     "agent": "modeling_agent",   "decision": False},
     {"step": "model_save",           "agent": "modeling_agent",   "decision": False},

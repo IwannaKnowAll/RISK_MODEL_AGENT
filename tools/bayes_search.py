@@ -143,6 +143,25 @@ def _params(cfg):
             "score": _score_cfg(cfg), "shape_rules": _shape_cfg(cfg)}
 
 
+def train_trial(params, X_base, y_base, p):
+    """单 trial 训练(bayes_search 与 shap_contrib_analysis 共用,口径完全一致,不重写):
+    random_state=params 值划分 base_data → train/test,test 早停;
+    返回 (booster, best_iteration, idx_tr, idx_te)"""
+    rs = params["random_state"]  # 同值两用:划分洗牌种子 + 该 trial LightGBM seed
+    idx_tr, idx_te = train_test_split(np.arange(len(y_base)), test_size=p["test_size"], random_state=rs)
+    y_tr, y_te = y_base[idx_tr], y_base[idx_te]
+    if len(y_tr) == 0 or len(y_te) == 0 or len(np.unique(y_tr)) < 2 or len(np.unique(y_te)) < 2:
+        raise InvalidDataError(f"random_state={rs} 划分后 train 或 test 空集/标签单一类别",
+                               "核对 base_data 样本量与标签分布后重跑本步")
+    lgb_params = {ALIAS.get(k, k): v for k, v in params.items()}
+    lgb_params.update(FIXED)
+    dtrain = lgb.Dataset(X_base.iloc[idx_tr], label=y_tr)
+    dtest = lgb.Dataset(X_base.iloc[idx_te], label=y_te, reference=dtrain)
+    booster = lgb.train(lgb_params, dtrain, num_boost_round=p["num_boost_round"],
+                        valid_sets=[dtest], callbacks=[lgb.early_stopping(p["early_stopping_rounds"], verbose=False)])
+    return booster, booster.best_iteration, idx_tr, idx_te
+
+
 def bayes_search(cfg, run_id):
     """Optuna TPE 寻参:train 训练 / test 早停与选参 / oot 仅报告。
     trials 为全部 n_trials 行扁平 dict(可直接 DataFrame):参数列+入模变量数+树数+KS/AUC/LIFT/PSI+形态/排序判断列+目标值。
@@ -180,20 +199,9 @@ def bayes_search(cfg, run_id):
                 params[name] = trial.suggest_float(name, lo, hi, log=True)
             else:
                 params[name] = trial.suggest_float(name, lo, hi)
-        rs = params["random_state"]
-        idx_tr, idx_te = train_test_split(np.arange(len(y_base)), test_size=p["test_size"], random_state=rs)
+        booster, best_it, idx_tr, idx_te = train_trial(params, X_base, y_base, p)
         y_tr, y_te = y_base[idx_tr], y_base[idx_te]
-        if len(y_tr) == 0 or len(y_te) == 0 or len(np.unique(y_tr)) < 2 or len(np.unique(y_te)) < 2:
-            raise InvalidDataError(f"random_state={rs} 划分后 train 或 test 空集/标签单一类别",
-                                   "核对 base_data 样本量与标签分布后重跑本步")
         X_tr, X_te = X_base.iloc[idx_tr], X_base.iloc[idx_te]
-        lgb_params = {ALIAS.get(k, k): v for k, v in params.items()}
-        lgb_params.update(FIXED)
-        dtrain = lgb.Dataset(X_tr, label=y_tr)
-        dtest = lgb.Dataset(X_te, label=y_te, reference=dtrain)
-        booster = lgb.train(lgb_params, dtrain, num_boost_round=p["num_boost_round"],
-                            valid_sets=[dtest], callbacks=[lgb.early_stopping(p["early_stopping_rounds"], verbose=False)])
-        best_it = booster.best_iteration
         gains = booster.feature_importance(importance_type="gain", iteration=best_it)
         row = {"trial_id": trial.number, **params,
                "importance_features": int((gains > 0).sum()), "n_trees": int(best_it)}

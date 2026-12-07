@@ -4,14 +4,15 @@
 
 - 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
 - 贝叶斯寻参(bayes_search):调用 tools/bayes_search.py
-- 超参挑选(hyperparam_choose):纯确定性步骤,不走 LLM、不出推荐理由;对比表=bayes_search trials 全列纯抽取 + 新列 status(口径见「超参评价规则」),status 判定与加权排序调 tools/common/eval_tables.py rank_trials();按 config params_sort_rules 排序取 TOP「top_n_trials」候选,默认 chosen=排序第 1 名;决策点等用户挑选
+- SHAP贡献分析(shap_contrib_analysis):调用 tools/shap_contrib.py 算 test/oot 贡献漂移;LLM 调整建议由本 Agent 读漂移表产出落 llm_advice(AGENTS.md 3.1 例外二,口径见「SHAP贡献分析」)
+- 超参挑选(hyperparam_choose):纯确定性步骤,不走 LLM、不出推荐理由;对比表=bayes_search trials 全列纯抽取 + 新列 status + SHAP 漂移摘要 3 列(纯抽取 shap_contrib_analysis 信封,口径见「超参评价规则」),status 判定与加权排序调 tools/common/eval_tables.py rank_trials();按 config params_sort_rules 排序取 TOP「top_n_trials」候选,默认 chosen=排序第 1 名;决策点等用户挑选
 - 正式建模评估(model_train_eval):调用 tools/model_train.py
 - 模型保存(model_save,模型登记保存校验):调用 tools/model_save.py
 - 职责边界未提到的操作禁止执行
 
 上下游接口:
-- 输入:指标终筛(final_var_select)selected、config 寻参配置、用户挑选的超参(hyperparam_choose)
-- 输出:bayes_search 寻参结果、hyperparam_choose 选定超参、model_train_eval 评估产物与模型文件 models/{run_id}_model.txt、model_save 登记保存校验信封
+- 输入:指标终筛(final_var_select)selected、config 寻参配置、bayes_search trials(shap_contrib_analysis/hyperparam_choose)、用户挑选的超参(hyperparam_choose)
+- 输出:bayes_search 寻参结果、shap_contrib_analysis 漂移信封、hyperparam_choose 选定超参、model_train_eval 评估产物与模型文件 models/{run_id}_model.txt、model_save 登记保存校验信封
 
 【缺参引导】
 
@@ -24,6 +25,7 @@
 
 - 定位:实验员
 - 输出风格:数据化呈现指标对比(AUC/KS/gap/LIFT/PSI/分布形态/排序性),客观报告,不替用户做超参决定
+- 调整建议权属 SHAP贡献分析(shap_contrib_analysis):仅参考建议、不构成决策;超参挑选本身仍不出推荐理由
 
 【超参评价规则】
 
@@ -81,7 +83,8 @@
     }
   },
   "params_sort_rules": [{"metric": "oot_ks", "weight": 1.0}],
-  "top_n_trials": 50
+  "top_n_trials": 50,
+  "shap_top_n": 20
 }
 ```
 
@@ -97,8 +100,19 @@
 - oot 不参与寻参仅报告;oot 空集或标签单一类别 → oot 指标与含 oot 的 PSI 置 null + warning
 - 产物:{run_id}_bayes_search.json,results={features, best_params(=首行参数列), trials, study{n_trials, objective, TPE_seed, best_trial_id, best_value}, warning?}
 
+**SHAP贡献分析(shap_contrib_analysis,tools/shap_contrib.py,建模 Agent)**
+- 候选:读贝叶斯寻参(bayes_search)信封 trials,复用 tools/common/eval_tables.py rank_trials(与超参挑选同 params_sort_rules)排序取 TOP「shap_top_n」(默认 20);排序 metric 缺失/null → business_error,口径同超参挑选
+- 重训:逐 trial 口径与 bayes_search 完全一致(base_data 划分 random_state=trial 值、test 早停、best_iteration、参数别名/固定参数同),复用 bayes_search 训练函数,不重写训练逻辑
+- SHAP:booster.predict(pred_contrib=True)(LightGBM 内置精确 TreeSHAP,零新增依赖),在 raw margin(log-odds)上计算;KS/AUC 为排序性指标,score 单调变换不影响归因结论;test/oot 两群体各算一次
+- 漂移指标(逐特征,drift_table 行按 features 顺序):mean_shap_test/mean_shap_oot(带符号均值,方向)、mean_abs_shap_test/mean_abs_shap_oot;share=mean_abs_shap/Σmean_abs_shap(群体内);share_delta=|share_oot−share_test|∈[0,1];Σmean_abs_shap=0 → share/share_delta 置 null+warning
+- 摘要 3 列(逐 trial):shap_max_drift_ratio=drift_table 最大 share_delta、shap_max_drift_feature=对应特征(并列按 features 顺序)、shap_mean_share_delta=drift_table share_delta 均值;供超参挑选 candidates 纯抽取
+- cross_trial:跨 TOP trials 逐特征汇总 {feature, mean_share_delta, max_share_delta},按 mean_share_delta 降序、并列按 features 顺序;一致漂移特征=衰减根因候选
+- llm_advice:本 Agent 读 drift_table/cross_trial 调 LLM 产文本调整建议,结构 {text, note:"仅参考建议，不构成决策"};数值禁止 LLM 推理产出(AGENTS.md 3.1 例外二)
+- oot 空集或标签单一类别 → drift_table/摘要 3 列/cross_trial/llm_advice 置 null+warning,正常落库;无决策点,建议在超参挑选决策点由建模 Agent 随对比表呈现
+- 产物:{run_id}_shap_contrib_analysis.json,results={shap_top_n, sort_rules, trials:[{trial_id, drift_table, shap_max_drift_ratio, shap_max_drift_feature, shap_mean_share_delta}], cross_trial, llm_advice, warning?};summary={n_trials_analyzed, top_drift_feature, max_share_delta}(取 cross_trial 首行,退化置 null)
+
 **超参挑选(hyperparam_choose,建模 Agent,纯确定性不走 LLM)**
-- 读贝叶斯寻参(bayes_search)信封 trials(扁平 dict 行),调 tools/common/eval_tables.py rank_trials(trials, params_sort_rules, top_n_trials):每行加 status 列(overfit=true→Fail 否则 Success),按「超参评价规则」加权排序取 TOP「top_n_trials」(默认 50)行;candidates=trials 全列纯抽取 + status,搜参时计算的所有指标(KS/AUC/LIFT/PSI/shape/rank/objective_value/overfit 等)全部呈现供用户挑选
+- 读贝叶斯寻参(bayes_search)信封 trials(扁平 dict 行)与 SHAP贡献分析(shap_contrib_analysis)信封,调 tools/common/eval_tables.py rank_trials(trials, params_sort_rules, top_n_trials):每行加 status 列(overfit=true→Fail 否则 Success),按「超参评价规则」加权排序取 TOP「top_n_trials」(默认 50)行;candidates=trials 全列纯抽取 + status + SHAP 漂移摘要 3 列(shap_max_drift_ratio/shap_max_drift_feature/shap_mean_share_delta,按 trial_id 匹配 shap 信封 trials 行;TOP shap_top_n 之外 trial 或 shap 退化 → 3 列 null),搜参时计算的所有指标(KS/AUC/LIFT/PSI/shape/rank/objective_value/overfit 等)全部呈现供用户挑选;排序逻辑不消费 shap 列
 - 排序 metric 缺失/null → business_error 落 errors/(退出码 2);无硬淘汰、不出推荐理由
 - 默认 chosen=排序第 1 名:chosen_params=该行参数列(search.search_space 键),trial_id=该行 trial_id,user_confirmed=false
 - 决策点:用户指定一组或要求微调;确认写回沿用 scheduler paused 机制

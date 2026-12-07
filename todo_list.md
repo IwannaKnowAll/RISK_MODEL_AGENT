@@ -54,6 +54,13 @@
 4. C 边界补测 11 例:bayes/model\_train 全缺失列/常量列/单月各 3 例、iv 标签全 0/单月 2 例、data\_clean 与 data\_join 全缺失/常量列透传、data\_join 标签全 0;全部优雅退化,未发现 bug
 5. 全量门禁 pytest tests/ -q 397 例通过;纯测试迭代不涉高危备份;「步骤重跑语义:待定义」占位不动
 
+## 2026-12-07 SHAP贡献分析裁决(文档轮已落,实现轮待批)
+
+- 新增 WORKFLOW 步 SHAP贡献分析(shap_contrib_analysis),建模 Agent,位于贝叶斯寻参(bayes_search)与超参挑选(hyperparam_choose)之间,无决策点;注册表 18→19 步
+- 口径:test→oot 衰减归因;复用 rank_trials 取 TOP shap_top_n(默认 20,config 新键),逐 trial 按 bayes_search 同口径重训,LightGBM pred_contrib 精确 TreeSHAP 零新增依赖;share=群体内 mean_abs_shap 占比,share_delta=|share_oot−share_test| 有界 [0,1]
+- LLM 调整建议落库 llm_advice:AGENTS.md 3.1 增例外二,固定标注「仅参考建议，不构成决策」;hyperparam_choose candidates 加 SHAP 漂移摘要 3 列(纯抽取,TOP shap_top_n 之外 trial 置 null),排序逻辑不消费 shap 列
+- 实现轮待做:tools/shap_contrib.py + mocks 镜像 + agents/modeling_agent.py 新步函数与加列 + scheduler 注册 + default_config shap_top_n + L1 金样本/L2 19 步/L3 复现
+
 # 占位未定义项
 
 - 步骤重跑语义:待定义
