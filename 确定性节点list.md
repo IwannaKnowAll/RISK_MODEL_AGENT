@@ -2,7 +2,7 @@
 
 - 日期:2026-12-03 | 对应 todo_list.md 第 5、6 项
 - 范围:WORKFLOW 19 步中可替换 Mock 的确定性工具节点;顺序事实源见 项目文档.md WORKFLOW,命名事实源见 AGENTS.md 2.4
-- 现状:原 18 步确定性节点全部已实现(16 步 15 个工具脚本,stat_merge 承担 2 步,含 final_report;2026-12-04);SHAP贡献分析(shap_contrib_analysis)新步文档轮已落、实现待做(2026-12-07);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
+- 现状:原 18 步确定性节点全部已实现(16 步 15 个工具脚本,stat_merge 承担 2 步,含 final_report;2026-12-04);SHAP贡献分析(shap_contrib_analysis)新步已实现(2026-12-07,feature/shap-contrib,WORKFLOW 19 步);mock_mode=true 时 tool_runner 路由到 tools/mocks/ 同名镜像
 
 ## 一、节点分类(19 步)
 
@@ -22,13 +22,13 @@
 | 统计量宽表补齐 | stat_wide_complete | 确定性(规则型) | tools/stat_merge.py(同一工具二次调用) | 已实现 |
 | 指标终筛 | final_var_select | 确定性(规则型)+决策点 | tools/final_var_select.py | 已实现(工具部分;确认交互走调度 paused) |
 | 贝叶斯寻参 | bayes_search | 确定性 | tools/bayes_search.py | 已实现 |
-| SHAP贡献分析 | shap_contrib_analysis | 确定性(漂移计算)+LLM 建议(AGENTS 3.1 例外二) | tools/shap_contrib.py + agents/modeling_agent.py | 待实现(文档轮 2026-12-07) |
+| SHAP贡献分析 | shap_contrib_analysis | 确定性(漂移计算)+LLM 建议(AGENTS 3.1 例外二) | tools/shap_contrib.py + agents/modeling_agent.py | 已实现(2026-12-07) |
 | 超参挑选 | hyperparam_choose | Agent 级(排序呈现)+决策点 | agents/modeling_agent.py | 已实现(rank_trials TOP N 候选,2026-12-04) |
 | 正式建模评估 | model_train_eval | 确定性 | tools/model_train.py | 已实现 |
 | 模型保存 | model_save | 确定性(模型登记保存校验) | tools/model_save.py | 已实现 |
 | 最终报告 | final_report | 确定性(xlsx 打包;LLM 解读=临时分析,不入本步计算) | tools/final_report.py | 已实现 |
 
-- 确定性节点 16 步(15 个工具脚本,stat_merge 承担 2 步);Agent 级 2 步(column_role_infer/hyperparam_choose)不在本清单替换范围(属 todo 第 7 项,已于 2026-12-04 完成,见第三节末进度);SHAP贡献分析为混合节点(工具漂移计算+LLM 建议),实现待做
+- 确定性节点 16 步(15 个工具脚本,stat_merge 承担 2 步);Agent 级 2 步(column_role_infer/hyperparam_choose)不在本清单替换范围(属 todo 第 7 项,已于 2026-12-04 完成,见第三节末进度);SHAP贡献分析为混合节点(工具漂移计算+LLM 建议),已实现(2026-12-07)
 - 决策点 3 处:列角色推断、指标终筛、超参挑选;其中指标终筛的工具计算部分属确定性,确认交互仍走调度 paused 机制
 
 ## 二、公共模块现状(tools/common/)
@@ -41,7 +41,7 @@
 | metrics.py | 已实现(WOE/IV、PSI、AUC、KS) | iv_decay_stats、psi_stats、pre_model_importance、bayes_search、model_train_eval |
 | rules.py | 已实现(screen_rules 保留条件判定 rule_passes + 参数校验 validate_rules,源自 mocks/_helpers 与 fst_var_select 迁移) | fst_var_select、final_var_select |
 | score.py | 已实现(calc_score 概率转分数:clip[eps,1−eps] 后 int 向零截断) | bayes_search、model_train_eval |
-| eval_tables.py | 已实现(lift/metric_cols/shape_stats/rank_label/bin_table/dist_stats) | bayes_search、model_train_eval、final_report |
+| eval_tables.py | 已实现(lift/metric_cols/shape_stats/rank_label/bin_table/dist_stats/rank_trials/effect_row/effect_monthly) | bayes_search、shap_contrib_analysis、model_train_eval、final_report |
 
 ## 三、替换顺序(已确认:按 WORKFLOW 上游顺序,保证下游消费真实产物)
 
@@ -109,6 +109,10 @@
 进度:第 11 项 pre_model_importance 改全量 K 折完成(2026-12-07,feature/pre-model-kfold,推翻 12-03「base 单次训练+oot 验证、不早停」裁决):全量宽表(含 oot 行)KFold(shuffle,seed 读新增 config lgbm.kfold={n_splits:5,seed:42,early_stopping_rounds:10}),每折训练折训练、验证折早停,num_iterations 作轮数上限;gain K 折求和后全特征归一得 gain_ratio,rank 按汇总 gain 降序(并列按存活顺序),新增 gain_pos_folds(gain>0 折数)/fold_inclusion_rate(次数/k);oot_auc/oot_ks 改 cv_auc/cv_ks(各折验证折均值),验证折单一类别折跳过、全部折无效→null+warning;样本数<n_splits→invalid_data;kfold 缺参/非法参校验同 pre_model_params 模式;stat_wide_complete 并入列扩为六列(含新两字段),mocks 两文件同步 schema;L1 金样本 56 例(独立 KFold 重训 gain/正折数 1e-6 对照、sklearn 逐折 AUC/KS 均值对照、单一类别折跳过、重跑逐位一致)、全量门禁 425 例通过。
 
 进度:最终报告大修完成(2026-12-07,feature/report-effect-overhaul,裁决 2026-12-07):model_train_eval 新增模型效果表 effect_overall(test+oot 合并群体,oot 空→退化 test)与 effect_monthly(全量 train+test+oot 按 data.month_col 分组,Total 行+逐月行 month 升序),字段 total/bad/bad_rate/ks/auc/lift_*(分位点复用 search.lift_points,单尾 k=max(1,ceil(p*n)) 口径);common/eval_tables.py 新增 effect_row/effect_monthly(一次全局排序+坏数前缀和聚合算 LIFT,禁逐月循环切片重算,逐月 KS/AUC 组连续切片);单一类别群体/月 KS/AUC/LIFT 置 null;month 列缺失→invalid_data;final_report 改 6 sheet:参数与特征/模型效果(纯表两模块零计算纯抽取,无图)/PSI/分箱排序/分布统计/score_psi,删「指标总览」长列表与「LIFT」sheet(图 4→3),本步仍零 config 键;L1 新增效果表金样本/单类月/month 缺失/oot 退化边界,全量门禁 433 例通过。
+
+进度:最终报告二轮完成(2026-12-07,feature/report-round2,squash 合回 main2-min_finish 872702d,tag V3.9):model_train_eval 新增三键 score_psi_monthly(全量行按月分组,adjacent_month/vs_first_month/vs_last_month 三基准月度 PSI 序列,等频 psi_bins 定边界,单月→空)、score_dist_plots({train,test,oot} 等宽直方图 binning.dist_plot_bins=20+gaussian_kde 100 点网格缩放至 counts 量纲,score 单一唯一值→kde null)、feature_info(读 stat_wide_merge 宽表按 features 纯抽取+最终模型 gain/rank,行按 rank 升序,特征行缺失→invalid_data);输入新增 stat_wide_merge 信封;final_report 6 sheet 更名:参数与特征/模型效果/模型稳定性/分箱排序/分布统计/入模变量信息(原 PSI sheet 更名模型稳定性并并 score_psi_monthly 三明细表,原 score_psi sheet 删除,分布统计加三张直方图+kde 组合图);modeling_agent.md/analysis_agent.md 手册同步;全量门禁 446 例通过。
+
+进度:SHAP贡献分析实现轮完成(2026-12-07,feature/shap-contrib):bayes_search 抽取 train_trial 复用函数(寻参与 SHAP 共用单 trial 训练,划分/早停/别名口径完全一致);新建 tools/shap_contrib.py(rank_trials 按 params_sort_rules 取 TOP shap_top_n=20,逐 trial 重训,booster.predict(pred_contrib=True) 精确 TreeSHAP 在 raw margin 上算 test/oot 两群体,drift_table+摘要 3 列 shap_max_drift_ratio/shap_max_drift_feature/shap_mean_share_delta+cross_trial 按 mean_share_delta 降序;oot 空/单类或 Σmean_abs_shap=0→null+warning;llm_advice 工具侧 null 占位);modeling_agent 新增 shap_contrib_analysis 步(tools 落库后读漂移表调 LLM 写回 llm_advice={text,note:"仅参考建议，不构成决策"},AGENTS 3.1 例外二,MOCK 不调 LLM),hyperparam_choose candidates 按 trial_id 纯抽取 SHAP 摘要 3 列(TOP 之外/退化→null,排序不消费 shap 列);scheduler 注册 WORKFLOW 19 步;default_config 新增 shap_top_n=20;mocks/shap_contrib.py 镜像同步(TPE_seed 确定性伪造漂移);L1 新增 18 例(share/share_delta 手算金样本、SHAP 可加性 Σcontrib+bias==raw margin 1e-6、独立重训对照、退化边界、重跑逐位一致 L3)+hyperparam SHAP 列 2 例,L2 两测试更新 19 步/19 文件,全量门禁 466 例通过。
 
 ## 四、mock 路由(已确认:保留全局开关)
 
