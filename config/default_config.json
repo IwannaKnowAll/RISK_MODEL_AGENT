@@ -131,7 +131,8 @@
     "iv_init_bins": 100,
     "iv_max_bins": 6,
     "psi_bins": 10,
-    "eval_bins": 10
+    "eval_bins": 10,
+    "dist_plot_bins": 20
   },
   "score": {
     "expn": 150,

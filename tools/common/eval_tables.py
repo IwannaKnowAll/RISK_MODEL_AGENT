@@ -4,11 +4,12 @@
 import math
 
 import numpy as np
+from scipy.stats import gaussian_kde
 from scipy.stats import skew as _skew
 
 from .artifact import BusinessError  # 相对导入:异常类身份跟随导入方命名空间(common.* / tools.common.*),跨层捕获不失配
 from common.binning import apply_bins, equal_freq_bins
-from common.metrics import auc, ks
+from common.metrics import auc, ks, psi
 
 
 def rank_trials(trials, sort_rules, top_n):
@@ -160,4 +161,49 @@ def dist_stats(y_arr, score, rules, n_bins):
     """分布统计:shape_stats 数值(round 6)+ shape/rank 标签"""
     out = {k: (round(v, 6) if isinstance(v, float) else v) for k, v in shape_stats(score, rules).items()}
     out["rank"] = rank_label(y_arr, score, n_bins)
+    return out
+
+
+def score_psi_monthly(score, months, n_bins):
+    """模型稳定性月度 PSI(裁决 2026-12-07 二轮,口径见 AGENT/modeling_agent.md「正式建模评估」):
+    全量 train+test+oot score 按 month 分组(升序);adjacent_month=上一月为 base,
+    vs_first_month=首月为 base,vs_last_month=末月为 base;base 等频 n_bins 定边界套两群体;
+    score 无空值不设 missing 箱;单月 → 三序列为空;month=被比较月"""
+    score = np.asarray(score, dtype=float)
+    months = np.asarray(months)
+    uniq = np.unique(months)  # 升序
+    order = np.argsort(months, kind="stable")
+    ms, ss = months[order], score[order]
+    starts = np.searchsorted(ms, uniq, side="left")
+    ends = np.searchsorted(ms, uniq, side="right")
+    groups = [ss[int(a):int(b)] for a, b in zip(starts, ends)]
+
+    def _pair(base, act):
+        edges = equal_freq_bins(base, n_bins)
+        k = len(edges) - 1
+        return psi(np.bincount(apply_bins(base, edges), minlength=k),
+                   np.bincount(apply_bins(act, edges), minlength=k))
+
+    n = len(uniq)
+    return {"adjacent_month": [{"month": uniq[i + 1].item(), "psi": _pair(groups[i], groups[i + 1])}
+                               for i in range(n - 1)],
+            "vs_first_month": [{"month": uniq[i].item(), "psi": _pair(groups[0], groups[i])}
+                               for i in range(1, n)],
+            "vs_last_month": [{"month": uniq[i].item(), "psi": _pair(groups[-1], groups[i])}
+                              for i in range(n - 1)]}
+
+
+def dist_plot_data(score, n_bins):
+    """score 分布图数据(裁决 2026-12-07 二轮,最终报告「分布统计」sheet 组合图数据源):
+    等宽 n_bins 箱直方图(np.histogram 口径)+ gaussian_kde 趋势线([min,max] 100 点等距网格,
+    kde_y 缩放至 counts 量纲 density×n×bin_width 供同轴展示);score 单一唯一值 → kde_x/kde_y 置 null"""
+    s = np.asarray(score, dtype=float)
+    counts, edges = np.histogram(s, bins=n_bins)
+    out = {"edges": edges.tolist(), "counts": counts.tolist(), "kde_x": None, "kde_y": None}
+    lo, hi = float(s.min()), float(s.max())
+    if hi > lo:
+        grid = np.linspace(lo, hi, 100)
+        density = gaussian_kde(s)(grid)
+        out["kde_x"] = grid.tolist()
+        out["kde_y"] = (density * len(s) * (hi - lo) / n_bins).tolist()
     return out

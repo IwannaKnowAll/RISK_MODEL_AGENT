@@ -62,7 +62,20 @@ def _results(oot=True):
             "effect_overall": _effect_row(100, 40) if oot else _effect_row(60, 27),
             "effect_monthly": [{"month": "Total", **_effect_row(200, 90)},
                                {"month": 202511, **_effect_row(100, 45)},
-                               {"month": 202512, **_effect_row(100, 45)}]}
+                               {"month": 202512, **_effect_row(100, 45)}],
+            "score_psi_monthly": {"adjacent_month": [{"month": 202512, "psi": 0.04}],
+                                  "vs_first_month": [{"month": 202512, "psi": 0.04}],
+                                  "vs_last_month": [{"month": 202511, "psi": 0.05}]},
+            "score_dist_plots": {s: ({"edges": [0.0, 1.0, 2.0], "counts": [3, 4],
+                                      "kde_x": [0.0, 1.0, 2.0], "kde_y": [1.0, 2.0, 1.0]}
+                                     if oot or s != "oot" else None)
+                                 for s in ("train", "test", "oot")},
+            "feature_info": [{"rank": 1, "feature": "f_signal", "gain": 120.5, "missing_rate": 0.1,
+                              "iv_total": 0.3, "iv_train_test": 0.28, "iv_oot": 0.25,
+                              "psi_train_test_vs_oot": 0.02, "iv_decay_rate": 0.1},
+                             {"rank": 2, "feature": "f_noise", "gain": 0.0, "missing_rate": 0.0,
+                              "iv_total": 0.01, "iv_train_test": 0.01, "iv_oot": None,
+                              "psi_train_test_vs_oot": 0.0, "iv_decay_rate": 0.0}]}
 
 
 def _sheet_names(path):
@@ -100,13 +113,13 @@ def _sheet_rows(path, idx):
 
 
 def test_xlsx_sheets_and_charts(sandbox, envelope):
-    """xlsx 生成,6 sheet 名与顺序固定;PSI/分箱排序/分布统计 3 图,模型效果/score_psi 无图"""
+    """xlsx 生成,6 sheet 名与顺序固定;模型稳定性 1 图+分箱排序 1 图+分布统计 4 图(spread+三组合图)"""
     envelope("model_train_eval", _results())
     results, _ = final_report({}, RUN)
     path = sandbox / results["xlsx_path"]
     assert path.exists()
-    assert _sheet_names(path) == SHEETS == ["参数与特征", "模型效果", "PSI", "分箱排序", "分布统计", "score_psi"]
-    assert _chart_count(path) == 3
+    assert _sheet_names(path) == SHEETS == ["参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息"]
+    assert _chart_count(path) == 6
 
 
 def test_results_summary_schema(sandbox, envelope):
@@ -121,7 +134,7 @@ def test_results_summary_schema(sandbox, envelope):
 
 
 def test_table_contents(sandbox, envelope):
-    """参数与特征/模型效果(两模块纯抽取)/PSI/score_psi 表内容与信封一致"""
+    """参数与特征/模型效果(两模块纯抽取)/模型稳定性(PSI+月度)/入模变量信息 表内容与信封一致"""
     res = _results()
     envelope("model_train_eval", res)
     final_report({}, RUN)
@@ -139,23 +152,29 @@ def test_table_contents(sandbox, envelope):
     assert list(rows[i + 1].values()) == list(res["effect_monthly"][0].keys())
     assert [rows[i + 2 + j]["A"] for j in range(3)] == ["Total", "202511", "202512"]
     assert rows[i + 2]["B"] == "200" and rows[i + 3]["B"] == "100"
-    # PSI:3 行表
+    # 模型稳定性:PSI 3 行表 + 三月度模块
     rows = _sheet_rows(path, 3)
-    assert [r["A"] for r in rows[1:]] == ["psi_train_test", "psi_train_oot", "psi_test_oot"]
+    assert [r["A"] for r in rows[1:4]] == ["psi_train_test", "psi_train_oot", "psi_test_oot"]
     assert float(rows[1]["B"]) == 0.01
-    # score_psi:单行表
+    i = next(j for j, r in enumerate(rows) if r.get("A") == "相邻月份PSI(上一月为base)")
+    assert rows[i + 1] == {"A": "month", "B": "psi"}
+    assert rows[i + 2] == {"A": "202512", "B": "0.04"}
+    assert {"A": "各月相对首月PSI(首月为base)"} in rows and {"A": "各月相对末月PSI(末月为base)"} in rows
+    # 入模变量信息:纯表 rank 升序,null 透传
     rows = _sheet_rows(path, 6)
-    assert rows[1] == {"A": "score_psi", "B": "0.015"}
+    assert rows[1]["A"] == "1" and rows[1]["B"] == "f_signal" and rows[1]["C"] == "120.5"
+    assert rows[2]["B"] == "f_noise" and rows[2]["G"] == "null"
 
 
 def test_oot_null(sandbox, envelope):
-    """oot 全 null:不崩;PSI/分布统计/score_psi 写 "null",分箱排序跳过 oot 群体;
+    """oot 全 null:不崩;PSI/分布统计写 "null",分箱排序跳过 oot 群体,分布图跳过 oot 组合图;
     模型效果纯抽取(effect_overall 退化 test 群体 fixture)"""
     envelope("model_train_eval", _results(oot=False))
     results, summary = final_report({}, RUN)
     assert summary["sheets"] == 6
     path = sandbox / results["xlsx_path"]
     assert _sheet_names(path) == SHEETS
+    assert _chart_count(path) == 5
     eff = _sheet_rows(path, 2)
     assert eff[1]["A"] == "60"
     psi = _sheet_rows(path, 3)
@@ -165,7 +184,17 @@ def test_oot_null(sandbox, envelope):
     assert [r["A"] for r in bins[1:]].count("train") == 3
     dist = _sheet_rows(path, 5)
     assert dist[3]["A"] == "oot" and all(dist[3][c] == "null" for c in "BCDEFGH")
-    assert _sheet_rows(path, 6)[1]["B"] == "null"
+    assert {"A": "oot分布图数据"} not in dist
+
+
+def test_note_after_last_data_row(sandbox, envelope):
+    """每 sheet 有数据的最后一行的下一行写口径注释(含图数据块/多模块 sheet 放全部数据之后)"""
+    envelope("model_train_eval", _results())
+    final_report({}, RUN)
+    path = sandbox / XLSX
+    for idx in range(1, 7):
+        rows = _sheet_rows(path, idx)
+        assert rows[-1]["A"].startswith("口径:")
 
 
 def _zip_members(path):

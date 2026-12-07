@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy.stats import skew as scipy_skew
+from scipy.stats import gaussian_kde
 from sklearn.metrics import roc_auc_score, roc_curve
 from sklearn.model_selection import train_test_split
 
@@ -27,7 +28,7 @@ POINTS = [0.01, 0.05, 0.1, 0.9, 0.95, 0.99]
 CHOSEN = {"num_leaves": 4, "learning_rate": 0.1, "random_state": 7}
 CFG = {
     "data": {"target_col": "target", "month_col": "month", "model_split": {"test_size": 0.3}},
-    "binning": {"eval_bins": 5, "psi_bins": 5},
+    "binning": {"eval_bins": 5, "psi_bins": 5, "dist_plot_bins": 20},
     "score": {"expn": 150, "intv": 300, "eps": 1e-6},
     "shape_rules": {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": 2},
     "search": {"num_boost_round": 30, "early_stopping_rounds": 5, "lift_points": POINTS},
@@ -54,13 +55,27 @@ def _golden_wide():
     })
 
 
-def _setup(sandbox, envelope, wide, selected=None, chosen=None):
+STAT_COLS = ["missing_rate", "iv_total", "iv_train_test", "iv_oot", "psi_train_test_vs_oot", "iv_decay_rate"]
+
+
+def _stat_wide(feats):
+    """统计量宽表金样本:逐特征确定性数值(纯抽取对照基准)"""
+    return pd.DataFrame([{"feature": f, **{c: round(0.01 * (i + 1) * (j + 1), 6)
+                                           for j, c in enumerate(STAT_COLS)}}
+                         for i, f in enumerate(feats)])
+
+
+def _setup(sandbox, envelope, wide, selected=None, chosen=None, stat_wide=None):
     """预置宽表连接(data_join)csv+信封、指标终筛(final_var_select)信封、超参挑选(hyperparam_choose)信封"""
     (sandbox / "data").mkdir(exist_ok=True)
     joined = f"data/{RUN}_joined.csv"
     wide.to_csv(sandbox / joined, index=False)
     envelope("data_join", {"wide_path": joined})
     envelope("final_var_select", {"selected": FEATS if selected is None else selected})
+    sw = _stat_wide(FEATS if selected is None else selected) if stat_wide is None else stat_wide
+    sw_path = f"data/{RUN}_stat_wide.csv"
+    sw.to_csv(sandbox / sw_path, index=False)
+    envelope("stat_wide_merge", {"wide_path": sw_path})
     envelope("hyperparam_choose", {"chosen_params": CHOSEN if chosen is None else chosen,
                                    "chosen_by": "user", "trial_id": 0, "user_confirmed": True})
     return pd.read_csv(sandbox / joined)
@@ -197,7 +212,7 @@ def test_results_shape_and_summary(sandbox, envelope):
     results, summary = model_train(CFG, RUN)
     assert set(results) == {"chosen_params", "features", "metrics", "model_path",
                             "bin_tables", "distribution_stats", "score_psi",
-                            "effect_overall", "effect_monthly"}
+                            "effect_overall", "effect_monthly", "score_psi_monthly", "score_dist_plots", "feature_info"}
     assert set(results["bin_tables"]) == {"train", "test", "oot"}
     assert set(results["distribution_stats"]) == {"train", "test", "oot"}
     assert results["chosen_params"] == CHOSEN and results["features"] == FEATS
@@ -348,6 +363,7 @@ def _assert_oot_null(results, summary, oot_rows):
     assert isinstance(results["bin_tables"]["train"], list)
     assert isinstance(results["distribution_stats"]["train"], dict)
     assert results["score_psi"] is None
+    assert results["score_dist_plots"]["oot"] is None
     assert "warning" in results
     assert summary == {"oot_auc": None, "oot_ks": None, "score_psi": None, "oot_rows": oot_rows}
 
@@ -407,6 +423,7 @@ def test_chosen_invalid(sandbox, envelope):
     lambda c: c["data"]["model_split"].pop("test_size"),
     lambda c: c["binning"].pop("eval_bins"),
     lambda c: c["binning"].pop("psi_bins"),
+    lambda c: c["binning"].pop("dist_plot_bins"),
     lambda c: c.pop("score"),
     lambda c: c["score"].pop("expn"),
     lambda c: c["score"].pop("intv"),
@@ -442,6 +459,7 @@ def test_invalid_search_params(sandbox, overrides):
     {"data": {"target_col": "target", "model_split": {"test_size": 1.2}}},
     {"binning": {"eval_bins": 0, "psi_bins": 5}},
     {"binning": {"eval_bins": 5, "psi_bins": 0}},
+    {"binning": {"eval_bins": 5, "psi_bins": 5, "dist_plot_bins": 0}},
     {"score": {"expn": 0, "intv": 300, "eps": 1e-6}},
     {"score": {"expn": True, "intv": 300, "eps": 1e-6}},
     {"score": {"expn": 150, "intv": "300", "eps": 1e-6}},
@@ -523,6 +541,7 @@ def test_cli_success(sandbox, envelope, cfg):
         "search.num_boost_round": 30, "search.early_stopping_rounds": 5,
         "search.lift_points": POINTS, "data.model_split": {"test_size": 0.3},
         "data.month_col": "month", "binning.eval_bins": 5, "binning.psi_bins": 5,
+        "binning.dist_plot_bins": 20,
         "score": CFG["score"], "shape_rules": CFG["shape_rules"]}
     assert env["results"]["model_path"] == f"models/{RUN}_model.txt"
 
@@ -593,3 +612,109 @@ def test_single_month(sandbox, envelope):
     results, summary = model_train(CFG, RUN)
     _assert_oot_null(results, summary, 0)
     assert (sandbox / results["model_path"]).exists()
+
+
+def _ref_full(wide):
+    """独立复训参照:全量 train+test+oot score 与 month(口径同 _ref_train)"""
+    booster, idx_tr, idx_te, X_base, _ = _ref_train(wide)
+    best_it = booster.best_iteration
+    is_oot = (wide["split"] == "test_data").to_numpy()
+    s_full = np.concatenate([
+        _ref_score(booster.predict(X_base.iloc[idx_tr], num_iteration=best_it)),
+        _ref_score(booster.predict(X_base.iloc[idx_te], num_iteration=best_it)),
+        _ref_score(booster.predict(wide.loc[is_oot, FEATS], num_iteration=best_it))])
+    m_base = wide.loc[~is_oot, "month"].to_numpy()
+    m_full = np.concatenate([m_base[idx_tr], m_base[idx_te], wide.loc[is_oot, "month"].to_numpy()])
+    return s_full, m_full
+
+
+def test_score_psi_monthly_golden(sandbox, envelope):
+    """月度 PSI:独立复训全量 score 逐月,base 等频 psi_bins 边界套两群体手算对照;month=被比较月"""
+    wide = _setup(sandbox, envelope, _golden_wide())
+    results, _ = model_train(CFG, RUN)
+    s_full, m_full = _ref_full(wide)
+    months = np.unique(m_full)
+    groups = {m: s_full[m_full == m] for m in months}
+
+    def ref(base, act):
+        edges = np.unique(np.quantile(base, np.linspace(0, 1, 6)))  # psi_bins=5
+        return _ref_psi(edges, base, act)
+
+    got = results["score_psi_monthly"]
+    assert [d["month"] for d in got["adjacent_month"]] == months[1:].tolist()
+    for i, d in enumerate(got["adjacent_month"]):
+        assert d["psi"] == pytest.approx(ref(groups[months[i]], groups[months[i + 1]]), abs=1e-6)
+    assert [d["month"] for d in got["vs_first_month"]] == months[1:].tolist()
+    for i, d in enumerate(got["vs_first_month"], start=1):
+        assert d["psi"] == pytest.approx(ref(groups[months[0]], groups[months[i]]), abs=1e-6)
+    assert [d["month"] for d in got["vs_last_month"]] == months[:-1].tolist()
+    for i, d in enumerate(got["vs_last_month"]):
+        assert d["psi"] == pytest.approx(ref(groups[months[-1]], groups[months[i]]), abs=1e-6)
+
+
+def test_score_dist_plots_golden(sandbox, envelope):
+    """分布图数据:三群体 np.histogram(bins=20) 与 gaussian_kde 100 点网格缩放对照"""
+    wide = _setup(sandbox, envelope, _golden_wide())
+    results, _ = model_train(CFG, RUN)
+    booster, idx_tr, idx_te, X_base, _ = _ref_train(wide)
+    best_it = booster.best_iteration
+    is_oot = (wide["split"] == "test_data").to_numpy()
+    parts = {"train": X_base.iloc[idx_tr], "test": X_base.iloc[idx_te], "oot": wide.loc[is_oot, FEATS]}
+    assert set(results["score_dist_plots"]) == {"train", "test", "oot"}
+    for s, X in parts.items():
+        score = _ref_score(booster.predict(X, num_iteration=best_it))
+        dp = results["score_dist_plots"][s]
+        counts, edges = np.histogram(score, bins=20)
+        assert dp["edges"] == pytest.approx(edges.tolist())
+        assert dp["counts"] == counts.tolist()
+        lo, hi = float(score.min()), float(score.max())
+        grid = np.linspace(lo, hi, 100)
+        ref = gaussian_kde(score)(grid) * len(score) * (hi - lo) / 20
+        assert dp["kde_x"] == pytest.approx(grid.tolist())
+        assert dp["kde_y"] == pytest.approx(ref.tolist(), abs=1e-9)
+
+
+def test_feature_info_golden(sandbox, envelope):
+    """入模变量信息:gain=独立复训 feature_importance('gain'),rank 降序名次;其余列纯抽取统计宽表"""
+    wide = _setup(sandbox, envelope, _golden_wide())
+    results, _ = model_train(CFG, RUN)
+    booster, _, _, _, _ = _ref_train(wide)
+    gains = booster.feature_importance(importance_type="gain", iteration=booster.best_iteration)
+    order = sorted(range(len(FEATS)), key=lambda i: -gains[i])
+    sw = _stat_wide(FEATS).set_index("feature")
+    info = results["feature_info"]
+    assert [r["rank"] for r in info] == list(range(1, len(FEATS) + 1))
+    assert [r["feature"] for r in info] == [FEATS[i] for i in order]
+    for r, i in zip(info, order):
+        assert r["gain"] == pytest.approx(float(gains[i]), abs=1e-9)
+        for c in STAT_COLS:
+            assert r[c] == pytest.approx(float(sw.loc[FEATS[i], c]), abs=1e-9)
+
+
+def test_feature_info_null_passthrough(sandbox, envelope):
+    """统计宽表 NaN → null 透传,不重复计算"""
+    sw = _stat_wide(FEATS)
+    sw.loc[sw["feature"] == "f_noise", "iv_oot"] = np.nan
+    _setup(sandbox, envelope, _golden_wide(), stat_wide=sw)
+    results, _ = model_train(CFG, RUN)
+    row = next(r for r in results["feature_info"] if r["feature"] == "f_noise")
+    assert row["iv_oot"] is None
+
+
+def test_feature_info_missing_row(sandbox, envelope):
+    """入模特征在统计宽表缺行 → InvalidDataError(退出码 2)"""
+    sw = _stat_wide(FEATS)
+    sw = sw[sw["feature"] != "f_noise"]
+    _setup(sandbox, envelope, _golden_wide(), stat_wide=sw)
+    with pytest.raises(InvalidDataError, match="统计量宽表"):
+        model_train(CFG, RUN)
+
+
+def test_single_month_psi_monthly_empty(sandbox, envelope):
+    """单月:score_psi_monthly 三序列为空"""
+    wide = _golden_wide()
+    wide = wide[wide["split"] == "base_data"].reset_index(drop=True)
+    wide["month"] = 202512
+    _setup(sandbox, envelope, wide)
+    results, _ = model_train(CFG, RUN)
+    assert results["score_psi_monthly"] == {"adjacent_month": [], "vs_first_month": [], "vs_last_month": []}

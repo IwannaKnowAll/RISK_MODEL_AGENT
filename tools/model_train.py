@@ -11,18 +11,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[0]))  # tools/ 入 path,
 
 import lightgbm as lgb
 import numpy as np
+import pandas as pd
 from sklearn.model_selection import train_test_split
 
 from bayes_search import ALIAS, FIXED, _need, _pos_int, _score_cfg, _shape_cfg  # 复用寻参的别名/固定参数/校验,不重复造轮子
 from common.artifact import BusinessError, InvalidDataError, cli_main, read_latest
 from common.binning import apply_bins, equal_freq_bins
-from common.eval_tables import bin_table, dist_stats, effect_monthly, effect_row, metric_cols, rank_label, shape_stats
+from common.eval_tables import (bin_table, dist_plot_data, dist_stats, effect_monthly, effect_row,
+                                metric_cols, rank_label, score_psi_monthly, shape_stats)
 from common.metrics import psi
 from common.score import calc_score
-from common.stats_io import load_wide
+from common.stats_io import load_stat_wide, load_wide
 
 STEP = "model_train_eval"
 TOOL = "tools/model_train.py"
+# 入模变量信息纯抽取列(统计量宽表,null 透传,禁止重复计算)
+INFO_COLS = ["missing_rate", "iv_total", "iv_train_test", "iv_oot", "psi_train_test_vs_oot", "iv_decay_rate"]
 
 
 def _params(cfg):
@@ -42,9 +46,12 @@ def _params(cfg):
                             "修正 run config 的 data.model_split.test_size 后重跑本步", code="invalid_param")
     eval_bins = _pos_int(_need(cfg.get("binning"), "eval_bins", "binning.eval_bins"), "binning.eval_bins")
     psi_bins = _pos_int(_need(cfg.get("binning"), "psi_bins", "binning.psi_bins"), "binning.psi_bins")
+    dist_plot_bins = _pos_int(_need(cfg.get("binning"), "dist_plot_bins", "binning.dist_plot_bins"),
+                              "binning.dist_plot_bins")
     month_col = _need(cfg.get("data"), "month_col", "data.month_col")
     return {"num_boost_round": n_rounds, "early_stopping_rounds": esr, "lift_points": points,
             "test_size": float(ts), "eval_bins": eval_bins, "psi_bins": psi_bins,
+            "dist_plot_bins": dist_plot_bins,
             "month_col": month_col, "score": _score_cfg(cfg), "shape_rules": _shape_cfg(cfg)}
 
 
@@ -151,16 +158,35 @@ def model_train(cfg, run_id):
         score_oot_full = scores.get("oot", np.empty(0, dtype=float))
     overall_row = effect_row(np.concatenate([y_te, y_oot]),
                              np.concatenate([scores["test"], score_oot_full]), p["lift_points"])
-    monthly_rows = effect_monthly(np.concatenate([y_tr, y_te, y_oot]),
-                                  np.concatenate([scores["train"], scores["test"], score_oot_full]),
-                                  np.concatenate([months_base[idx_tr], months_base[idx_te], months_all[is_oot]]),
-                                  p["lift_points"])
+    score_full = np.concatenate([scores["train"], scores["test"], score_oot_full])
+    months_full = np.concatenate([months_base[idx_tr], months_base[idx_te], months_all[is_oot]])
+    monthly_rows = effect_monthly(np.concatenate([y_tr, y_te, y_oot]), score_full, months_full, p["lift_points"])
+    # 二轮新增三键(裁决 2026-12-07,口径见 AGENT/modeling_agent.md「正式建模评估」):
+    # 月度 PSI=全量 score 逐月;分布图数据=三群体直方图+kde;入模变量信息=gain+统计宽表纯抽取
+    psi_monthly = score_psi_monthly(score_full, months_full, p["psi_bins"])
+    dist_plots = {s: dist_plot_data(v, p["dist_plot_bins"]) for s, v in scores.items()}
+    if not oot_ok:
+        dist_plots["oot"] = None
+    stat_wide = load_stat_wide(run_id).set_index("feature")
+    order = sorted(range(len(feats)), key=lambda i: -gains[i])  # gain 降序,并列稳定保持 features 顺序
+    feature_info = []
+    for rank, i in enumerate(order, start=1):
+        f = feats[i]
+        if f not in stat_wide.index:
+            raise InvalidDataError(f"入模特征 {f} 在统计量宽表缺失行",
+                                   "核对统计量宽表合并(stat_wide_merge)产物后重跑本步")
+        row = stat_wide.loc[f]
+        feature_info.append({"rank": rank, "feature": f, "gain": float(gains[i]),
+                             **{c: (None if pd.isna(row[c]) else float(row[c])) for c in INFO_COLS}})
     results = {"chosen_params": params, "features": feats, "metrics": metrics,
                "model_path": str(model_path), "bin_tables": bin_tables,
                "distribution_stats": distribution_stats, "score_psi": score_psi,
-               "effect_overall": overall_row, "effect_monthly": monthly_rows}
+               "effect_overall": overall_row, "effect_monthly": monthly_rows,
+               "score_psi_monthly": psi_monthly, "score_dist_plots": dist_plots,
+               "feature_info": feature_info}
     if not oot_ok:
-        results["warning"] = "oot 空集或标签单一类别,oot 指标/含 oot 的 PSI/bin_tables.oot/distribution_stats.oot/score_psi 置 null"
+        results["warning"] = ("oot 空集或标签单一类别,oot 指标/含 oot 的 PSI/bin_tables.oot/"
+                              "distribution_stats.oot/score_psi/score_dist_plots.oot 置 null")
     summary = {"oot_auc": metrics["oot_auc"], "oot_ks": metrics["oot_ks"],
                "score_psi": score_psi, "oot_rows": int(len(y_oot))}
     return results, summary
@@ -170,4 +196,4 @@ if __name__ == "__main__":
     cli_main(STEP, TOOL, model_train,
              param_keys=["search.num_boost_round", "search.early_stopping_rounds", "search.lift_points",
                          "data.model_split", "data.month_col", "binning.eval_bins", "binning.psi_bins",
-                         "score", "shape_rules"])
+                         "binning.dist_plot_bins", "score", "shape_rules"])

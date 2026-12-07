@@ -3,11 +3,12 @@
 # 口径见 AGENT/modeling_agent.md「score 口径」;手算金样本容差 1e-6,AUC/KS ties 与 sklearn 对照
 import numpy as np
 import pytest
+from scipy.stats import gaussian_kde
 from sklearn.metrics import roc_auc_score, roc_curve
 
 from common.artifact import BusinessError
-from common.eval_tables import (bin_table, dist_stats, effect_monthly, effect_row, lift, metric_cols,
-                                rank_label, rank_trials, shape_stats)
+from common.eval_tables import (bin_table, dist_plot_data, dist_stats, effect_monthly, effect_row, lift,
+                                metric_cols, rank_label, rank_trials, score_psi_monthly, shape_stats)
 from common.score import calc_score
 
 RULES = {"q_low": 0.1, "q_high": 0.9, "spread_min": 50, "pile_max": 0.05, "skew_max": 2}
@@ -204,3 +205,56 @@ def test_rank_trials_metric_missing_or_null():
     trials[1]["oot_ks"] = None
     with pytest.raises(BusinessError):
         rank_trials(trials, [{"metric": "oot_ks", "weight": 1.0}], 50)
+
+
+def test_score_psi_monthly_golden():
+    """手算金样本:3 月×4 样本,psi_bins=2;base 等频边界套两群体,PSI 公式逐序列手算;month=被比较月"""
+    score = np.arange(1.0, 13.0)
+    months = np.array([202511] * 4 + [202512] * 4 + [202601] * 4)
+    got = score_psi_monthly(score, months, 2)
+    g = {m: score[months == m] for m in (202511, 202512, 202601)}
+
+    def ref(base, act):
+        edges = np.quantile(base, [0.0, 0.5, 1.0])
+
+        def cnt(x):
+            codes = np.clip(np.searchsorted(edges, x, side="right") - 1, 0, len(edges) - 2)
+            return np.bincount(codes, minlength=len(edges) - 1) / len(x)
+
+        cb, ca = np.maximum(cnt(base), 1e-6), np.maximum(cnt(act), 1e-6)
+        return float(((cb - ca) * np.log(cb / ca)).sum())
+
+    assert [d["month"] for d in got["adjacent_month"]] == [202512, 202601]
+    assert got["adjacent_month"][0]["psi"] == pytest.approx(ref(g[202511], g[202512]), abs=1e-6)
+    assert got["adjacent_month"][1]["psi"] == pytest.approx(ref(g[202512], g[202601]), abs=1e-6)
+    assert [d["month"] for d in got["vs_first_month"]] == [202512, 202601]
+    assert got["vs_first_month"][1]["psi"] == pytest.approx(ref(g[202511], g[202601]), abs=1e-6)
+    assert [d["month"] for d in got["vs_last_month"]] == [202511, 202512]
+    assert got["vs_last_month"][0]["psi"] == pytest.approx(ref(g[202601], g[202511]), abs=1e-6)
+
+
+def test_score_psi_monthly_single_month():
+    """单月:三序列为空"""
+    got = score_psi_monthly(np.arange(8.0), np.full(8, 202511), 5)
+    assert got == {"adjacent_month": [], "vs_first_month": [], "vs_last_month": []}
+
+
+def test_dist_plot_data_golden():
+    """等宽直方图=np.histogram 口径;kde=gaussian_kde 100 点网格,缩放至计数量纲"""
+    s = np.array([0.0, 1.0, 1.0, 2.0, 3.0, 3.0, 3.0, 4.0])
+    got = dist_plot_data(s, 4)
+    counts, edges = np.histogram(s, bins=4)
+    assert got["edges"] == pytest.approx(edges.tolist())
+    assert got["counts"] == counts.tolist()
+    assert sum(got["counts"]) == len(s)
+    grid = np.linspace(0.0, 4.0, 100)
+    ref = gaussian_kde(s)(grid) * len(s) * (4.0 / 4)
+    assert got["kde_x"] == pytest.approx(grid.tolist())
+    assert got["kde_y"] == pytest.approx(ref.tolist(), abs=1e-9)
+
+
+def test_dist_plot_data_constant():
+    """score 单一唯一值:kde_x/kde_y 置 null,直方图正常"""
+    got = dist_plot_data(np.full(6, 300.0), 20)
+    assert got["kde_x"] is None and got["kde_y"] is None
+    assert sum(got["counts"]) == 6
