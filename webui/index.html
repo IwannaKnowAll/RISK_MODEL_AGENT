@@ -66,13 +66,13 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .preview-table th:first-child { z-index: 3; background: var(--bg-head); }
 .null-val { color: var(--muted); }
 
-/* json 树视图 */
-#json-tree { padding: 8px; font-family: Menlo, Consolas, monospace; font-size: 12px; }
-#json-tree details { padding-left: 16px; }
-#json-tree summary { cursor: pointer; }
-#json-tree .jkey { color: #8250df; }
-#json-tree .jstr { color: #0a7d32; }
-#json-tree .jnum { color: #1a66cc; }
+/* json 树视图(文件预览与详情页信封共用) */
+.json-tree { padding: 8px; font-family: Menlo, Consolas, monospace; font-size: 12px; }
+.json-tree details { padding-left: 16px; }
+.json-tree summary { cursor: pointer; }
+.json-tree .jkey { color: #8250df; }
+.json-tree .jstr { color: #0a7d32; }
+.json-tree .jnum { color: #1a66cc; }
 
 /* ============ 确认卡/失败卡(CHAT 列消息流内) ============ */
 .confirm-card { border: 1px solid var(--accent); border-radius: 6px; padding: 8px;
@@ -113,6 +113,36 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .ftype-py { background: #3572a5; } .ftype-md { background: #6a737d; }
 .ftype-xlsx { background: #1d6f42; } .ftype-txt { background: #888; }
 .ftype-other { background: #bbb; }
+
+/* ============ run 视图:任务列表/详情/画布(T7) ============ */
+.run-view-head { padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--bg);
+  position: sticky; top: 0; z-index: 2; font-weight: 600; }
+#runs-body { padding: 8px; }
+.runs-table { border-collapse: separate; border-spacing: 0; width: 100%; }
+.runs-table th, .runs-table td { border-bottom: 1px solid var(--border); padding: 4px 8px; text-align: left; }
+.runs-table th { background: var(--bg-head); position: sticky; top: 0; }
+.runs-table tbody tr { cursor: pointer; }
+.runs-table tbody tr:hover { background: var(--bg); }
+.runs-table tr.selected { background: #dce9fb; }
+.st-done { color: #2e8b57; } .st-paused { color: #e67e22; }
+.st-failed { color: var(--danger); } .st-running { color: var(--accent); }
+#detail-body { padding-bottom: 12px; }
+.step-item { border-bottom: 1px solid var(--border); padding: 4px 8px; }
+.step-item > summary { cursor: pointer; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.step-badge { font-size: 11px; padding: 0 6px; border-radius: 8px; border: 1px solid; }
+.step-agent { font-size: 11px; color: var(--muted); }
+.env-fields { padding: 4px 0 4px 16px; font-size: 12px; }
+.env-line { word-break: break-all; }
+.env-fields .json-tree { padding: 2px 0 2px 8px; }
+.env-sub { font-weight: 600; padding: 4px 0 0 16px; font-size: 12px; }
+.artifact-list { padding: 4px 0 4px 16px; font-size: 12px; }
+.artifact-link { color: var(--accent); cursor: pointer; text-decoration: underline; word-break: break-all; }
+.artifact-plain { color: var(--muted); word-break: break-all; }
+#canvas-body { padding-bottom: 12px; }
+.canvas-legend { display: flex; gap: 10px; flex-wrap: wrap; padding: 6px 8px; font-size: 12px; }
+.canvas-legend .chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+  border: 1px solid; vertical-align: -2px; margin-right: 3px; }
+#canvas-svg-wrap { overflow: auto; padding: 0 8px; }
 </style>
 </head>
 <body>
@@ -156,9 +186,9 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
         </div>
         <div id="file-preview-body"><div class="placeholder">单击右侧资源管理器中的 csv/json 文件预览</div></div>
       </div>
-      <div id="view-runs" class="view"><div class="placeholder">run 级任务列表待接入(T7)</div></div>
-      <div id="view-detail" class="view"><div class="placeholder">单 run 步骤详情待接入(T7)</div></div>
-      <div id="view-canvas" class="view"><div class="placeholder">只读工作流画布待接入(T7)</div></div>
+      <div id="view-runs" class="view"><div id="runs-body"><div class="placeholder">加载中…</div></div></div>
+      <div id="view-detail" class="view"><div id="detail-body"><div class="placeholder">加载中…</div></div></div>
+      <div id="view-canvas" class="view"><div id="canvas-body"><div class="placeholder">加载中…</div></div></div>
     </div>
   </div>
   <div id="split-2" class="splitter"></div>
@@ -180,6 +210,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 /* ============ 前端状态 store(零新增后端状态存储) ============ */
 const store = {
   runId: null,            // 当前 run(CHAT 顶部切换)
+  viewRunId: null,        // 预览框详情/画布目标 run(任务列表行点击可独立选择)
   expanded: new Set(),    // 目录树展开态:隐藏/恢复不丢
   selectedPath: null,     // 当前预览文件相对路径
   jsonView: "tree",       // json 预览视图:tree / table
@@ -314,7 +345,15 @@ function switchView(name) {
     v.classList.toggle("active", v.id === "view-" + name));
 }
 document.querySelectorAll("#preview-tabs button").forEach((b) =>
-  b.addEventListener("click", () => switchView(b.dataset.view)));
+  b.addEventListener("click", () => {
+    const v = b.dataset.view;
+    switchView(v);
+    if (v === "runs") renderRunsView();
+    else if (v === "detail" || v === "canvas") {
+      if (!store.viewRunId) store.viewRunId = store.runId;
+      if (v === "detail") renderDetail(); else renderCanvasView();
+    }
+  }));
 
 async function previewFile(path) {
   store.selectedPath = path;
@@ -394,7 +433,7 @@ function renderJsonPreview(data, body) {
     }, body);
   } else {
     const tree = document.createElement("div");
-    tree.id = "json-tree";
+    tree.className = "json-tree";
     tree.appendChild(jsonNode(data.data, null, 0));
     body.appendChild(tree);
   }
@@ -450,6 +489,7 @@ async function refreshRuns() {
     sel.appendChild(opt);
   }
   if (store.runId) sel.value = store.runId;
+  refreshRunViews(data.runs); // run 状态变化时同步刷新激活中的 run 视图
 }
 
 /* 消息渲染:用户/助手气泡 + 状态机系统行 + 错误行 */
@@ -963,6 +1003,8 @@ function openEvents(runId) {
 /* run 切换:拉展示历史恢复消息流 */
 async function switchRun(runId) {
   store.runId = runId || null;
+  store.viewRunId = runId || null; // 预览框详情/画布跟随 CHAT 切换
+  refreshRunViews();
   const box = $("chat-messages");
   box.innerHTML = "";
   setChatEnabled(false);
@@ -1065,6 +1107,363 @@ async function sendChat() {
 }
 $("chat-send").addEventListener("click", sendChat);
 $("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendChat(); });
+
+/* ============ T7:任务列表/详情页/只读画布(信封即唯一事实源,零新增状态存储) ============ */
+const STATE_META = {
+  done:           { label: "已完成",     fill: "#e6f4ea", stroke: "#2e8b57" },
+  paused:         { label: "待确认",     fill: "#fff4e5", stroke: "#e67e22" },
+  failed:         { label: "失败",       fill: "#fdecea", stroke: "#c0392b" },
+  next:           { label: "断点·待执行", fill: "#dce9fb", stroke: "#1a66cc" },
+  await_analysis: { label: "待分析",     fill: "#f3e8ff", stroke: "#8250df" },
+  todo:           { label: "未执行",     fill: "#f5f5f5", stroke: "#bbbbbb" },
+};
+/* 节点状态仅由信封字段推导,与 locate_next 同口径。优先序:已完成/待确认→失败→断点→未执行;
+   规则初筛(fst_var_select)特例:完成=统计量宽表合并(stat_wide_merge)信封 results.waterfall(s.done),
+   分析信封缺失→待分析,分析信封 user_confirmed=false→待确认 */
+function stepState(s, locate) {
+  if (s.step === "fst_var_select") {
+    if (s.done) return "done";
+    if (!s.analysis_envelope) return "await_analysis";
+    if (!s.user_confirmed) return "paused";
+  } else if (s.done) {
+    return s.decision && !s.user_confirmed ? "paused" : "done";
+  }
+  if (s.error_envelope) return "failed";
+  if (locate.state !== "done" && locate.step === s.step) return "next";
+  return "todo";
+}
+function activeView() {
+  const v = document.querySelector(".view.active");
+  return v ? v.id.slice(5) : null;
+}
+function refreshRunViews(runs) {
+  const v = activeView();
+  if (v === "runs") { if (runs) renderRunsTable(runs); else renderRunsView(); }
+  else if (v === "detail") renderDetail();
+  else if (v === "canvas") renderCanvasView();
+}
+function stateBadge(state) {
+  const m = STATE_META[state];
+  const b = document.createElement("span");
+  b.className = "step-badge";
+  b.style.color = m.stroke;
+  b.style.borderColor = m.stroke;
+  b.style.background = m.fill;
+  b.textContent = m.label;
+  return b;
+}
+function runViewHead(rid, locate) {
+  const head = document.createElement("div");
+  head.className = "run-view-head";
+  head.textContent = "run: " + rid + " · " + (locate.state === "done"
+    ? "全流程完成(done)" : "断点: " + stepLabel(locate.step) + " · " + locate.state);
+  return head;
+}
+async function fetchSteps(rid) {
+  return (await (await fetch("/api/runs/" + rid + "/steps")).json());
+}
+
+/* ---- 任务列表(run 级):GET /api/runs;行点击→详情页 ---- */
+const RUN_STATUS_CLS = { "完成": "st-done", "待确认": "st-paused", "失败": "st-failed", "进行中": "st-running" };
+async function renderRunsView() {
+  const data = await (await fetch("/api/runs")).json();
+  renderRunsTable(data.runs);
+}
+function renderRunsTable(runs) {
+  const body = $("runs-body");
+  body.innerHTML = "";
+  if (!runs.length) {
+    body.innerHTML = '<div class="placeholder">暂无 run,点击 CHAT 顶部「新建」起 run</div>';
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "runs-table";
+  const thead = document.createElement("thead");
+  const hr = document.createElement("tr");
+  for (const c of ["run_id", "当前步骤", "状态"]) {
+    const th = document.createElement("th");
+    th.textContent = c;
+    hr.appendChild(th);
+  }
+  thead.appendChild(hr);
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const r of runs) {
+    const tr = document.createElement("tr");
+    if (r.run_id === store.viewRunId) tr.classList.add("selected");
+    const tdId = document.createElement("td");
+    tdId.textContent = r.run_id;
+    const tdStep = document.createElement("td");
+    tdStep.textContent = r.current_step_label;
+    const tdSt = document.createElement("td");
+    const st = document.createElement("span");
+    st.className = RUN_STATUS_CLS[r.status] || "";
+    st.textContent = r.status;
+    tdSt.appendChild(st);
+    tr.append(tdId, tdStep, tdSt);
+    tr.addEventListener("click", () => {
+      store.viewRunId = r.run_id;
+      switchView("detail");
+      renderDetail();
+    });
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  body.appendChild(table);
+}
+
+/* ---- 详情页:步骤级信封浏览(9 字段全覆盖)+ 产物文件入口(AGENTS 2.4 注册表) ---- */
+function treeFileSet(children, set) {
+  for (const n of children) {
+    if (n.type === "dir") treeFileSet(n.children, set);
+    else set.add(n.path);
+  }
+}
+/* 信封字段:run_id/step/tool/timestamp/status 行 + params/results/summary 树 */
+function envFields(env) {
+  const wrap = document.createElement("div");
+  wrap.className = "env-fields";
+  for (const k of ["run_id", "step", "tool", "timestamp", "status"]) {
+    const d = document.createElement("div");
+    d.className = "env-line";
+    d.textContent = k + ": " + (env[k] === undefined ? "" : env[k]);
+    wrap.appendChild(d);
+  }
+  for (const k of ["params", "results", "summary"]) {
+    const det = document.createElement("details");
+    const sum = document.createElement("summary");
+    sum.textContent = k;
+    det.appendChild(sum);
+    const tree = document.createElement("div");
+    tree.className = "json-tree";
+    tree.appendChild(jsonNode(env[k] === undefined ? null : env[k], null, 0));
+    det.appendChild(tree);
+    wrap.appendChild(det);
+  }
+  return wrap;
+}
+/* 产物文件入口:信封本体 + 注册表「产物形态」列数据文件;以目录树实际存在为准 */
+function stepArtifacts(rid, s, files) {
+  const out = [];
+  const add = (p) => { if (files.has(p) && !out.includes(p)) out.push(p); };
+  if (s.envelope) add("artifacts/" + rid + "_" + s.step + ".json");
+  const errStep = s.step === "fst_var_select" ? "analysis_fst_var_select" : s.step;
+  if (s.error_envelope) add("errors/" + rid + "_" + errStep + ".json");
+  if (s.step === "fst_var_select" && s.analysis_envelope)
+    add("artifacts/" + rid + "_analysis_fst_var_select.json");
+  const fixed = {
+    pre_join_clean: ["data/" + rid + "_Y_Cleaned.csv"],
+    data_join: ["data/" + rid + "_joined.csv"],
+    stat_wide_merge: ["data/" + rid + "_stat_wide.csv"],
+    model_save: ["models/" + rid + "_model.txt"],
+    final_report: ["reports/" + rid + "_final_report.xlsx"],
+  }[s.step] || [];
+  for (const p of fixed) add(p);
+  if (s.step === "pre_join_clean") // 逐 X 文件:file_key 不定,按前缀扫描
+    for (const p of files) if (p.startsWith("data/" + rid + "_X_Cleaned")) add(p);
+  return out;
+}
+function stepDetailItem(rid, s, locate, files) {
+  const state = stepState(s, locate);
+  const det = document.createElement("details");
+  det.className = "step-item";
+  det.open = state !== "done" && state !== "todo"; // 异常/断点步默认展开
+  const sum = document.createElement("summary");
+  const name = document.createElement("span");
+  name.textContent = s.label;
+  sum.append(name, stateBadge(state));
+  const agent = document.createElement("span");
+  agent.className = "step-agent";
+  agent.textContent = s.agent + (s.decision ? " · 决策点" : "");
+  sum.appendChild(agent);
+  det.appendChild(sum);
+  const sub = (text) => {
+    const d = document.createElement("div");
+    d.className = "env-sub";
+    d.textContent = text;
+    return d;
+  };
+  const note = (text) => {
+    const d = document.createElement("div");
+    d.className = "env-fields";
+    d.textContent = text;
+    return d;
+  };
+  if (s.step === "fst_var_select") {
+    det.appendChild(note("无自身信封:完成判定=统计量宽表合并(stat_wide_merge)信封 results.waterfall;决策门=初筛前置分析(analysis_fst_var_select)信封 user_confirmed"));
+    if (s.analysis_envelope) {
+      det.appendChild(sub("初筛前置分析(analysis_fst_var_select)信封 · user_confirmed: " + s.user_confirmed));
+      det.appendChild(envFields(s.analysis_envelope));
+    } else {
+      det.appendChild(note("分析信封缺失(待分析)"));
+    }
+  } else if (s.envelope) {
+    det.appendChild(envFields(s.envelope));
+    if (s.decision) det.appendChild(note("user_confirmed: " + s.user_confirmed));
+  } else {
+    det.appendChild(note("无 success 信封"));
+  }
+  if (s.error_envelope) {
+    det.appendChild(sub("失败信封(errors/)"));
+    const e = s.error_envelope.error || {};
+    const d = document.createElement("div");
+    d.className = "fail-detail";
+    d.style.paddingLeft = "16px";
+    d.textContent = "code: " + (e.code || "") + " / message: " + (e.message || "");
+    det.appendChild(d);
+    if (e.hint) {
+      const h = document.createElement("div");
+      h.className = "fail-detail hint";
+      h.style.paddingLeft = "16px";
+      h.textContent = "hint: " + e.hint;
+      det.appendChild(h);
+    }
+    det.appendChild(envFields(s.error_envelope));
+  }
+  const paths = stepArtifacts(rid, s, files);
+  if (paths.length) {
+    const box = document.createElement("div");
+    box.className = "artifact-list";
+    box.appendChild(document.createTextNode("产物文件:"));
+    for (const p of paths) {
+      const line = document.createElement("div");
+      if (/\.(csv|json)$/.test(p)) {
+        const a = document.createElement("span");
+        a.className = "artifact-link";
+        a.textContent = p;
+        a.addEventListener("click", () => previewFile(p)); // 联动文件预览
+        line.appendChild(a);
+      } else {
+        const a = document.createElement("span");
+        a.className = "artifact-plain";
+        a.textContent = p + "(非可预览类型,仅路径)";
+        line.appendChild(a);
+      }
+      box.appendChild(line);
+    }
+    det.appendChild(box);
+  }
+  return det;
+}
+async function renderDetail() {
+  const rid = store.viewRunId;
+  const body = $("detail-body");
+  if (!rid) {
+    body.innerHTML = '<div class="placeholder">请先在任务列表选择 run(或在 CHAT 顶部切换 run)</div>';
+    return;
+  }
+  body.innerHTML = '<div class="placeholder">加载中…</div>';
+  const st = await fetchSteps(rid);
+  const tree = await (await fetch("/api/fs/tree")).json();
+  const files = new Set();
+  treeFileSet(tree.children, files);
+  body.innerHTML = "";
+  body.appendChild(runViewHead(rid, st.locate));
+  for (const s of st.steps) body.appendChild(stepDetailItem(rid, s, st.locate, files));
+}
+
+/* ---- 只读画布:原生 SVG,19 节点蛇形布局,注册表序连线;状态由信封唯一推导 ---- */
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  return el;
+}
+function buildCanvasSvg(st) {
+  const cols = 4, nw = 200, nh = 60, gx = 28, gy = 40;
+  const n = st.steps.length;
+  const rows = Math.ceil(n / cols);
+  const W = gx * 2 + cols * nw + (cols - 1) * gx;
+  const H = gy * 2 + rows * nh + (rows - 1) * gy;
+  const svg = svgEl("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H });
+  const defs = svgEl("defs", {});
+  const marker = svgEl("marker", { id: "wf-arrow", viewBox: "0 0 10 10", refX: 9, refY: 5,
+    markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" });
+  marker.appendChild(svgEl("path", { d: "M0,0 L10,5 L0,10 z", fill: "#999" }));
+  defs.appendChild(marker);
+  svg.appendChild(defs);
+  /* 蛇形:偶数行左→右,奇数行右→左;行尾垂直折返 */
+  const pos = st.steps.map((s, i) => {
+    const row = Math.floor(i / cols), c = i % cols;
+    const col = row % 2 === 0 ? c : cols - 1 - c;
+    return { x: gx + col * (nw + gx), y: gy + row * (nh + gy) };
+  });
+  for (let i = 0; i < n - 1; i++) {
+    const a = pos[i], b = pos[i + 1];
+    let line;
+    if (a.y === b.y) {
+      const dir = b.x > a.x ? 1 : -1;
+      line = svgEl("line", { x1: a.x + (dir > 0 ? nw : 0), y1: a.y + nh / 2,
+        x2: b.x + (dir > 0 ? 0 : nw), y2: b.y + nh / 2,
+        stroke: "#999", "marker-end": "url(#wf-arrow)" });
+    } else {
+      line = svgEl("line", { x1: a.x + nw / 2, y1: a.y + nh,
+        x2: b.x + nw / 2, y2: b.y, stroke: "#999", "marker-end": "url(#wf-arrow)" });
+    }
+    svg.appendChild(line);
+  }
+  st.steps.forEach((s, i) => {
+    const state = stepState(s, st.locate);
+    const m = STATE_META[state];
+    const p = pos[i];
+    const g = svgEl("g", {});
+    const rectAttrs = { x: p.x, y: p.y, width: nw, height: nh, rx: 6,
+      fill: m.fill, stroke: m.stroke, "stroke-width": state === "next" ? 2.5 : 1.2 };
+    if (state === "next") rectAttrs["stroke-dasharray"] = "6 3"; // 断点高亮
+    g.appendChild(svgEl("rect", rectAttrs));
+    const cn = svgEl("text", { x: p.x + nw / 2, y: p.y + 20, "text-anchor": "middle",
+      "font-size": 13, "font-weight": 600, fill: "#333" });
+    cn.textContent = STEP_CN[s.step] || s.step;
+    const en = svgEl("text", { x: p.x + nw / 2, y: p.y + 36, "text-anchor": "middle",
+      "font-size": 10, fill: "#666" });
+    en.textContent = "(" + s.step + ")";
+    const stt = svgEl("text", { x: p.x + nw / 2, y: p.y + 51, "text-anchor": "middle",
+      "font-size": 10, fill: m.stroke });
+    stt.textContent = m.label;
+    g.append(cn, en, stt);
+    if (s.decision) {
+      const d = svgEl("text", { x: p.x + nw - 6, y: p.y + 12, "text-anchor": "end",
+        "font-size": 9, fill: m.stroke });
+      d.textContent = "决策";
+      g.appendChild(d);
+    }
+    const title = svgEl("title", {});
+    title.textContent = s.label + " · " + m.label + " · " + s.agent;
+    g.appendChild(title);
+    svg.appendChild(g);
+  });
+  const wrap = document.createElement("div");
+  wrap.id = "canvas-svg-wrap";
+  wrap.appendChild(svg);
+  return wrap;
+}
+async function renderCanvasView() {
+  const rid = store.viewRunId;
+  const body = $("canvas-body");
+  if (!rid) {
+    body.innerHTML = '<div class="placeholder">请先在任务列表选择 run(或在 CHAT 顶部切换 run)</div>';
+    return;
+  }
+  body.innerHTML = '<div class="placeholder">加载中…</div>';
+  const st = await fetchSteps(rid);
+  body.innerHTML = "";
+  body.appendChild(runViewHead(rid, st.locate));
+  const legend = document.createElement("div");
+  legend.className = "canvas-legend";
+  for (const key of ["done", "paused", "failed", "next", "await_analysis", "todo"]) {
+    const m = STATE_META[key];
+    const item = document.createElement("span");
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    chip.style.background = m.fill;
+    chip.style.borderColor = m.stroke;
+    item.appendChild(chip);
+    item.appendChild(document.createTextNode(m.label));
+    legend.appendChild(item);
+  }
+  body.appendChild(legend);
+  body.appendChild(buildCanvasSvg(st));
+}
 
 /* ============ 初始化 ============ */
 initWidths();
