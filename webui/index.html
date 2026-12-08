@@ -74,6 +74,19 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .json-tree .jstr { color: #0a7d32; }
 .json-tree .jnum { color: #1a66cc; }
 
+/* 全文预览:等宽 pre,内容超框由 .view overflow:auto 双向滚动 */
+.text-preview { font-family: Menlo, Consolas, monospace; font-size: 12px; padding: 8px; white-space: pre; }
+
+/* 详情页用户命令模板:占位符加粗高亮,标题行右侧复制按钮 */
+.param-tpl { margin: 4px 0 4px 16px; border: 1px solid var(--border); border-radius: 4px;
+  padding: 6px 8px; background: var(--bg); }
+.param-tpl-head { display: flex; align-items: center; gap: 6px; font-weight: 600;
+  font-size: 12px; margin-bottom: 4px; }
+.param-tpl pre { font-family: Menlo, Consolas, monospace; font-size: 12px;
+  white-space: pre-wrap; word-break: break-all; }
+.tpl-ph { color: var(--accent); }
+.param-guide { font-size: 12px; color: var(--muted); white-space: pre-wrap; margin-top: 4px; }
+
 /* ============ 确认卡/失败卡(CHAT 列消息流内) ============ */
 .confirm-card { border: 1px solid var(--accent); border-radius: 6px; padding: 8px;
   margin: 8px 0; background: #fff; }
@@ -137,7 +150,6 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .env-sub { font-weight: 600; padding: 4px 0 0 16px; font-size: 12px; }
 .artifact-list { padding: 4px 0 4px 16px; font-size: 12px; }
 .artifact-link { color: var(--accent); cursor: pointer; text-decoration: underline; word-break: break-all; }
-.artifact-plain { color: var(--muted); word-break: break-all; }
 #canvas-body { padding-bottom: 12px; }
 .canvas-legend { display: flex; gap: 10px; flex-wrap: wrap; padding: 6px 8px; font-size: 12px; }
 .canvas-legend .chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px;
@@ -154,6 +166,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
       <select id="run-select" title="run 切换入口"></select>
       <button id="run-new" title="起新 run(复制 default_config)">新建</button>
       <button id="run-rollback" title="回退至步骤断点(目标步及下游信封作废)" disabled>回退</button>
+      <button id="run-delete" title="删除该 run 全部中间过程与最终结果(不可恢复)" disabled>删除</button>
     </div>
     <div id="chat-messages" class="col-body">
       <div class="placeholder">选择或新建 run 开始对话</div>
@@ -184,7 +197,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
           <span class="spacer"></span>
           <button id="json-view-toggle" hidden>切换表格视图</button>
         </div>
-        <div id="file-preview-body"><div class="placeholder">单击右侧资源管理器中的 csv/json 文件预览</div></div>
+        <div id="file-preview-body"><div class="placeholder">单击右侧资源管理器中的文件预览</div></div>
       </div>
       <div id="view-runs" class="view"><div id="runs-body"><div class="placeholder">加载中…</div></div></div>
       <div id="view-detail" class="view"><div id="detail-body"><div class="placeholder">加载中…</div></div></div>
@@ -337,7 +350,7 @@ async function refreshTree() {
 }
 $("tree-refresh").addEventListener("click", refreshTree);
 
-/* ============ 文件预览(后端截断:csv 前 5 行;json 整棵,树/表格切换) ============ */
+/* ============ 文件预览(csv/xlsx 前 5 行;json 整棵,树/表格切换;其余 utf-8 全文滚动) ============ */
 function switchView(name) {
   document.querySelectorAll("#preview-tabs button").forEach((b) =>
     b.classList.toggle("active", b.dataset.view === name));
@@ -379,6 +392,13 @@ async function previewFile(path) {
   if (data.kind === "table") {
     $("json-view-toggle").hidden = true;
     renderCsvTable(data, body);
+  } else if (data.kind === "text") {
+    $("json-view-toggle").hidden = true;
+    body.innerHTML = "";
+    const pre = document.createElement("pre");
+    pre.className = "text-preview";
+    pre.textContent = data.text;
+    body.appendChild(pre);
   } else {
     renderJsonPreview(data, body);
   }
@@ -541,6 +561,19 @@ const STEP_CN = {
   analysis_fst_var_select: "初筛前置分析",
 };
 const stepLabel = (s) => (STEP_CN[s] || s) + "(" + s + ")";
+/* 用户命令模板入参引导:固定句+逐键说明;键与 server PARAM_TEMPLATES 同源,改则同改 */
+const PARAM_GUIDE_INTRO = "将入参填入模板后发送至对话框(JSON 对象视为入参登记);各键说明:";
+const PARAM_GUIDE = {
+  data_peek: ["input:必填。待窥探文件实际路径,一次一文件;多文件分别发送"],
+  column_role_infer: [
+    "data_y:首调必填。标签文件 file_key(数据窥探信封登记)",
+    "可选键:mode=manual 走人工指定通路(默认 auto);data_x=指标文件 file_key 列表(默认窥探信封其余文件)",
+  ],
+  data_join: [
+    "precheck:可选,默认 false;true 只做快速预检",
+    "force:可选,默认 false;true 跳过预检正式连接,须用户对话明确继续",
+  ],
+};
 const ROLES = ["test_id", "id_number", "ds", "mobile", "target", "month", "feature", "exclude"];
 const JOIN_KEYS = ["not_key", "x_join_x", "y_join_x", "x_join_x+y_join_x"];
 const CANONICAL_ID = ["test_id", "id_number", "mobile", "ds"]; // 新列名锁定角色值
@@ -932,6 +965,57 @@ async function renderRollbackCard() {
 }
 $("run-rollback").addEventListener("click", renderRollbackCard);
 
+/* ============ run 删除:预清单确认卡→执行;成功回空态,取消零变动 ============ */
+async function renderDeleteCard() {
+  if (!store.runId || activeCard("delete")) return;
+  const rid = store.runId;
+  const card = cardShell("delete", "删除 run:" + rid + "(不可恢复)", true);
+  const list = document.createElement("div");
+  list.className = "fail-detail";
+  list.style.whiteSpace = "pre-wrap";
+  list.textContent = "正在获取将删除文件清单…";
+  card.appendChild(list);
+  const row = document.createElement("div");
+  row.className = "cc-actions";
+  const ok = document.createElement("button");
+  ok.textContent = "确认删除";
+  ok.disabled = true;
+  const cancel = document.createElement("button");
+  cancel.textContent = "取消";
+  cancel.addEventListener("click", () => {
+    disableCard(card);
+    addLine("已取消删除,零变动", "msg-system");
+  });
+  const hint = document.createElement("span");
+  hint.className = "cc-hint";
+  hint.textContent = "删除该 run 全部产物与 run 级 config";
+  row.append(ok, cancel, hint);
+  card.appendChild(row);
+  const resp = await fetch("/api/runs/" + rid + "/delete");
+  if (!resp.ok) {
+    const e = await resp.json();
+    list.textContent = "预清单获取失败:" + (e.detail || resp.status);
+    return;
+  }
+  const plan = await resp.json();
+  list.textContent = ["将删除文件:"].concat(plan.will_delete.length ? plan.will_delete : ["(无)"]).join("\n");
+  ok.disabled = false;
+  ok.addEventListener("click", async () => {
+    const r = await fetch("/api/runs/" + rid + "/delete", { method: "POST" });
+    if (!r.ok) {
+      const e = await r.json();
+      addLine("删除失败:" + (e.detail || r.status), "msg-error");
+      return;
+    }
+    disableCard(card);
+    await refreshRuns();
+    await switchRun(null); // 回空态(消息流清空)
+    refreshTree();
+    addLine("已删除 run:" + rid + "(产物与 config 已清除)", "msg-system");
+  });
+}
+$("run-delete").addEventListener("click", renderDeleteCard);
+
 /* ============ 过程事件 SSE(/events):事件→UI 映射,断线 EventSource 自动重连+Last-Event-ID 补发 ============ */
 let es = null;
 const lastEventIds = {}; // run_id → 已收最大事件 id(切换回补发)
@@ -1009,6 +1093,7 @@ async function switchRun(runId) {
   box.innerHTML = "";
   setChatEnabled(false);
   $("run-rollback").disabled = !runId;
+  $("run-delete").disabled = !runId;
   openEvents(runId);
   if (!runId) {
     box.innerHTML = '<div class="placeholder">选择或新建 run 开始对话</div>';
@@ -1327,19 +1412,53 @@ function stepDetailItem(rid, s, locate, files) {
     box.appendChild(document.createTextNode("产物文件:"));
     for (const p of paths) {
       const line = document.createElement("div");
-      if (/\.(csv|json)$/.test(p)) {
-        const a = document.createElement("span");
-        a.className = "artifact-link";
-        a.textContent = p;
-        a.addEventListener("click", () => previewFile(p)); // 联动文件预览
-        line.appendChild(a);
-      } else {
-        const a = document.createElement("span");
-        a.className = "artifact-plain";
-        a.textContent = p + "(非可预览类型,仅路径)";
-        line.appendChild(a);
-      }
+      const a = document.createElement("span");
+      a.className = "artifact-link";
+      a.textContent = p;
+      a.addEventListener("click", () => previewFile(p)); // 联动文件预览(所有类型均可预览)
+      line.appendChild(a);
       box.appendChild(line);
+    }
+    det.appendChild(box);
+  }
+  if (s.param_template) {
+    const box = document.createElement("div");
+    box.className = "param-tpl";
+    const head = document.createElement("div");
+    head.className = "param-tpl-head";
+    const title = document.createElement("span");
+    title.textContent = "用户命令模板";
+    const spacer = document.createElement("span");
+    spacer.className = "spacer";
+    const copy = document.createElement("button");
+    copy.textContent = "复制";
+    copy.title = "将模板填入对话框,替换入参后发送";
+    const tplText = JSON.stringify(s.param_template, null, 2);
+    copy.addEventListener("click", () => {
+      const inp = $("chat-input");
+      inp.value = tplText; // 覆盖写入对话框,不自动发送
+      inp.focus();
+    });
+    head.append(title, spacer, copy);
+    box.appendChild(head);
+    const pre = document.createElement("pre");
+    for (const part of tplText.split(/(<[^>]*>)/)) {
+      if (/^<[^>]*>$/.test(part)) {
+        const b = document.createElement("b"); // 占位符加粗高亮
+        b.className = "tpl-ph";
+        b.textContent = part;
+        pre.appendChild(b);
+      } else {
+        pre.appendChild(document.createTextNode(part));
+      }
+    }
+    box.appendChild(pre);
+    const guide = PARAM_GUIDE[s.step];
+    if (guide) {
+      const g = document.createElement("div");
+      g.className = "param-guide";
+      g.textContent = [PARAM_GUIDE_INTRO].concat(guide).join("\n");
+      box.appendChild(g);
     }
     det.appendChild(box);
   }

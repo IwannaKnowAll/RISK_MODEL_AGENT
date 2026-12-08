@@ -60,6 +60,14 @@ def step_label(step):
 
 _STEP_ORDER = [s["step"] for s in WORKFLOW]  # 注册表序(回退锚/作废范围推导用)
 
+# 用户命令模板注册表:仅收需要入参的步骤,键结构与 agents/preprocess_agent.py parameters 同源,改则同改
+# <占位符> 由用户填写;其余步骤无入参模板(None)
+PARAM_TEMPLATES = {
+    "data_peek": {"data_peek": {"input": "<待窥探文件路径>"}},
+    "column_role_infer": {"column_role_infer": {"data_y": "<标签文件 file_key>"}},
+    "data_join": {"data_join": {"precheck": False, "force": False}},
+}
+
 
 def _turn_anchor(state):
     """对话轮步骤锚:该轮 executed 与 locate 步的最大注册表序;done=末步;无步可锚 None"""
@@ -156,6 +164,7 @@ def run_steps(run_id: str):
             "done": _step_done(run_id, step),
             "envelope": _read_envelope(run_id, step),
             "error_envelope": _read_error_envelope(run_id, step),
+            "param_template": PARAM_TEMPLATES.get(step),
         }
         if step == "fst_var_select":
             # 无自身信封:waterfall 在统计量宽表合并(stat_wide_merge)信封,门控在分析信封
@@ -648,6 +657,51 @@ def rollback(run_id: str, step: str = Body(..., embed=True)):
             "deleted": will_delete, "modified": will_modify, "locate": locate_next(run_id)}
 
 
+#============== run 删除(整 run 中间过程与最终结果,预清单→确认→执行,与回退同构) ===============
+
+DELETE_DIRS = ("artifacts", "errors", "data", "models", "reports")
+
+
+def _delete_plan(run_id):
+    """删除范围:五产物目录 {run_id}_* 文件 + run 级 config,返回相对路径清单"""
+    files = []
+    for d in DELETE_DIRS:
+        p = ROOT / d
+        if p.exists():
+            files.extend(str(f.relative_to(ROOT)) for f in sorted(p.glob(f"{run_id}_*")) if f.is_file())
+    cfg = ROOT / "config" / "runs" / f"{run_id}.json"
+    if cfg.exists():
+        files.append(str(cfg.relative_to(ROOT)))
+    return files
+
+
+@app.get("/api/runs/{run_id}/delete")
+def delete_preview(run_id: str):
+    """删除预清单(只读):将删文件路径列表,交用户确认后 POST 执行"""
+    _check_run_id(run_id)
+    _load_run_config(run_id)
+    return {"run_id": run_id, "will_delete": _delete_plan(run_id)}
+
+
+@app.post("/api/runs/{run_id}/delete")
+def delete_run(run_id: str):
+    """执行删除:删该 run 全部产物与 run 级 config,会话内存一并清除;不可恢复"""
+    _check_run_id(run_id)
+    _load_run_config(run_id)
+    sess = _get_session(run_id)
+    if not sess.lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")
+    try:
+        will_delete = _delete_plan(run_id)
+        for rel in will_delete:
+            (ROOT / rel).unlink()
+        with _sessions_lock:
+            _sessions.pop(run_id, None)
+    finally:
+        sess.lock.release()
+    return {"run_id": run_id, "status": "deleted", "deleted": will_delete}
+
+
 #============== 资源管理器与文件预览 ===============
 
 EXCLUDE_DIRS = {".git", "__pycache__", ".pytest_cache"}  # 目录树排除非内容目录
@@ -685,13 +739,16 @@ def _safe_path(rel_path: str):
 
 @app.get("/api/fs/preview")
 def fs_preview(path: str):
-    """文件预览(后端截断):csv 前 5 行表格(utf-8/逗号,空单元格→null);
-    json 信封整棵返回,前端树视图/表格切换;其余类型不支持预览"""
+    """文件预览:csv/xlsx 表头+前 5 行表格(utf-8/逗号,空单元格→null);
+    json 信封整棵返回,前端树视图/表格切换;其余类型 utf-8 全文 text,前端滚动展示"""
     p = _safe_path(path)
     suffix = p.suffix.lower()
-    if suffix == ".csv":
+    if suffix in (".csv", ".xlsx"):
         try:
-            df = pd.read_csv(p, nrows=5, encoding="utf-8")
+            if suffix == ".csv":
+                df = pd.read_csv(p, nrows=5, encoding="utf-8")
+            else:
+                df = pd.read_excel(p, nrows=5)
         except pd.errors.EmptyDataError:
             raise HTTPException(status_code=400, detail=f"CSV 文件为空(无表头):{path}")
         # to_json 统一处理 numpy 类型与 NaN→null,行数=min(5, 数据行数)
@@ -699,7 +756,11 @@ def fs_preview(path: str):
         return {"kind": "table", "name": p.name, "columns": [str(c) for c in df.columns], "rows": rows}
     if suffix == ".json":
         return {"kind": "json", "name": p.name, "data": json.loads(p.read_text(encoding="utf-8"))}
-    raise HTTPException(status_code=400, detail=f"不支持预览的文件类型:{suffix}(仅 csv/json)")
+    try:
+        text = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail=f"非 utf-8 文本,无法预览:{path}")
+    return {"kind": "text", "name": p.name, "text": text}
 
 
 #============== 入口 ===============

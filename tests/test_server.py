@@ -385,3 +385,119 @@ def test_turn_anchor():
     assert server._turn_anchor(st) == steps.index("fst_var_select")
     assert server._turn_anchor({"state": "done", "executed": []}) == len(steps) - 1
     assert server._turn_anchor({"state": "pending", "step": "data_peek", "executed": []}) == 0
+
+
+#============== T7:文件预览扩展(xlsx 前5行 + 其余 utf-8 全文 text) ===============
+
+def test_preview_text_full(client, tmp_path):
+    """py/md/txt 全文返回 kind=text,内容逐字一致(含中文与多行)"""
+    content = "# 标题\nprint('你好')\n\n末行"
+    for name in ("a.py", "b.md", "c.txt"):
+        (tmp_path / name).write_text(content, encoding="utf-8")
+        resp = client.get("/api/fs/preview", params={"path": name})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["kind"] == "text" and data["name"] == name
+        assert data["text"] == content
+
+
+def test_preview_xlsx_first5(client, tmp_path):
+    """xlsx 表头+前 5 行,kind=table(与 csv 同构)"""
+    import pandas as pd
+    df = pd.DataFrame({"a": range(10), "b": [f"v{i}" for i in range(10)]})
+    df.to_excel(tmp_path / "t.xlsx", index=False, engine="xlsxwriter")
+    resp = client.get("/api/fs/preview", params={"path": "t.xlsx"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["kind"] == "table" and data["columns"] == ["a", "b"]
+    assert data["rows"] == [[i, f"v{i}"] for i in range(5)]
+
+
+def test_preview_non_utf8_400(client, tmp_path):
+    """非 utf-8 字节文件 → 400,提示无法预览"""
+    (tmp_path / "bin.txt").write_bytes(b"\xff\xfe\x00\x81")
+    resp = client.get("/api/fs/preview", params={"path": "bin.txt"})
+    assert resp.status_code == 400 and "utf-8" in resp.json()["detail"]
+
+
+#============== T8:run 删除(预清单→确认→执行,五目录+config,会话联删) ===============
+
+def _mk_run_files(tmp_path, rid):
+    """五产物目录各落一个 {rid}_* 文件;返回相对路径集合(config 由起 run 已建)"""
+    rels = set()
+    for d, name in (("artifacts", f"{rid}_data_peek.json"), ("errors", f"{rid}_psi_stats.json"),
+                    ("data", f"{rid}_joined.csv"), ("models", f"{rid}_model.txt"),
+                    ("reports", f"{rid}_final_report.xlsx")):
+        (tmp_path / d).mkdir(exist_ok=True)
+        (tmp_path / d / name).write_text("x", encoding="utf-8")
+        rels.add(f"{d}/{name}")
+    rels.add(f"config/runs/{rid}.json")
+    return rels
+
+
+def test_delete_plan_matches_exec(client, tmp_path):
+    """GET 预清单=POST 实删 deleted;五目录+config 零残留"""
+    rid = client.post("/api/runs").json()["run_id"]
+    rels = _mk_run_files(tmp_path, rid)
+    plan = client.get(f"/api/runs/{rid}/delete")
+    assert plan.status_code == 200
+    assert set(plan.json()["will_delete"]) == rels
+    resp = client.post(f"/api/runs/{rid}/delete")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "deleted" and set(body["deleted"]) == rels
+    for rel in rels:
+        assert not (tmp_path / rel).exists()
+
+
+def test_delete_isolated_and_session_pop(client, tmp_path):
+    """他 run 文件零变动;会话内存联删(_sessions pop)。
+    他 run 手工落 config 构造:new_run_id 秒级精度,同秒两次起 run 会撞号,测试不依赖时钟"""
+    rid = client.post("/api/runs").json()["run_id"]
+    other = "20990101_000001"
+    shutil.copyfile(tmp_path / "config" / "default_config.json",
+                    tmp_path / "config" / "runs" / f"{other}.json")
+    _mk_run_files(tmp_path, rid)
+    other_rels = _mk_run_files(tmp_path, other)
+    server._get_session(rid)
+    assert rid in server._sessions
+    assert client.post(f"/api/runs/{rid}/delete").status_code == 200
+    assert rid not in server._sessions
+    for rel in other_rels:
+        assert (tmp_path / rel).exists()
+
+
+def test_delete_busy_409(client, tmp_path):
+    """run 忙(锁被占)→ 409,文件零删除"""
+    rid = client.post("/api/runs").json()["run_id"]
+    rels = _mk_run_files(tmp_path, rid)
+    sess = server._get_session(rid)
+    sess.lock.acquire()
+    try:
+        assert client.post(f"/api/runs/{rid}/delete").status_code == 409
+    finally:
+        sess.lock.release()
+    for rel in rels:
+        assert (tmp_path / rel).exists()
+
+
+def test_delete_gates(client):
+    """门控:非法 run_id 400;config 缺失 404(GET/POST 同口径)"""
+    assert client.get("/api/runs/bad_id/delete").status_code == 400
+    assert client.post("/api/runs/bad_id/delete").status_code == 400
+    assert client.get("/api/runs/20990101_000000/delete").status_code == 404
+    assert client.post("/api/runs/20990101_000000/delete").status_code == 404
+
+
+#============== T9:详情用户命令模板(param_template) ===============
+
+def test_param_template_only_three_steps(client):
+    """/steps 中 param_template 恰 data_peek/column_role_infer/data_join 三步非空,其余 null"""
+    rid = client.post("/api/runs").json()["run_id"]
+    steps = client.get(f"/api/runs/{rid}/steps").json()["steps"]
+    non_null = {s["step"]: s["param_template"] for s in steps if s["param_template"] is not None}
+    assert set(non_null) == {"data_peek", "column_role_infer", "data_join"}
+    assert non_null["data_peek"] == {"data_peek": {"input": "<待窥探文件路径>"}}
+    assert non_null["column_role_infer"] == {"column_role_infer": {"data_y": "<标签文件 file_key>"}}
+    assert non_null["data_join"] == {"data_join": {"precheck": False, "force": False}}
+    assert len(steps) == 19
