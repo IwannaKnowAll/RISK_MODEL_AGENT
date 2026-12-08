@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 # tests/test_scheduler.py — scheduler 调度层单测:定位/决策暂停恢复/fst_var_select 特判/推进停止/入口一致性
+import json
 from pathlib import Path
 
 from agents import scheduler
@@ -113,8 +114,9 @@ def test_dispatch_gate_blocks_decision_step(envelope, cfg):
     assert r["state"] == "stopped" and r["step"] == "column_role_infer"
 
 
-def test_dispatch_gate_fst_exempt(envelope, cfg):
-    """fst_var_select 全程豁免:前置分析已确认,未放行 advance 仍直调初筛(非 await_dispatch)"""
+def test_dispatch_gate_fst_route(envelope, cfg):
+    """fst_var_select 前置分析路由同受全步骤调度门:未放行 → await_dispatch;
+    放行后执行初筛(无真实数据业务失败,证明门已放行)"""
     cfg()
     for step in ("data_peek", "column_role_infer", "pre_join_clean", "data_join",
                  "missing_single_stats", "iv_decay_stats", "psi_stats"):
@@ -122,7 +124,62 @@ def test_dispatch_gate_fst_exempt(envelope, cfg):
     envelope("stat_wide_merge", {})
     envelope("analysis_fst_var_select", {"user_confirmed": True})
     r = advance(RUN)
+    assert r["state"] == "await_dispatch" and r["step"] == "fst_var_select" and r["executed"] == []
+    r = advance(RUN, dispatch_approved=True)
     assert r["state"] == "stopped" and r["step"] == "fst_var_select"
+
+
+def _write_csv(sandbox, name, text="a,b\n1,2\n3,4\n"):
+    """沙箱合成 csv(AGENTS 8.2),返回相对路径供 data_peek 入参"""
+    d = sandbox / "data"
+    d.mkdir(exist_ok=True)
+    (d / name).write_text(text, encoding="utf-8")
+    return f"data/{name}"
+
+
+def test_dispatch_gate_blocks_non_decision_step(sandbox, cfg):
+    """重现缺陷:data_peek 为非决策步,未放行也须停(await_dispatch),不得自动流转执行"""
+    cfg()
+    inp = _write_csv(sandbox, "a.csv")
+    r = advance(RUN, step_params={"data_peek": {"input": inp}})
+    assert r["state"] == "await_dispatch" and r["step"] == "data_peek"
+    assert r["executed"] == []
+    assert not Path("artifacts", f"{RUN}_data_peek.json").exists()
+
+
+def test_advance_single_step_stops_after_success(sandbox, cfg):
+    """单步语义:放行后仅执行数据窥探(data_peek)一步即停,
+    返回下一步列角色推断(column_role_infer)的 await_dispatch,其信封不得生成"""
+    cfg()
+    inp = _write_csv(sandbox, "a.csv")
+    r = advance(RUN, step_params={"data_peek": {"input": inp}}, dispatch_approved=True)
+    assert len(r["executed"]) == 1 and r["executed"][0]["step"] == "data_peek"
+    assert r["state"] == "await_dispatch" and r["step"] == "column_role_infer"
+    assert r["summary"] == r["executed"][0]["summary"]
+    assert Path("artifacts", f"{RUN}_data_peek.json").exists()
+    assert not Path("artifacts", f"{RUN}_column_role_infer.json").exists()
+    assert not Path("errors", f"{RUN}_column_role_infer.json").exists()
+
+
+def test_data_peek_reentry_merges_new_file(sandbox, cfg):
+    """data_peek 可重入:信封已存在时,本轮新登记 input + rerun_step 强制重执行,
+    按 file_key 合并多文件;未带 rerun_step 的普通调用不重执行"""
+    cfg()
+    a = _write_csv(sandbox, "a.csv")
+    b = _write_csv(sandbox, "b.csv", "c,d\n5,6\n")
+    r1 = advance(RUN, step_params={"data_peek": {"input": a}}, dispatch_approved=True)
+    assert r1["executed"][0]["step"] == "data_peek"
+    # 二次登记但未放行:停在下一步调度门,信封不重执行
+    r_mid = advance(RUN, step_params={"data_peek": {"input": b}})
+    assert r_mid["state"] == "await_dispatch" and r_mid["step"] == "column_role_infer"
+    env_path = Path("artifacts", f"{RUN}_data_peek.json")
+    assert set(json.loads(env_path.read_text(encoding="utf-8"))["results"]) == {"a"}
+    # 放行 + rerun_step:真实重执行,合并 a/b 两文件
+    r2 = advance(RUN, step_params={"data_peek": {"input": b}},
+                 dispatch_approved=True, rerun_step="data_peek")
+    assert len(r2["executed"]) == 1 and r2["executed"][0]["step"] == "data_peek"
+    assert set(json.loads(env_path.read_text(encoding="utf-8"))["results"]) == {"a", "b"}
+    assert r2["state"] == "await_dispatch" and r2["step"] == "column_role_infer"
 
 
 def test_is_dispatch_release():

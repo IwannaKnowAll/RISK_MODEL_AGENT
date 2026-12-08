@@ -42,6 +42,14 @@ def _update_cfg(**data_updates):
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _drive(**kw):
+    """单步推进驱动:逐次放行执行一步,直至非 await_dispatch 终态(paused/done/stopped/need_params)"""
+    while True:
+        r = advance(RUN, config=CFG, dispatch_approved=True, **kw)
+        if r["state"] != "await_dispatch":
+            return r
+
+
 def test_l2_real_end_to_end(sandbox, monkeypatch):
     """真实全链路:data_peek 逐文件 → 四决策点确认(含初筛前置分析门控) → done,18 步骤信封 + 1 分析文件 + 模型/报告文件"""
     # LLM 测试桩:cust_no 非规范名走 pending→LLM,桩返回 test_id 角色,零真实网络
@@ -96,7 +104,7 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
                 id_cols=["test_id"], ds_cols=["ds"])
 
     # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产 IV/PSI 分位分箱表
-    r = advance(RUN, config=CFG)
+    r = _drive()
     assert r["state"] == "paused" and r["step"] == "fst_var_select"
     assert r["results"]["user_confirmed"] is False
     assert set(r["results"]["iv_table"]) == set(cfg["screen_analysis"]["iv_cols"])
@@ -104,14 +112,14 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     _confirm("analysis_fst_var_select")
 
     # 推进至指标终筛(final_var_select)决策暂停:真实统计筛选,只断言结构性
-    r = advance(RUN, config=CFG, dispatch_approved=True)
+    r = _drive()
     assert r["state"] == "paused" and r["step"] == "final_var_select"
     selected = r["results"]["selected"]
     assert selected and set(selected) <= FEATURES
     _confirm("final_var_select")
 
     # 推进至超参挑选(hyperparam_choose)决策暂停:真实寻参 6 trial,纯确定性排序
-    r = advance(RUN, config=CFG, dispatch_approved=True)
+    r = _drive()
     assert r["state"] == "paused" and r["step"] == "hyperparam_choose"
     assert r["results"]["chosen_params"] and isinstance(r["results"]["trial_id"], int)
     # SHAP贡献分析(shap_contrib_analysis):6 trials 全分析(shap_top_n 默认 20),llm_advice 由 Agent 写回固定标注
@@ -124,7 +132,7 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     _confirm("hyperparam_choose")
 
     # 推进至全流程完成
-    r = advance(RUN, config=CFG)
+    r = _drive()
     assert r["state"] == "done"
 
     # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛前置分析文件 = 19)

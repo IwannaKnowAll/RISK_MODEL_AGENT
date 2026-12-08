@@ -39,6 +39,14 @@ def _update_cfg(**data_updates):
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _drive(**kw):
+    """单步推进驱动:逐次放行执行一步,直至非 await_dispatch 终态(paused/done/stopped/need_params)"""
+    while True:
+        r = advance(RUN, config=CFG, dispatch_approved=True, **kw)
+        if r["state"] != "await_dispatch":
+            return r
+
+
 def test_l2_mock_end_to_end(sandbox):
     """全链路 Mock 闭环:data_peek 逐文件 → 四决策点确认 → done,18 步骤信封 + 1 分析文件 + 模型文件"""
     # 起 run:default_config 全量复制 + mock_mode 开关 + 合成数据登记
@@ -74,7 +82,7 @@ def test_l2_mock_end_to_end(sandbox):
                 x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
 
     # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产 IV/PSI 分位分箱表
-    r = advance(RUN, config=CFG)
+    r = _drive()
     assert r["state"] == "paused" and r["step"] == "fst_var_select"
     assert r["results"]["user_confirmed"] is False
     assert set(r["results"]["iv_table"]) == set(cfg["screen_analysis"]["iv_cols"])
@@ -82,19 +90,19 @@ def test_l2_mock_end_to_end(sandbox):
     _confirm("analysis_fst_var_select")
 
     # 推进至指标终筛(final_var_select)决策暂停:初筛存活 7,簇内去重后保留 6
-    r = advance(RUN, config=CFG, dispatch_approved=True)
+    r = _drive()
     assert r["state"] == "paused" and r["step"] == "final_var_select"
     assert set(r["results"]["selected"]) == {"f0_01", "f0_02", "f0_04", "score_01", "score_02", "score_03"}
     _confirm("final_var_select")
 
     # 推进至超参挑选(hyperparam_choose)决策暂停
-    r = advance(RUN, config=CFG, dispatch_approved=True)
+    r = _drive()
     assert r["state"] == "paused" and r["step"] == "hyperparam_choose"
     assert r["results"]["chosen_params"] and isinstance(r["results"]["trial_id"], int)
     _confirm("hyperparam_choose")
 
     # 推进至全流程完成
-    r = advance(RUN, config=CFG)
+    r = _drive()
     assert r["state"] == "done"
 
     # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛前置分析文件 = 19)
