@@ -23,6 +23,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from agents.scheduler import WORKFLOW, advance, locate_next, is_dispatch_release, _read_envelope, _step_done
+from agents.tool_runner import run_tool
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent
 from tools.common.io_utils import new_run_id
@@ -285,15 +286,44 @@ def _emit_state(sess, state):
                       "label": step_label(state["step"]) if state.get("step") else None})
 
 
+def _generic_list_files(sess, run_id, query, params, q):
+    """通用工具 文件清单(list_files)分支:run_tool 直调脚本,清单 Markdown 原文直回 CHAT;
+    不走 advance/LLM,流程状态不变;成功失败均不落库(AGENTS 2.5);结果注记入对话历史供下轮 LLM 可见"""
+    anchor = _turn_anchor(locate_next(run_id))
+    sess.msg_marks.append(len(sess.messages))
+    sess.display.append({"role": "user", "content": query, "step_idx": anchor})
+    if not isinstance(params, dict) or not isinstance(params.get("input"), str) or not params["input"]:
+        text = '文件清单(list_files)缺参:请发送 {"list_files": {"input": "<目录路径>"}}'
+    else:
+        line = run_tool("tools/common/list_files.py", run_id, "list_files",
+                        extra_args=["--input", params["input"]])
+        st = json.loads(line)
+        if st["status"] == "success":
+            text = st["results"]["markdown"]
+        else:
+            err = st.get("error") or {}
+            text = f"文件清单(list_files)失败:{err.get('message')}(提示:{err.get('hint')})"
+    sess.messages.append({"role": "user",
+                          "content": f"[系统注记] 通用工具 文件清单(list_files)已执行,结果:\n{text}"})
+    sess.msg_marks.append(len(sess.messages))
+    sess.display.append({"role": "assistant", "content": text, "step_idx": anchor})
+    q.put({"type": "token", "delta": text})
+    q.put({"type": "done"})
+
+
 def _chat_turn(sess, run_id, query, q):
     """对话轮工作线程:缺参前置门 → advance 确定性推进 → bot.run 流式生成 → 相邻 yield 差量入队。
-    与 main.py chat 同口径:JSON 对象输入视为入参登记;状态机状态随用户消息附上"""
+    与 main.py chat 同口径:JSON 对象输入视为入参登记;状态机状态随用户消息附上。
+    例外:JSON 含 list_files 键 → 通用工具分支,不推进流程"""
     try:
         try:
             p = json.loads(query)
         except json.JSONDecodeError:
             p = None
         if isinstance(p, dict):
+            if "list_files" in p:
+                _generic_list_files(sess, run_id, query, p["list_files"], q)
+                return
             sess.step_params.update(p)
         sess.events.emit({"type": "state_read_start"})
         # 缺参前置门在 advance 循环内逐执行步校验(required_params),缺参返回 need_params 不落失败信封

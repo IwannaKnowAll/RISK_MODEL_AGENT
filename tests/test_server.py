@@ -616,3 +616,57 @@ def test_create_run_same_second_unique(client):
     a = client.post("/api/runs").json()["run_id"]
     b = client.post("/api/runs").json()["run_id"]
     assert a != b
+
+
+#============== T11:通用工具 文件清单(list_files)chat 通路 ===============
+
+def _stub_bot(monkeypatch):
+    monkeypatch.setitem(server.LLM_config, "api_key", "test-key")
+
+    class _Bot:
+        def run(self, messages):
+            yield [{"role": "assistant", "content": "ok"}]
+
+    monkeypatch.setattr(server, "build_main_agent", lambda cfg: _Bot())
+
+
+def _chat_sse(client, rid, query):
+    with client.stream("POST", f"/api/runs/{rid}/chat", json={"query": query}) as r:
+        assert r.status_code == 200
+        return "".join(r.iter_text())
+
+
+def test_chat_list_files_markdown(client, tmp_path, stub_advance, monkeypatch):
+    """JSON 含 list_files 键 → 清单 Markdown 原文直回 CHAT;advance 不触发、零信封落库;
+    展示历史含清单,结果注记入对话历史供下轮 LLM 可见"""
+    _stub_bot(monkeypatch)
+    (tmp_path / "f1.txt").write_text("x", encoding="utf-8")
+    rid = client.post("/api/runs").json()["run_id"]
+    body = _chat_sse(client, rid, json.dumps({"list_files": {"input": str(tmp_path)}}))
+    assert '"type": "token"' in body and '"type": "done"' in body
+    assert "| 文件名 | 层级 | 绝对路径 |" in body and "f1.txt" in body
+    assert not stub_advance
+    assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+    hist = client.get(f"/api/runs/{rid}/chat").json()["messages"]
+    assert hist[-1]["role"] == "assistant" and "f1.txt" in hist[-1]["content"]
+    sess = server._get_session(rid)
+    assert "[系统注记] 通用工具 文件清单(list_files)" in sess.messages[-1]["content"]
+
+
+def test_chat_list_files_bad_dir(client, tmp_path, stub_advance, monkeypatch):
+    """目录非法 → 工具业务失败文字回传;不落 errors/、不推进流程"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    body = _chat_sse(client, rid, json.dumps({"list_files": {"input": str(tmp_path / "no_dir")}}))
+    assert "文件清单(list_files)失败" in body
+    assert not stub_advance
+    assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+
+
+def test_chat_list_files_missing_input(client, tmp_path, stub_advance, monkeypatch):
+    """缺 input → 引导文字,不调工具、不推进流程"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    body = _chat_sse(client, rid, json.dumps({"list_files": {}}))
+    assert "缺参" in body
+    assert not stub_advance
