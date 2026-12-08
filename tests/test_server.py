@@ -2,6 +2,7 @@
 # tests/test_server.py — webui server 层单测(沙箱:server.ROOT 与 cwd 均指向临时目录,仓库零污染)
 import json
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -847,3 +848,44 @@ def test_chat_nl_list_files_missing_input(client, tmp_path, stub_advance, monkey
     assert sess.pending_list_files is None
     _chat_sse(client, rid, "继续")
     assert stub_advance.flags[-1] is True
+
+
+#============== F1:paused 状态 /events 实时送达(确认卡实时渲染链路) ===============
+
+def test_paused_state_delivered_via_events_realtime(client, tmp_path, monkeypatch):
+    """重现 F1:chat 放行轮产 paused 后,state 事件须经 /events SSE 实时送达(前端确认卡依赖此渲染);
+    先发探针事件确认订阅就绪,排除断点补发干扰,验证实时推送链路"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    _mk_env(tmp_path, rid, "data_peek")
+    paused = {"state": "paused", "step": "column_role_infer", "agent": "preprocess_agent",
+              "summary": {}, "results": {"phase": "roles_pending", "column_roles": _role_rows(),
+                                          "user_confirmed": False}, "executed": []}
+    monkeypatch.setattr(server, "advance", lambda *a, **k: paused)
+    sess = server._get_session(rid)
+    probe_seen = threading.Event()
+    paused_seen = threading.Event()
+    errors = []
+
+    def subscribe():
+        try:
+            with client.stream("GET", f"/api/runs/{rid}/events") as r:
+                for line in r.iter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    evt = json.loads(line[6:])
+                    if evt.get("type") == "probe":
+                        probe_seen.set()
+                    if evt.get("type") == "state" and evt.get("state") == "paused":
+                        assert evt.get("results", {}).get("column_roles"), "paused 事件缺 results.column_roles"
+                        paused_seen.set()
+                        return
+        except Exception as e:
+            errors.append(e)
+
+    t = threading.Thread(target=subscribe, daemon=True)
+    t.start()
+    sess.events.emit({"type": "probe"})
+    assert probe_seen.wait(5), "SSE 订阅未就绪(探针未送达)"
+    _chat_sse(client, rid, "继续")
+    assert paused_seen.wait(5), f"paused 未经 /events 实时送达(errors={errors})"
