@@ -448,12 +448,16 @@ def _merge_role_rows(run_id, decisions):
 
 
 def _confirm_column_role_infer(run_id, decisions, cfg):
-    """列角色推断(column_role_infer)确认写回:合并角色行后置 confirmed/user_confirmed,
-    config column_mapping 按 new_name≠原始列名行生成"""
+    """列角色推断(column_role_infer)确认写回(仅用户明文开始拼表前清洗触发):
+    合并角色行后置 confirmed/user_confirmed,config column_mapping 按 new_name≠原始列名行生成,
+    x_join_x_keys/y_join_x_keys 写回角色行解析键(最近一次预检解析的入参)"""
     env, rows = _merge_role_rows(run_id, decisions)
     env["results"]["phase"] = "confirmed"
     env["results"]["user_confirmed"] = True
     cfg["data"]["column_mapping"] = {r["column"]: r["new_name"] for r in rows if r["new_name"] != r["column"]}
+    xk, yk = derive_join_keys(rows)
+    cfg["data"]["x_join_x_keys"] = xk
+    cfg["data"]["y_join_x_keys"] = yk
     _write_envelope(run_id, "column_role_infer", env)
 
 

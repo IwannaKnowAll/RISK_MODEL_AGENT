@@ -132,6 +132,15 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .fail-detail { font-size: 12px; margin-bottom: 6px; word-break: break-all; }
 .fail-detail .hint { color: var(--muted); }
 
+/* 拼表前预检结果(角色卡内,只读展示,可反复预检刷新) */
+.precheck-result { margin: 6px 0; font-size: 12px; }
+.precheck-result:empty { display: none; }
+.pc-pass { color: #2e8b57; font-weight: 600; }
+.pc-fail { color: var(--danger); font-weight: 600; }
+.pc-params { color: #555; word-break: break-all; margin: 2px 0; }
+.pc-issue { color: var(--danger); margin: 2px 0; word-break: break-all; }
+.pc-ymatch { margin: 2px 0; }
+
 /* ============ 资源管理器目录树 ============ */
 #fs-tree { padding: 4px; font-size: 12px; }
 .tree-node { white-space: nowrap; }
@@ -885,12 +894,81 @@ function renderRoleCard(results) {
       t.roleSel.dispatchEvent(new Event("change"));
     }
   });
-  ccSubmit(card, "确认角色表", () => {
-    const decisions = { column_roles: trs.map((t) => ({
-      file_key: t.r.file_key, column: t.r.column,
-      role: t.roleSel.value, join_key: t.jkSel.value, new_name: t.nameInp.value })) };
-    submitConfirm("column_role_infer", decisions, card);
+  /* 确认改预检交互:预检只读可反复修改反复预检;仅「开始拼表前清洗」写回最近一次预检解析的入参 */
+  const resultBox = document.createElement("div");
+  resultBox.className = "precheck-result";
+  card.appendChild(resultBox);
+  let lastDecisions = null;
+  const actions = document.createElement("div");
+  actions.className = "cc-actions";
+  const preBtn = document.createElement("button");
+  preBtn.textContent = "预检";
+  const startBtn = document.createElement("button");
+  startBtn.textContent = "开始拼表前清洗(pre_join_clean)";
+  startBtn.disabled = true;
+  const hint = document.createElement("span");
+  hint.className = "cc-hint";
+  hint.textContent = "预检只读不写回,可反复修改反复预检;开始才写回最近一次预检解析的入参并继续 WORKFLOW";
+  actions.append(preBtn, startBtn, hint);
+  card.appendChild(actions);
+  const collect = () => ({ column_roles: trs.map((t) => ({
+    file_key: t.r.file_key, column: t.r.column,
+    role: t.roleSel.value, join_key: t.jkSel.value, new_name: t.nameInp.value })) });
+  preBtn.addEventListener("click", async () => {
+    preBtn.disabled = true;
+    const decisions = collect();
+    try {
+      const resp = await fetch("/api/runs/" + store.runId + "/role_precheck", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decisions }),
+      });
+      const res = await resp.json();
+      if (!resp.ok) { addLine("预检失败:" + (res.detail || resp.status), "msg-error"); return; }
+      lastDecisions = decisions;
+      startBtn.disabled = false;
+      renderPrecheckResult(resultBox, res);
+    } finally { preBtn.disabled = false; }
   });
+  startBtn.addEventListener("click", () => {
+    if (lastDecisions) submitConfirm("column_role_infer", lastDecisions, card);
+  });
+}
+
+/* 预检结果渲染:解析入参 + 问题清单 + X 间连接匹配率表 + Y 匹配率 */
+function renderPrecheckResult(box, res) {
+  box.textContent = "";
+  const pc = res.precheck;
+  const head = document.createElement("div");
+  head.className = pc.issues.length ? "pc-fail" : "pc-pass";
+  head.textContent = pc.issues.length ? "预检发现问题(" + pc.issues.length + ")" : "预检通过";
+  box.appendChild(head);
+  const params = document.createElement("div");
+  params.className = "pc-params";
+  params.textContent = "解析入参 x_join_x_keys=" + JSON.stringify(res.x_keys) +
+    " y_join_x_keys=" + JSON.stringify(res.y_keys) +
+    " column_mapping=" + JSON.stringify(res.column_mapping);
+  box.appendChild(params);
+  for (const i of pc.issues) {
+    const d = document.createElement("div");
+    d.className = "pc-issue";
+    d.textContent = i.message + "(提示:" + i.hint + ")";
+    box.appendChild(d);
+  }
+  if (pc.x_join_steps.length) {
+    const wrap = document.createElement("div");
+    wrap.className = "cc-table-wrap";
+    wrap.appendChild(simpleTable(["file_key", "keys", "rows", "unmatched", "match_rate"],
+      pc.x_join_steps.map((s) => [s.file_key, s.keys.join("+"), s.rows, s.unmatched,
+        (s.match_rate * 100).toFixed(2) + "%"])));
+    box.appendChild(wrap);
+  }
+  if (pc.y_match) {
+    const d = document.createElement("div");
+    d.className = "pc-ymatch";
+    d.textContent = "Y 匹配:rows=" + pc.y_match.rows + " matched=" + pc.y_match.matched +
+      " unmatched=" + pc.y_match.unmatched + " match_rate=" + (pc.y_match.match_rate * 100).toFixed(2) + "%";
+    box.appendChild(d);
+  }
 }
 
 /* 规则初筛:IV/PSI 分位分箱表参考 + screen_rules 编辑表(预填当前 config 值) */
