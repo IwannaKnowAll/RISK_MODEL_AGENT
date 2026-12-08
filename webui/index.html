@@ -1019,7 +1019,7 @@ async function renderRoleCard(results) {
   });
 }
 
-/* 预检结果渲染:解析入参 + 问题清单 + X 间连接匹配率表 + Y 匹配率 */
+/* 预检结果渲染:解析入参 + 问题清单 + 文件清单表 + X 间连接步表(含基表与累积宽表 shape) + Y 匹配率与最终宽表 shape */
 function renderPrecheckResult(box, res) {
   box.textContent = "";
   const pc = res.precheck;
@@ -1039,19 +1039,27 @@ function renderPrecheckResult(box, res) {
     d.textContent = i.message + "(提示:" + i.hint + ")";
     box.appendChild(d);
   }
+  if (pc.files && pc.files.length) {
+    const wrap = document.createElement("div");
+    wrap.className = "cc-table-wrap";
+    wrap.appendChild(simpleTable(["file_key", "rows", "cols", "keys", "order"],
+      pc.files.map((f) => [f.file_key, f.rows, f.cols, f.keys.join("+"), f.order])));
+    box.appendChild(wrap);
+  }
   if (pc.x_join_steps.length) {
     const wrap = document.createElement("div");
     wrap.className = "cc-table-wrap";
-    wrap.appendChild(simpleTable(["file_key", "keys", "rows", "unmatched", "match_rate"],
+    wrap.appendChild(simpleTable(["file_key", "keys", "rows", "unmatched", "match_rate", "wide_rows", "wide_cols"],
       pc.x_join_steps.map((s) => [s.file_key, s.keys.join("+"), s.rows, s.unmatched,
-        (s.match_rate * 100).toFixed(2) + "%"])));
+        (s.match_rate * 100).toFixed(2) + "%", s.wide_rows, s.wide_cols])));
     box.appendChild(wrap);
   }
   if (pc.y_match) {
     const d = document.createElement("div");
     d.className = "pc-ymatch";
     d.textContent = "Y 匹配:rows=" + pc.y_match.rows + " matched=" + pc.y_match.matched +
-      " unmatched=" + pc.y_match.unmatched + " match_rate=" + (pc.y_match.match_rate * 100).toFixed(2) + "%";
+      " unmatched=" + pc.y_match.unmatched + " match_rate=" + (pc.y_match.match_rate * 100).toFixed(2) + "%" +
+      " 最终宽表:rows=" + pc.y_match.wide_rows + " cols=" + pc.y_match.wide_cols;
     box.appendChild(d);
   }
 }
