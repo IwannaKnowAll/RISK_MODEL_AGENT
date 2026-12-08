@@ -147,4 +147,4 @@
 - 行为:递归全部子目录,列出所有文件(含隐藏文件,不含目录本身),按(层级,相对路径)排序;层级列:当前目录/一级子目录/二级子目录……
 - 输出:三列 Markdown 表(文件名/层级/绝对路径),经 stdout 单行 JSON 的 results.markdown 返回,Agent 渲染给用户
 - 不落库:成功/失败均不产 artifact、不落 errors/;不入 WORKFLOW、不作任何步骤上游依赖;--config/--run-id 仅为协议兼容,本工具不使用
-- 通用工具:位于 tools/common/,当前仅授权预处理 Agent 调用,未来可授权其他 Agent
+- 通用工具:位于 tools/common/;webui 入口由 server 通用工具分支直调执行(用户对话发送「{"list_files":{"input":"<目录路径>"}}」触发,清单原文直回对话列,口径见 AGENT/main_agent.md【通用工具调用】);终端入口当前仅授权预处理 Agent 调用,未来可授权其他 Agent

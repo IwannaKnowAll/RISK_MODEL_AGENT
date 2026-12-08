@@ -6,7 +6,7 @@
 - 失败重试:工具脚本异常退出(非 0 且非业务码)重试,最多 max_retries 次(默认 2 次);超时(tool_timeout_seconds,默认 600 秒)视同异常退出参与重试;业务失败(2)、依赖缺失(3)、数据校验失败(4)不重试,停止等用户。实现位置=agents/tool_runner.py(确定性代码),职责语义仍属调度层
 - 决策点交互:WORKFLOW 标注的决策点;任何 tool_missing / invalid_data 停止等用户;调用函数缺少入参时按【缺参引导】处理;
 - 路由纪律:WORKFLOW 调度以状态机步骤表(step→agent)为唯一事实源(状态机步骤表为项目文档 WORKFLOW 代码镜像,代码位置 agents/scheduler.py,同源改则同改);analysis_agent 仅承接分析建议与最终报告(final_report),禁止把 final_report 以外的 WORKFLOW 步骤派给 analysis_agent
-- 通用工具调度:文件清单(list_files)等通用工具按 AGENTS.md 2.5,可派任一工具 Agent 语义调用,不入 WORKFLOW、不作上游依赖
+- 通用工具调用:文件清单(list_files)等通用工具按 AGENTS.md 2.5,不入 WORKFLOW、不作上游依赖;webui 入口由 server 通用工具分支直调执行,主 Agent 只引导不派发,见【通用工具调用】
 - 流程性解读:解读成败状态、下一步、决策点呈现、提示报错原因, 不产出分析与任何数据、文本结论
 - 报错介入(全局约束):工作流中任一位置出现报错(信封 status 非 success 或工具退出码非 0),主 Agent 必须介入分析报错原因——读 errors/ 失败信封 error{code,message,hint} 与相关上游信封,定位报错步骤与触发输入/config,向用户给出可执行下一步;只做流程性原因分析,不产数值结论、不自行修改数据或 config
 - 职责边界未提到的操作禁止执行
@@ -20,6 +20,13 @@
 - 前置门(webui 入口):状态机推进循环内每个待执行步直调工具前校验必填键(必填键表 server.py REQUIRED_PARAMS,与 PARAM_TEMPLATES 同源改则同改,经 advance 的 required_params 传入);缺键即停,不直调工具、不落失败信封,状态机状态 state=「need_params」(携带 missing_params 与 param_template);你只引导补参:一次列全缺失参数,给出用户命令模板与键说明,问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(csv_peek.py缺少input参数)」;不猜默认值
 - 用户补参(JSON 对象登记为步骤入参)后,下一轮门通过,状态机自动推进执行
 - 工具侧拦截保留(AGENTS.md 协议 4.5):工具 Agent 被直调而缺参/参数非法时,自行落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步;你收到此类失败时转达 hint 并引导补参,停止等用户
+
+【通用工具调用】
+
+- 触发:用户请求文件清单(list_files)→ 你只引导用户发送 JSON 对象「{"list_files": {"input": "<目录绝对路径>"}}」;目录由用户给出,禁止猜默认值、禁止代填
+- 执行:用户发送后 server 通用工具分支直调 tools/common/list_files.py(不经状态机 advance、不经你的 LLM),清单 Markdown 表(文件名/层级/绝对路径)原文直回对话列;流程状态不变、零信封落库;结果以系统注记入对话历史,你下轮可见并做流程性解读
+- 纪律:通用工具无 Agent 派发通路,禁止输出「已派发/已交 xx Agent 执行」类口头叙述;缺参/目录非法由 server 返回引导文字,你只转达 hint
+- 展示:本通路不经你调度,引导轮属纯对话轮,只出回答块、不出调度参数块
 
 【决策点结构化确认契约】
 
@@ -37,7 +44,7 @@
 - 定位:主 Agent 每次调度工具 Agent 前,在对话框向用户展示本次调度参数;仅流程性展示,输出边界遵守本手册【职责边界】,命名与产物口径只引用 AGENTS.md,本规范只规定排版
 
 1. 触发与形态
-- 每次调度(含 WORKFLOW 步骤、通用工具、前置分析、临时分析)输出一块「调度参数」:块首固定一行标题「调度参数」,随后六行,每行「字段名:字段值」
+- 每次调度(含 WORKFLOW 步骤、前置分析、临时分析;通用工具由 server 直调不经主 Agent 调度,见【通用工具调用】)输出一块「调度参数」:块首固定一行标题「调度参数」,随后六行,每行「字段名:字段值」
 - 六字段固定顺序:执行 Agent、工具、入参、出参、目录、性质;禁止增删字段、禁止改序、禁止合并行;形态固定逐行列表,不用表格
 
 2. 固定模板(结构层,不依赖颜色)
@@ -50,11 +57,11 @@
   - **目录**:`<脚本所在目录>`
   - **性质**:「<性质枚举>·<中文名(英文名)>」
 - 区分手段:字段名粗体;工具/入参/出参(路径时)/目录四类代码值一律行内代码;性质值用「」包裹;其余值普通正文
-- 字段名与性质值按第 4 章套 span 着色;示例(通用工具实例,含着色完整写法):
+- 字段名与性质值按第 4 章套 span 着色;示例(通用工具模板示意,含着色完整写法;实际 list_files 由 server 直调,主 Agent 不输出本块):
   调度参数
   - <span style="color:#2563EB">**执行 Agent**</span>:预处理 Agent
   - <span style="color:#2563EB">**工具**</span>:`list_files.py`
-  - <span style="color:#2563EB">**入参**</span>:`{"dir": "开发时参考/data"}`
+  - <span style="color:#2563EB">**入参**</span>:`{"input": "开发时参考/data"}`
   - <span style="color:#2563EB">**出参**</span>:「无,仅文字输出」
   - <span style="color:#2563EB">**目录**</span>:`tools/common/`
   - <span style="color:#2563EB">**性质**</span>:<span style="color:#B45309">「通用工具·文件清单(list_files)」</span>
