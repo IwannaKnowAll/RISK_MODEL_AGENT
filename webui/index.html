@@ -41,6 +41,26 @@ select { font: inherit; max-width: 100%; }
 .msg-system { font-size: 12px; color: var(--muted); padding: 2px 4px; }
 .msg-error { font-size: 12px; color: var(--danger); padding: 2px 4px; }
 .msg-source { font-size: 11px; color: var(--muted); padding: 0 4px 2px; word-break: break-all; }
+/* 助手消息 md 渲染视图(done 后切换;流式阶段保持 pre-wrap 纯文本) */
+.msg-body.md { white-space: normal; }
+.msg-body.md h1, .msg-body.md h2, .msg-body.md h3, .msg-body.md h4 { margin: 6px 0 4px; line-height: 1.4; }
+.msg-body.md h1 { font-size: 16px; } .msg-body.md h2 { font-size: 15px; }
+.msg-body.md h3 { font-size: 14px; } .msg-body.md h4 { font-size: 13px; }
+.msg-body.md p { margin: 4px 0; }
+.msg-body.md ul, .msg-body.md ol { margin: 4px 0; padding-left: 20px; }
+.msg-body.md blockquote { margin: 4px 0; padding: 2px 8px; border-left: 3px solid var(--border); color: #555; }
+.msg-body.md hr { border: none; border-top: 1px solid var(--border); margin: 6px 0; }
+.msg-body.md code { font-family: Menlo, Consolas, monospace; font-size: 12px;
+  background: #eef1f4; padding: 0 3px; border-radius: 2px; }
+.msg-body.md pre.md-code { background: #f6f8fa; border: 1px solid var(--border); border-radius: 4px;
+  padding: 6px 8px; overflow: auto; margin: 4px 0; }
+.msg-body.md pre.md-code code { background: none; padding: 0; white-space: pre; }
+.msg-body.md table.md-table { border-collapse: collapse; margin: 4px 0; font-size: 12px;
+  display: block; overflow: auto; max-width: 100%; }
+.msg-body.md table.md-table th, .msg-body.md table.md-table td {
+  border: 1px solid var(--border); padding: 2px 8px; text-align: left; }
+.msg-body.md table.md-table th { background: var(--bg-head); }
+.msg-body.md a { color: var(--accent); }
 .msg-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
 #chat-input-row { flex: none; display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
 #chat-input { flex: 1; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 3px; }
@@ -512,7 +532,84 @@ async function refreshRuns() {
   refreshRunViews(data.runs); // run 状态变化时同步刷新激活中的 run 视图
 }
 
-/* 消息渲染:用户/助手气泡 + 状态机系统行 + 错误行 */
+/* ============ 内联 Markdown 渲染器(零 CDN;先整体转义防注入,再子集转换) ============ */
+/* 支持:围栏代码块/标题/有序无序列表/表格/引用/分隔线/粗斜体/行内代码/http(s) 链接;其余按原文 */
+function mdEsc(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+const MD_NUL = String.fromCharCode(0); /* 占位符定界:聊天文本不可能出现 */
+function mdInline(s) {
+  /* 行内代码先保护,避免内部再套粗斜体 */
+  const codes = [];
+  s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return MD_NUL + "I" + (codes.length - 1) + MD_NUL; });
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  return s.replace(new RegExp(MD_NUL + "I(\\d+)" + MD_NUL, "g"),
+    (_, k) => "<code>" + codes[Number(k)] + "</code>");
+}
+function renderMd(text) {
+  /* 围栏代码块先抽出(内容单独转义)占位;其余逐行转义后做块级转换 */
+  const blocks = [];
+  const raw = text.replace(/```[^\n]*\n?([\s\S]*?)(?:```|$)/g, (_, code) => {
+    blocks.push('<pre class="md-code"><code>' + mdEsc(code.replace(/\n$/, "")) + "</code></pre>");
+    return MD_NUL + "C" + (blocks.length - 1) + MD_NUL;
+  });
+  const lines = raw.split("\n").map(mdEsc);
+  const fenceLine = new RegExp("^" + MD_NUL + "C(\\d+)" + MD_NUL + "$");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const fm = line.match(fenceLine);
+    if (fm) { out.push(blocks[Number(fm[1])]); i++; continue; }
+    if (!line.trim()) { i++; continue; }
+    let m;
+    if ((m = line.match(/^(#{1,4}) (.+)$/))) {
+      const lv = m[1].length;
+      out.push("<h" + lv + ">" + mdInline(m[2]) + "</h" + lv + ">"); i++; continue;
+    }
+    if (/^(-{3,}|\*{3,})$/.test(line.trim())) { out.push("<hr>"); i++; continue; }
+    if (/^&gt; ?/.test(line)) {
+      const buf = [];
+      while (i < lines.length && /^&gt; ?/.test(lines[i])) { buf.push(lines[i].replace(/^&gt; ?/, "")); i++; }
+      out.push("<blockquote>" + buf.map(mdInline).join("<br>") + "</blockquote>"); continue;
+    }
+    /* 表格:表头行 + 分隔行(|---|---|) */
+    if (line.trim().startsWith("|") && i + 1 < lines.length &&
+        /^\|?[\s:|-]+\|?$/.test(lines[i + 1].trim()) && lines[i + 1].includes("-")) {
+      const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => mdInline(c.trim()));
+      let html = '<table class="md-table"><thead><tr>' + cells(line).map((c) => "<th>" + c + "</th>").join("") + "</tr></thead><tbody>";
+      i += 2;
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        html += "<tr>" + cells(lines[i]).map((c) => "<td>" + c + "</td>").join("") + "</tr>"; i++;
+      }
+      out.push(html + "</tbody></table>"); continue;
+    }
+    if (/^\s*[-*+] /.test(line)) {
+      const buf = [];
+      while (i < lines.length && /^\s*[-*+] /.test(lines[i])) { buf.push(lines[i].replace(/^\s*[-*+] /, "")); i++; }
+      out.push("<ul>" + buf.map((t) => "<li>" + mdInline(t) + "</li>").join("") + "</ul>"); continue;
+    }
+    if (/^\s*\d+\. /.test(line)) {
+      const buf = [];
+      while (i < lines.length && /^\s*\d+\. /.test(lines[i])) { buf.push(lines[i].replace(/^\s*\d+\. /, "")); i++; }
+      out.push("<ol>" + buf.map((t) => "<li>" + mdInline(t) + "</li>").join("") + "</ol>"); continue;
+    }
+    /* 普通段落:连续行合并,单换行保留为 <br> */
+    const buf = [];
+    while (i < lines.length && lines[i].trim() && !fenceLine.test(lines[i]) &&
+           !/^(#{1,4} |&gt; ?|\s*[-*+] |\s*\d+\. )/.test(lines[i]) &&
+           !/^(-{3,}|\*{3,})$/.test(lines[i].trim()) && !lines[i].trim().startsWith("|")) {
+      buf.push(lines[i]); i++;
+    }
+    out.push("<p>" + buf.map(mdInline).join("<br>") + "</p>");
+  }
+  return out.join("\n");
+}
+
+/* 消息渲染:用户/助手气泡 + 状态机系统行 + 错误行;助手全文走 md 渲染,用户消息保持纯文本 */
 function addMsg(role, text, cls) {
   const box = $("chat-messages");
   const ph = box.querySelector(".placeholder");
@@ -527,7 +624,12 @@ function addMsg(role, text, cls) {
   }
   const body = document.createElement("div");
   body.className = "msg-body";
-  body.textContent = text;
+  if (role === "assistant" && text) {
+    body.classList.add("md");
+    body.innerHTML = renderMd(text); /* 先转义后转换,防注入 */
+  } else {
+    body.textContent = text; /* 用户消息与流式空气泡保持纯文本 */
+  }
   wrap.appendChild(body);
   box.appendChild(wrap);
   box.scrollTop = box.scrollHeight;
@@ -1230,6 +1332,11 @@ async function sendChat() {
           body.textContent += evt.delta;
           $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
         } else if (evt.type === "done") {
+          /* 流式结束:纯文本气泡切换为 md 渲染视图 */
+          if (body) {
+            body.classList.add("md");
+            body.innerHTML = renderMd(body.textContent);
+          }
           if (body && tFirst !== null) {
             const meta = document.createElement("div");
             meta.className = "msg-meta";
