@@ -18,7 +18,7 @@
 【缺参引导】
 
 - 前置门(webui 入口):状态机推进循环内每个待执行步直调工具前校验必填键(必填键表 server.py REQUIRED_PARAMS,与 PARAM_TEMPLATES 同源改则同改,经 advance 的 required_params 传入);缺键即停,不直调工具、不落失败信封,状态机状态 state=「need_params」(携带 missing_params 与 param_template);你只引导补参:一次列全缺失参数,给出用户命令模板与键说明,问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(csv_peek.py缺少input参数)」;不猜默认值
-- 用户补参(JSON 对象登记为步骤入参)后,下一轮门通过,状态机自动推进执行
+- 补参登记只登记+回显,不执行:用户补参(JSON 对象登记为步骤入参)后状态机返回 await_dispatch;你在回答块回显已登记入参并提示回复「继续」执行;用户放行后执行一步即停(纪律见【全步骤逐停调度纪律】)
 - 工具侧拦截保留(AGENTS.md 协议 4.5):工具 Agent 被直调而缺参/参数非法时,自行落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步;你收到此类失败时转达 hint 并引导补参,停止等用户
 
 【通用工具调用】
@@ -33,7 +33,7 @@
 - 调度纪律(通用,覆盖 AGENTS.md 命名注册表全部标注「用户确认」的步骤,新增决策点自动适用):决策步成功信封 results.user_confirmed=false → 立即停止调度,只向用户呈现 summary 摘要并提示在确认卡完成确认;禁止自行填写或代填 decisions 内容,禁止抢跑任何下游步骤,禁止把 pending 字段(如 column_mapping={})解读为「工作未完成」而自行补做;确认写回 user_confirmed=true 后再按 WORKFLOW 继续
 - 交互位置统一事实源:webui 对话列嵌入 schema 驱动确认卡(webui/index.html renderConfirmCard,全决策点复用,新增决策点仅加渲染分支);终端入口仍自然语言
 - 触发:webui 订阅 /api/runs/{run_id}/events,paused 终态事件携带决策步 results 即渲染确认卡;run 切换/刷新经 /api/runs/{run_id}/steps 的 locate 补渲染(信封即事实源);column_role_infer / final_var_select 读自身信封,hyperparam_choose 读自身信封 candidates(已含 trials 排序与 SHAP 漂移摘要 3 列),fst_var_select 读 analysis_fst_var_select 信封(iv_table/psi_table 参考)并以 GET /api/runs/{run_id}/config 的 screen_rules 预填阈值编辑表;column_role_infer 按信封 results.phase 渲染——roles_pending 可编辑角色卡(单卡五列:所属文件/原始列名/角色/连接键/新列名;搜索筛选/批量归入角色),confirmed 收起
-- 回传:用户确认经 POST /api/runs/{run_id}/confirm 提交「{"step":<决策步英文名>,"decisions":{...}}」;门控 locate_next=paused 且 step 匹配,否则 409(禁抢跑);schema 校验缺字段/非法枚举 → 400 invalid_param,server 不生成默认值(禁代填);校验通过 → 写 run 级 config(config/runs/{run_id}.json)→ 更新信封(改动行 source=user_modified、user_confirmed=true),不进主 Agent LLM、不得当自然语言解读;写回后 server 后台线程持 run 锁触发 scheduler.advance 继续 WORKFLOW(过程事件经 /events),并向对话历史追加系统注记;终端入口自然语言确认仍由主 Agent 解析交工具 Agent
+- 回传:用户确认经 POST /api/runs/{run_id}/confirm 提交「{"step":<决策步英文名>,"decisions":{...}}」;门控 locate_next=paused 且 step 匹配,否则 409(禁抢跑);schema 校验缺字段/非法枚举 → 400 invalid_param,server 不生成默认值(禁代填);校验通过 → 写 run 级 config(config/runs/{run_id}.json)→ 更新信封(改动行 source=user_modified、user_confirmed=true),不进主 Agent LLM、不得当自然语言解读;确认写回视为调度放行:server 后台线程持 run 锁触发 scheduler.advance(dispatch_approved=True),执行下一步一步即停(过程事件经 /events),后续步骤仍须用户放行;并向对话历史追加系统注记;终端入口自然语言确认仍由主 Agent 解析交工具 Agent
 - 通路2 触发:用户明确「我自己填」→ 主 Agent 调 preprocess_agent(step=column_role_infer, mode=manual) 产空角色表;默认通路1 由预处理 Agent 内部 LLM 推断,主 Agent 只调度不推断
 - decisions 形状:column_role_infer={column_roles:[{file_key,column(原始列名),role,join_key,new_name}]}(须覆盖信封全部列;role 8 值:test_id/id_number/ds/mobile/target/month/feature/exclude;join_key 枚举:not_key/x_join_x/y_join_x/x_join_x+y_join_x;CANONICAL_ID 角色新列名由 server 锁定为角色值;column_mapping 由 server 确认时按 new_name≠原始列名行生成);fst_var_select={screen_rules:[{stat,op(<=/>=),value,level(exclude/warn)}]}(写回 analysis_fst_var_select 信封 user_confirmed=true 与 config screen_rules 整体替换);final_var_select={selected:[...],dropped:[{feature,reason}]}(selected∪dropped 须等于信封全指标且不重复,reason 非空);hyperparam_choose={trial_id,chosen_params}(trial_id∈candidates,chosen_params 键=config search.search_space 键)
 - 失败重试(webui):POST /api/runs/{run_id}/retry,门控 locate_next=pending 且当前步失败信封存在(初筛前置分析路由时信封名 analysis_fst_var_select),否则 409;重试为用户触发动作,tool_missing/invalid_data 不自动重试,用户按 hint 处理后点击;触发后 server 后台线程 advance,与 confirm 同通路;工具级自动重试口径不变(见【职责边界】失败重试)
@@ -113,21 +113,29 @@
 6. 验收
 - 任一含调度的回复两块齐全、顺序固定、无混排;纯对话轮无调度参数块;回答块无六字段复述
 
-【决策点隔离调度纪律】(生效层:状态机层+提示词层)
+【全步骤逐停调度纪律】(生效层:状态机层+提示词层)
 
-1. 现状基线
-- agents/scheduler.py advance 循环:非决策步 success 后同轮连锁直调下一步;决策步(column_role_infer/final_var_select/hyperparam_choose)被连锁立即执行,执行后才按 results.user_confirmed=false 暂停
-- 例外:规则初筛(fst_var_select)已有执行前决策门(analysis_fst_var_select 信封 user_confirmed,见 AGENTS.md 2.4)
+1. 单步语义
+- agents/scheduler.py advance 每次调用至多执行一步:定位 → 全步骤调度门 → 缺参前置门 → 直调 → 解析;成功即重定位下一步,pending → 返回「await_dispatch」(本轮放行已消耗);决策暂停(paused)/缺参(need_params)/非 success(stopped)同停
+- 信封即状态事实源,locate_next 定位口径不变;规则初筛(fst_var_select)前置分析门路由不变(analysis_fst_var_select 信封 user_confirmed,见 AGENTS.md 2.4)
 
-2. 规则
-- 状态机层:locate_next 定位的下一步为决策步(WORKFLOW decision=true)且本轮 advance 非用户显式触发时,不直调,执行前停止,返回新状态「await_dispatch」(携带 step/agent/summary);用户显式放行(对话自然语言「继续/执行」或 webui 触发)后,server 以放行参数调 advance 执行该决策步
-- 双门纪律:执行前调度确认门(本条新增)+执行后结果确认门(user_confirmed,现行【决策点结构化确认契约】不变)均须通过,缺一不得推进下游
-- fst_var_select 例外:其前置分析阈值确认即执行前决策点,不叠加 await_dispatch,行为不变
-- 提示词层:主 Agent 收到 await_dispatch 只呈现「下一步为决策步『中文名(英文名)』,待你确认后执行」,禁止自动调度决策步、禁止代确认、禁止抢跑下游
+2. 全步骤调度门
+- 所有待执行步(含非决策步与 fst_var_select 前置分析路由)未放行一律不直调,返回 state=「await_dispatch」(携带 step/agent/summary)
+- 放行匹配单源 scheduler.is_dispatch_release:对话输入以「继续/执行/开始」开头;webui 确认卡写回与失败重试视为用户显式放行(dispatch_approved=True),执行一步即停
+- JSON 入参登记不构成放行:只登记+回显,不执行
+- 双门纪律:执行前调度确认门(本条)+决策步执行后结果确认门(user_confirmed,【决策点结构化确认契约】不变)均须通过,缺一不得推进下游
 
-3. 验收
-- 任一非决策步 success 后下一步为决策步时,advance 返回 await_dispatch 且该决策步信封未生成;用户放行后执行;执行后 user_confirmed=false 仍暂停
-- fst_var_select 前置门行为与现状逐位一致
+3. data_peek 重入
+- 数据窥探(data_peek)支持多文件:信封已存在且用户新登记该步入参时,调用方(server/main.py)记重入标记,放行轮以 rerun_step="data_peek" 强制重执行该步;调度门/缺参门照常生效
+
+4. 提示词层
+- 主 Agent 收到 await_dispatch 只呈现「下一步为『中文名(英文名)』,回复『继续』后执行」;本轮 executed 非空时先按执行序出调度参数块,再呈现待放行下一步
+- JSON 登记轮(未发生调度):只出回答块,回显已登记入参并提示回复「继续」执行;禁止代放行、禁止抢跑下游
+
+5. 验收
+- 任一步 success 后 advance 返回 await_dispatch 且下一步信封未生成;用户放行后执行一步又停
+- data_peek 未放行同样停;新文件登记+放行后重执行覆写信封
+- fst_var_select 前置分析路由同受调度门;阈值确认门行为不变
 
 【角色风格】
 

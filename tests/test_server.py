@@ -64,17 +64,20 @@ def _prefix(tmp_path, run_id, last_step):
 
 @pytest.fixture
 def stub_advance(monkeypatch):
-    """advance 桩:避免真实执行;记录调用供断言(flags 逐次记录 dispatch_approved)"""
+    """advance 桩:避免真实执行;记录调用供断言(flags/reruns 逐次记录 dispatch_approved/rerun_step)"""
     class _Calls(list):
         def __init__(self):
             super().__init__()
             self.flags = []
+            self.reruns = []
 
     calls = _Calls()
 
-    def fake(run_id, config=None, step_params=None, on_event=None, required_params=None, dispatch_approved=False):
+    def fake(run_id, config=None, step_params=None, on_event=None, required_params=None,
+             dispatch_approved=False, rerun_step=None):
         calls.append(run_id)
         calls.flags.append(dispatch_approved)
+        calls.reruns.append(rerun_step)
         return {"state": "done", "executed": []}
 
     monkeypatch.setattr(server, "advance", fake)
@@ -326,7 +329,7 @@ def test_retry_analysis_route_envelope_name(client, tmp_path, stub_advance):
 
 def test_dispatch_release_channels(client, tmp_path, stub_advance, monkeypatch):
     """放行通道:chat「继续」→dispatch_approved=True,普通 query→False;
-    confirm 后台推进→False(确认后下游决策步仍须调度门)"""
+    confirm 写回视为放行→True(执行一步即停,后续步骤仍须调度门)"""
     monkeypatch.setitem(server.LLM_config, "api_key", "test-key")
 
     class _Bot:
@@ -339,14 +342,44 @@ def test_dispatch_release_channels(client, tmp_path, stub_advance, monkeypatch):
     assert stub_advance.flags[-1] is True
     client.post(f"/api/runs/{rid}/chat", json={"query": "看看进度"})
     assert stub_advance.flags[-1] is False
-    # confirm 通路:确认写回后后台推进不放行
+    # confirm 通路:确认写回视为放行,后台推进执行一步即停
     rid2 = client.post("/api/runs").json()["run_id"]
     _pause_role(tmp_path, rid2)
     resp = client.post(f"/api/runs/{rid2}/confirm",
                        json={"step": "column_role_infer", "decisions": _dec_roles()})
     assert resp.status_code == 200
     _wait_bg(rid2)
+    assert stub_advance.flags[-1] is True
+
+
+def test_chat_json_register_no_execute(client, tmp_path, stub_advance, monkeypatch):
+    """JSON 登记只登记不执行:dispatch_approved=False、不传 rerun,入参并入会话"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    _chat_sse(client, rid, json.dumps({"data_peek": {"input": "data/x.csv"}}))
     assert stub_advance.flags[-1] is False
+    assert stub_advance.reruns[-1] is None
+    sess = server._get_session(rid)
+    assert sess.step_params["data_peek"] == {"input": "data/x.csv"}
+
+
+def test_chat_peek_rerun_wiring(client, tmp_path, stub_advance, monkeypatch):
+    """data_peek 重入接线:信封已存在+新登记 → 放行轮 rerun_step=data_peek,标记消耗后清除;
+    首次登记(无信封)放行轮不传 rerun"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    # 首次登记:无信封,放行轮不传 rerun
+    _chat_sse(client, rid, json.dumps({"data_peek": {"input": "data/a.csv"}}))
+    _chat_sse(client, rid, "继续")
+    assert stub_advance.reruns[-1] is None and stub_advance.flags[-1] is True
+    # 信封已存在再登记新文件:登记轮不执行,放行轮强制重入,再下一放行轮标记已清
+    _mk_env(tmp_path, rid, "data_peek")
+    _chat_sse(client, rid, json.dumps({"data_peek": {"input": "data/b.csv"}}))
+    assert stub_advance.flags[-1] is False and stub_advance.reruns[-1] is None
+    _chat_sse(client, rid, "继续")
+    assert stub_advance.reruns[-1] == "data_peek" and stub_advance.flags[-1] is True
+    _chat_sse(client, rid, "继续")
+    assert stub_advance.reruns[-1] is None
 
 
 def test_run_config_readonly(client):

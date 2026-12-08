@@ -17,7 +17,7 @@ from qwen_agent.tools.base import TOOL_REGISTRY
 
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent, FUNCTION_LIST
-from agents.scheduler import WORKFLOW, advance, is_dispatch_release
+from agents.scheduler import WORKFLOW, advance, is_dispatch_release, _read_envelope
 from tools.common.io_utils import new_run_id
 
 #============== 框架自检 ===============
@@ -50,7 +50,8 @@ def chat(resume_run_id=None):
     """交互主循环:用户输入 → scheduler.advance(确定性推进)→ LLM 解读结构化状态。
     起新 run 时复制 default_config.json 为 run 级 config(机制见 AGENT/preprocess_agent.md);
     --resume 续跑复用已有 run_id 与 config,断点由 locate_next 按信封定位。
-    额外入参登记:用户输入为 JSON 对象时按 {步骤英文名: {入参}} 并入 step_params,如 {"data_peek": {"input": "data/x.csv"}}"""
+    额外入参登记:用户输入为 JSON 对象时按 {步骤英文名: {入参}} 并入 step_params,如 {"data_peek": {"input": "data/x.csv"}};
+    登记只登记不执行,「继续/执行/开始」放行后单步执行即停(与 server 同口径,纪律见 AGENT/main_agent.md)"""
     assert LLM_config["model"] and LLM_config["api_key"], "请先设置环境变量 DEEPSEEK_API_KEY(已写入 ~/.zshrc,重开终端生效)"
     bot = build_main_agent(LLM_config)  # 主 Agent 实例(纯对话,不持工具)
     if resume_run_id:
@@ -64,6 +65,7 @@ def chat(resume_run_id=None):
         print(f"本次运行 run_id:{run_id}(run 级 config 已复制:{run_cfg})")
     messages = []  # 对话历史,逐轮累积用户与 AGENT 消息
     step_params = {}  # {步骤英文名: 额外入参},透传给 scheduler.advance
+    rerun_peek = False  # data_peek 重入标记:信封已存在又新登记该步入参,放行轮强制重执行
     while True:
         query = input("\n用户> ").strip()  # 本轮用户输入
         if query in ("exit", "quit"):
@@ -73,9 +75,15 @@ def chat(resume_run_id=None):
         except json.JSONDecodeError:
             p = None
         if isinstance(p, dict):
-            step_params.update(p)  # JSON 对象输入视为入参登记
+            step_params.update(p)  # JSON 对象输入视为入参登记(只登记不执行,调度门等放行)
+            if "data_peek" in p and _read_envelope(run_id, "data_peek") is not None:
+                rerun_peek = True
+        release = is_dispatch_release(query)
+        rerun = "data_peek" if release and rerun_peek else None
+        if release:
+            rerun_peek = False  # 放行已消耗,重入标记清除
         state = advance(run_id, step_params=step_params,
-                        dispatch_approved=is_dispatch_release(query))  # 确定性推进,返回结构化状态
+                        dispatch_approved=release, rerun_step=rerun)  # 单步推进,返回结构化状态
         messages.append({"role": "user",
                          "content": f"[run_id={run_id}] {query}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
         response = []  # 本轮 AGENT 返回的消息列表

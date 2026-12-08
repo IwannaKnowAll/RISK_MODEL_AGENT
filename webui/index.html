@@ -909,7 +909,7 @@ function ccSubmit(card, label, onClick) {
   row.appendChild(btn);
   const hint = document.createElement("span");
   hint.className = "cc-hint";
-  hint.textContent = "确认后写回信封与 config,自动继续 WORKFLOW";
+  hint.textContent = "确认后写回信封与 config,执行下一步一步即停,再回复「继续」推进";
   row.appendChild(hint);
   card.appendChild(row);
 }
@@ -1368,7 +1368,7 @@ function handleProcessEvent(e) {
     } else if (e.state === "done") {
       addLine("全流程完成", "msg-system");
     } else if (e.state === "need_params") {
-      addLine("缺少入参 " + e.label + ":" + (e.missing_params || []).join(", ") + ",请按模板补参后发送", "msg-system");
+      addLine("缺少入参 " + e.label + ":" + (e.missing_params || []).join(", ") + ",请按模板补参发送,登记后回复「继续」执行", "msg-system");
       renderNeedParamsCard(e);
     } else if (e.state === "await_dispatch") {
       addLine("待调度确认 " + e.label + ",回复「继续」后执行", "msg-system");
@@ -1378,7 +1378,7 @@ function handleProcessEvent(e) {
   } else if (e.type === "confirmed") {
     const card = activeCard(e.step);
     if (card) disableCard(card);
-    addLine("已确认 " + e.label + ",继续推进", "msg-system");
+    addLine("已确认 " + e.label + ",执行下一步(一步即停)", "msg-system");
     setChatEnabled(false); // 后台 advance 推进中
   } else if (e.type === "retry") {
     addLine("重试 " + e.label, "msg-system");

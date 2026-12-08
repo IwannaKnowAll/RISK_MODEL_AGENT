@@ -231,6 +231,7 @@ class RunSession:
         self.events = RunEvents()  # 过程事件队列(/events SSE 事实源)
         self.msg_marks = []      # 与 display 1:1 对齐:该展示条目录入时 messages 长度(回退截断锚)
         self.notes = []          # [(messages 下标, 步骤注册表序)] confirm 系统注记登记(回退联删)
+        self.rerun_peek = False  # data_peek 重入标记:信封已存在又新登记该步入参,放行轮强制重执行数据窥探(data_peek)
 
 
 _sessions = {}
@@ -312,8 +313,9 @@ def _generic_list_files(sess, run_id, query, params, q):
 
 
 def _chat_turn(sess, run_id, query, q):
-    """对话轮工作线程:缺参前置门 → advance 确定性推进 → bot.run 流式生成 → 相邻 yield 差量入队。
-    与 main.py chat 同口径:JSON 对象输入视为入参登记;状态机状态随用户消息附上。
+    """对话轮工作线程:缺参前置门 → advance 单步推进 → bot.run 流式生成 → 相邻 yield 差量入队。
+    与 main.py chat 同口径:JSON 对象输入视为入参登记(只登记不执行,调度门等「继续/执行/开始」放行);
+    放行轮至多执行一步即停;状态机状态随用户消息附上。
     例外:JSON 含 list_files 键 → 通用工具分支,不推进流程"""
     try:
         try:
@@ -325,12 +327,18 @@ def _chat_turn(sess, run_id, query, q):
                 _generic_list_files(sess, run_id, query, p["list_files"], q)
                 return
             sess.step_params.update(p)
+            if "data_peek" in p and _read_envelope(run_id, "data_peek") is not None:
+                sess.rerun_peek = True  # 信封已存在又新登记窥探文件:放行轮强制重执行数据窥探(data_peek)
         sess.events.emit({"type": "state_read_start"})
-        # 缺参前置门在 advance 循环内逐执行步校验(required_params),缺参返回 need_params 不落失败信封
+        # 缺参前置门在 advance 内逐执行步校验(required_params),缺参返回 need_params 不落失败信封
+        release = is_dispatch_release(query)
+        rerun = "data_peek" if release and sess.rerun_peek else None
+        if release:
+            sess.rerun_peek = False  # 放行已消耗,重入标记清除
         state = advance(run_id, step_params=sess.step_params,
                         on_event=lambda e: _emit_step_event(sess, e),
                         required_params=REQUIRED_PARAMS,
-                        dispatch_approved=is_dispatch_release(query))
+                        dispatch_approved=release, rerun_step=rerun)
         if state["state"] == "need_params":
             state["param_template"] = PARAM_TEMPLATES.get(state["step"])
         sess.events.emit({"type": "state_read_end"})
@@ -563,9 +571,9 @@ _CONFIRM_HANDLERS = {
 }
 
 
-def _advance_bg(sess, run_id, dispatch_approved=False):
+def _advance_bg(sess, run_id, dispatch_approved=True):
     """确认/重试后的后台推进线程:advance(on_event→events)+终态 state 事件;不走 LLM。
-    dispatch_approved:confirm 通路默认 False(确认后下游决策步仍须调度门);retry 用户显式触发传 True"""
+    dispatch_approved:confirm/retry 均用户显式触发视为放行,执行一步即停,后续步骤仍须调度门"""
     try:
         sess.events.emit({"type": "state_read_start"})
         state = advance(run_id, step_params=sess.step_params,
