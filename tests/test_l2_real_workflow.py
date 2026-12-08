@@ -99,9 +99,13 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     assert km["synth_X1"]["ds"] is True and km["synth_X2"]["ds"] is False
     # 模拟确认:角色卡写回 + run 级 config 登记映射与连接键(x 键双键,X2 部分键)
     _confirm("column_role_infer", phase="confirmed")
-    _update_cfg(column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
-                x_join_x_keys=["test_id", "ds"], y_join_x_keys=["test_id", "ds"],
-                id_cols=["test_id"], ds_cols=["ds"])
+    _update_cfg(column_mapping={"synth_X1": {"cust_no": "TEST_ID_COL", "ds": "DS_COL"},
+                                "synth_X2": {"cust_no": "TEST_ID_COL"},
+                                "synth_Y": {"cust_no": "TEST_ID_COL", "ds": "DS_COL",
+                                            "label": "TARGET_COL", "month": "MONTH_COL"}},
+                x_join_x_keys=["TEST_ID_COL", "DS_COL"], y_join_x_keys=["TEST_ID_COL", "DS_COL"],
+                id_cols=["TEST_ID_COL"], ds_cols=["DS_COL"],
+                target_col="TARGET_COL", month_col="MONTH_COL")
 
     # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产 IV/PSI 分位分箱表
     r = _drive()
@@ -152,8 +156,8 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     n_join = _read_env("data_join")["results"]["n_features"]
     # 部分键连接明细:X1 双键为基,X2 按 test_id 单键接入
     jd = _read_env("data_join")["results"]["join_details"]
-    assert jd[0]["file_key"] == "synth_X1" and jd[0]["keys"] == ["test_id", "ds"]
-    assert jd[1]["file_key"] == "synth_X2" and jd[1]["keys"] == ["test_id"]
+    assert jd[0]["file_key"] == "synth_X1" and jd[0]["keys"] == ["TEST_ID_COL", "DS_COL"]
+    assert jd[1]["file_key"] == "synth_X2" and jd[1]["keys"] == ["TEST_ID_COL"]
     waterfall = _read_env("stat_wide_merge")["results"]["waterfall"]
     n_screen = waterfall[-1]["remaining_count"]
     n_select = len(_read_env("final_var_select")["results"]["selected"])

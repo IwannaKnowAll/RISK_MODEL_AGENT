@@ -35,10 +35,10 @@
 
 2. 新列名规则(column_role_infer 角色卡「新列名」列):
 - 规范名仅 5 个:test_id(索引)/ id_number(身份证)/ mobile(手机号)/ ds(日期)/ month(月份);代码与 config 用英文名,回答用户用「中文名(英文名)」
-- 角色为 test_id/id_number/mobile/ds 时,新列名固定为角色值本身(锁定不可编辑);其他角色默认原始列名,用户可自定义(含冲突后缀);无「新名须原列名前缀」约束
+- 角色为 test_id/id_number/ds/mobile/target/month 六角色时,新列名锁定为 {ROLE}_COL 全大写(如 TEST_ID_COL/TARGET_COL,不可编辑);feature/exclude 默认原始列名,用户可自定义(含冲突后缀);无「新名须原列名前缀」约束
 - 约束:每个文件(含 data_Y)的 test_id/id_number/mobile/ds 角色列均可缺失,但不可四者同时缺失;校验失败 → 提示用户补列或终止
 - month 仅 data_Y 适用(月份唯一来源);data_X 中的月份类列兜底 feature
-- 映射持久化:确认时由新列名 ≠ 原始列名的行按 file_key 分组生成 config data.column_mapping,结构 {file_key: {原始列名: 新列名}};拼表前清洗(pre_join_clean)直接读取执行,无需重复输入
+- 映射持久化:确认时由新列名 ≠ 原始列名的行按 file_key 分组生成 config data.column_mapping,结构 {file_key: {原始列名: 新列名}};拼表前清洗(pre_join_clean)直接读取执行,无需重复输入;确认时同步写回 target_col/month_col(取对应角色行锁定新列名)与 ds_cols(ds 行新列名汇总),month_derive_from 非空时按 column_mapping 重映射为改名后列名
 
 3. 同名指标冲突(多 data_X):
 - 非关联键的指标列在不同 data_X 间同名 → 列出冲突列与所属文件,转交用户:标注后缀或终止(status=「invalid_data」)
@@ -58,7 +58,7 @@
 | exclude | 无关 | X / Y | exclude_cols | 禁止 LLM 推断,仅用户下拉选择 |
 
 - 连接键标记 join_key:枚举 not_key(默认)/ x_join_x / y_join_x / x_join_x+y_join_x(组合);x_join_x=各 data_X 之间按该键相互连接,y_join_x=data_Y 与 data_X 按该键连接;仅 test_id/id_number/mobile/ds 角色可标连接键,target/month/feature/exclude 强制 not_key,传入连接键报错
-- 每列记录字段:file_key(所属文件)、column(原始列名)、role(枚举值,单值字符串)、join_key(连接键枚举组合)、new_name(新列名,身份/日期角色锁定为角色值)、suspect(疑似无关标记)、basis(推断依据)、source(inferred / user_modified);suspect/basis 落信封供追溯,前端不展示
+- 每列记录字段:file_key(所属文件)、column(原始列名)、role(枚举值,单值字符串)、join_key(连接键枚举组合)、new_name(新列名,非 feature/exclude 角色锁定 {ROLE}_COL 大写)、suspect(疑似无关标记)、basis(推断依据)、source(inferred / user_modified);suspect/basis 落信封供追溯,前端不展示
 - LLM 推断参考:字段名 + 跨 run 历史确认记录(扫 artifacts/*/*_column_role_infer.json 取 user_confirmed=true,run_id 倒序,原始列名→role/新列名,仅取新 8 值行);确定性覆盖优先级:列名命中规范名→角色 > config target_col/month_col 命中 > data_X 字典成员→feature > LLM;LLM 输出非法/缺失/data_X 判不出 → feature,data_Y 判不出 → target;LLM 禁止输出 exclude
 - 疑似无关列:data_X 中字典不存在的列 → feature + suspect=true,确认表置顶重点提示,用户可下拉改 exclude;未配置字典时不做疑似无关标记(suspect 恒 false)
 - 确认时校验:target 在 data_Y 中恰好 1 列;month 在 data_Y 中至多 1 列,为 0 时须日期(ds)恰好 1 列(供派生月份,多余日期列改标 exclude)且无列映射为 month(防派生列撞名);每文件 test_id/id_number/mobile/ds 至少其一;y_join_x 键 ≥1 且存在于 data_Y 并存在于至少一个 data_X(并集覆盖即可,合并后宽表存在性由宽表连接(data_join)兜底校验);每个 x_join_x 键存在于至少一个 data_X,且每个 data_X 至少有 1 个可用 x_join_x 键(允许部分键文件);feature 仅 data_X;映射后列名重复/跨 data_X 同名指标冲突校验沿用「数据规范」3
@@ -121,7 +121,7 @@
 - 历史确认记录:扫 artifacts/*/*_column_role_infer.json(排除当前 run 子目录)取 user_confirmed=true,run_id 倒序,建原始列名→role/新列名参考表(仅取新 8 值行,旧枚举行忽略),注入 LLM prompt 作推断参考
 - 兜底与覆盖:确定性覆盖优先级=列名命中规范名→角色 > config target_col/month_col 命中 > data_X 字典成员→feature > LLM;LLM 非法/缺失/X 判不出 → feature,Y 判不出 → target;config id_cols/连接键命中仅作 prompt 参考,不硬覆盖
 - 疑似无关列:data_X 中字典不存在的列标 feature+suspect=true,确认表置顶;用户可下拉改 exclude
-- 决策点(单卡):角色卡五列=所属文件/原始列名/角色/连接键/新列名;角色 8 值单选下拉(显示「中文名(英文名)」,传英文名);连接键复选下拉 X join X / Y join X / Not Key(默认),Not Key 与前两者互斥;身份/日期角色新列名锁定为角色值,其他角色可自定义;冲突后缀在新列名列标注;确认后生成 column_mapping 写入 run 级 config 并落库,改标记录 source=user_modified
+- 决策点(单卡):角色卡五列=所属文件/原始列名/角色/连接键/新列名;角色 8 值单选下拉(显示「中文名(英文名)」,传英文名);连接键复选下拉 X join X / Y join X / Not Key(默认),Not Key 与前两者互斥;非 feature/exclude 角色新列名锁定 {ROLE}_COL 大写不可编辑,feature/exclude 可自定义;冲突后缀在新列名列标注;确认后生成 column_mapping 写入 run 级 config 并落库,改标记录 source=user_modified
 - 确认写入:run 级 config config/runs/{run_id}.json(起 run 时复制 default_config.json 创建,本 run 全部工具统一读取),不改 default_config.json;[CONFIRM] 回传由 webui server 结构化分流(校验+写 config+更新信封),不进主 Agent LLM;确认后 server 注记通知主 Agent 继续 WORKFLOW 下一步拼表前清洗(pre_join_clean)
 - 信封阶段:results.phase=roles_pending(待确认)/ confirmed(已确认);前端按 phase 渲染角色卡或收起
 - 产物:{run_id}_column_role_infer.json(列角色表:file_key/column/role/join_key/new_name/suspect/basis/source;results.key_matrix=文件×键可用性矩阵 {file_key: {规范键名: true/false}},由角色表确定性派生,元数据整理非计算,供确认卡辅助展示哪个文件有哪些连接键)

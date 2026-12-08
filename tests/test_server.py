@@ -95,7 +95,7 @@ def _role_rows():
     return [{"file_key": "data_x_1", "column": "f0", "role": "feature", "join_key": "not_key",
              "new_name": "f0", "suspect": True, "basis": "命中指标字典", "source": "inferred"},
             {"file_key": "data_x_1", "column": "phone_no", "role": "mobile", "join_key": "not_key",
-             "new_name": "mobile", "suspect": False, "basis": "LLM 语义推断", "source": "inferred"}]
+             "new_name": "MOBILE_COL", "suspect": False, "basis": "LLM 语义推断", "source": "inferred"}]
 
 
 def _pause_role(tmp_path, rid):
@@ -107,7 +107,7 @@ def _pause_role(tmp_path, rid):
 def _dec_roles():
     return {"column_roles": [
         {"file_key": "data_x_1", "column": "f0", "role": "exclude", "join_key": "not_key", "new_name": "f0"},
-        {"file_key": "data_x_1", "column": "phone_no", "role": "mobile", "join_key": "not_key", "new_name": "mobile"}]}
+        {"file_key": "data_x_1", "column": "phone_no", "role": "mobile", "join_key": "not_key", "new_name": "MOBILE_COL"}]}
 
 
 def test_confirm_rejected_when_not_paused(client, stub_advance):
@@ -189,8 +189,44 @@ def test_column_role_confirm_writeback(client, tmp_path, stub_advance):
     assert r0["suspect"] is True and r0["basis"] == "命中指标字典"
     assert r1["source"] == "inferred"  # 未改动行不改标
     cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
-    assert cfg["data"]["column_mapping"] == {"data_x_1": {"phone_no": "mobile"}}
+    assert cfg["data"]["column_mapping"] == {"data_x_1": {"phone_no": "MOBILE_COL"}}
     assert stub_advance == [rid]
+
+
+def test_confirm_locked_name_and_col_keys_writeback(client, tmp_path, stub_advance):
+    """B3:锁定角色新列名强制 {ROLE}_COL 大写(用户传任意值无效);
+    确认写回 target_col/month_col/ds_cols,month_derive_from 按 mapping 重映射"""
+    rid = client.post("/api/runs").json()["run_id"]
+    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["data"]["data_y"] = "data/synth_Y.csv"
+    cfg["data"]["month_derive_from"] = "ds"
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    rows = _role_rows() + [
+        {"file_key": "synth_Y", "column": "label", "role": "target", "join_key": "not_key",
+         "new_name": "label", "suspect": False, "basis": "b", "source": "inferred"},
+        {"file_key": "synth_Y", "column": "month", "role": "month", "join_key": "not_key",
+         "new_name": "month", "suspect": False, "basis": "b", "source": "inferred"},
+        {"file_key": "synth_Y", "column": "ds", "role": "ds", "join_key": "y_join_x",
+         "new_name": "ds", "suspect": False, "basis": "b", "source": "inferred"}]
+    _mk_env(tmp_path, rid, "data_peek")
+    _mk_env(tmp_path, rid, "column_role_infer",
+            {"phase": "roles_pending", "column_roles": rows, "user_confirmed": False})
+    dec = {"column_roles": [{k: r[k] for k in ("file_key", "column", "role", "join_key", "new_name")}
+                            for r in rows]}
+    dec["column_roles"][1]["new_name"] = "whatever"  # mobile 行传任意值,应被锁定覆盖
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    names = {(r["file_key"], r["column"]): r["new_name"] for r in env["results"]["column_roles"]}
+    assert names[("data_x_1", "phone_no")] == "MOBILE_COL"
+    assert names[("synth_Y", "label")] == "TARGET_COL"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert cfg["data"]["target_col"] == "TARGET_COL"
+    assert cfg["data"]["month_col"] == "MONTH_COL"
+    assert cfg["data"]["ds_cols"] == ["DS_COL"]
+    assert cfg["data"]["month_derive_from"] == "DS_COL"
 
 
 def test_confirm_mapping_feeds_clean(client, tmp_path, stub_advance):
@@ -228,7 +264,7 @@ def test_confirm_mapping_feeds_clean(client, tmp_path, stub_advance):
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     clean(cfg, rid)
     header = pd.read_csv(tmp_path / "data" / f"{rid}_X_Cleanedu_x.csv", nrows=0).columns.tolist()
-    assert "test_id" in header, "清洗 csv 未改名:confirm 写回 column_mapping 格式与 data_clean 期望不符"
+    assert "TEST_ID_COL" in header, "清洗 csv 未改名:confirm 写回 column_mapping 格式与 data_clean 期望不符"
 
 
 def test_fst_confirm_writeback(client, tmp_path, stub_advance):

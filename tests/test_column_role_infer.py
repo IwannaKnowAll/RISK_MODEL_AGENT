@@ -12,7 +12,7 @@ TEMPLATE = json.loads((ROOT / "config" / "default_config.json").read_text(encodi
 def _data_cfg():
     return {"dict_file": "data/dict.csv", "dict_name_col": "name", "dict_desc_col": "desc",
             "target_col": "label", "month_col": "month",
-            "x_join_x_keys": ["test_id"], "y_join_x_keys": ["test_id", "ds"]}
+            "x_join_x_keys": ["TEST_ID_COL"], "y_join_x_keys": ["TEST_ID_COL", "DS_COL"]}
 
 
 def _peek_env(envelope, x_cols=("test_id", "f001", "mystery"), y_cols=("test_id", "label", "month", "extra")):
@@ -72,7 +72,7 @@ def test_auto_infer_and_config_writeback(sandbox, cfg, envelope, monkeypatch):
     roles = _roles(resp)
     # 确定性:规范名命中 + 连接键组合枚举
     assert roles[("synth_X1", "test_id")]["role"] == "test_id"
-    assert roles[("synth_X1", "test_id")]["new_name"] == "test_id"
+    assert roles[("synth_X1", "test_id")]["new_name"] == "TEST_ID_COL"
     assert roles[("synth_X1", "test_id")]["join_key"] == "x_join_x+y_join_x"
     # 字典成员 → feature,不 suspect
     assert roles[("synth_X1", "f001")]["role"] == "feature"
@@ -225,6 +225,26 @@ def test_no_pending_skips_llm(sandbox, cfg, envelope, monkeypatch):
     resp = _call()
     assert resp["exit_code"] == 0
     assert resp["summary"] == {"files": 2, "columns": 5, "features": 1}
+
+
+def test_locked_role_col_names(sandbox, cfg, envelope, monkeypatch):
+    """B3:非 feature/exclude 角色新列名锁定 {ROLE}_COL 全大写,feature 保留原始列名"""
+    _write_dict(sandbox)
+    _peek_env(envelope, x_cols=("mobile", "f001"), y_cols=("ds", "label", "month"))
+    cfg(data=_data_cfg(), prompts={"column_role_infer": TEMPLATE})
+
+    def boom(messages):
+        raise AssertionError("全确定性不应调 LLM")
+
+    monkeypatch.setattr("agents.llm_client.call_llm", boom)
+    resp = _call()
+    assert resp["exit_code"] == 0
+    roles = _roles(resp)
+    assert roles[("synth_X1", "mobile")]["new_name"] == "MOBILE_COL"
+    assert roles[("synth_X1", "f001")]["new_name"] == "f001"
+    assert roles[("synth_Y", "ds")]["new_name"] == "DS_COL"
+    assert roles[("synth_Y", "label")]["new_name"] == "TARGET_COL"
+    assert roles[("synth_Y", "month")]["new_name"] == "MONTH_COL"
 
 
 def test_y_row_no_x_join_x(sandbox, cfg, envelope, monkeypatch):

@@ -470,6 +470,7 @@ def run_events(run_id: str, request: Request, last_id: int = 0):
 ROLE_ENUM = ("test_id", "id_number", "ds", "mobile", "target", "month", "feature", "exclude")
 JOIN_KEY_ENUM = ("not_key", "x_join_x", "y_join_x", "x_join_x+y_join_x")
 CANONICAL_ID = ("test_id", "id_number", "mobile", "ds")  # 与 agents/preprocess_agent.py 同源,改则同改
+LOCKED_ROLES = tuple(r for r in ROLE_ENUM if r not in ("feature", "exclude"))  # 新列名锁定 {ROLE}_COL 大写,同源同改
 
 
 def _bad_param(msg):
@@ -502,7 +503,7 @@ def run_config(run_id: str):
 def _merge_role_rows(run_id, decisions):
     """角色行校验+内存合并(确认写回与拼表前预检共用,不落盘):
     decisions.column_roles 按(file_key,column)全量合并,保留 suspect/basis,
-    改动行 source=user_modified;CANONICAL_ID 角色新列名锁定角色值。返回 (env, rows)"""
+    改动行 source=user_modified;非 feature/exclude 角色新列名锁定 {ROLE}_COL 大写。返回 (env, rows)"""
     env = _read_envelope(run_id, "column_role_infer")
     rows = env["results"]["column_roles"]
     dec = decisions.get("column_roles")
@@ -528,7 +529,7 @@ def _merge_role_rows(run_id, decisions):
             _bad_param("new_name 须为非空字符串")
     for d in dec:
         r = index[(d["file_key"], d["column"])]
-        new_name = d["role"] if d["role"] in CANONICAL_ID else d["new_name"]
+        new_name = f"{d['role'].upper()}_COL" if d["role"] in LOCKED_ROLES else d["new_name"]
         if (r["role"], r["join_key"], r["new_name"]) != (d["role"], d["join_key"], new_name):
             r["source"] = "user_modified"
         r.update(role=d["role"], join_key=d["join_key"], new_name=new_name)
@@ -546,7 +547,9 @@ def _merge_role_rows(run_id, decisions):
 def _confirm_column_role_infer(run_id, decisions, cfg):
     """列角色推断(column_role_infer)确认写回(仅用户明文开始拼表前清洗触发):
     合并角色行后置 confirmed/user_confirmed,config column_mapping 按 new_name≠原始列名行生成,
-    x_join_x_keys/y_join_x_keys 写回角色行解析键(最近一次预检解析的入参)"""
+    x_join_x_keys/y_join_x_keys 写回角色行解析键(最近一次预检解析的入参);
+    target_col/month_col 取对应角色行锁定新列名,ds_cols 汇总 ds 行新列名,
+    month_derive_from 非空时按 column_mapping 重映射为改名后列名"""
     env, rows = _merge_role_rows(run_id, decisions)
     env["results"]["phase"] = "confirmed"
     env["results"]["user_confirmed"] = True
@@ -554,6 +557,15 @@ def _confirm_column_role_infer(run_id, decisions, cfg):
     xk, yk = derive_join_keys(rows)
     cfg["data"]["x_join_x_keys"] = xk
     cfg["data"]["y_join_x_keys"] = yk
+    for role, key in (("target", "target_col"), ("month", "month_col")):
+        hit = next((r for r in rows if r["role"] == role), None)
+        if hit:
+            cfg["data"][key] = hit["new_name"]
+    cfg["data"]["ds_cols"] = sorted({r["new_name"] for r in rows if r["role"] == "ds"})
+    src = cfg["data"].get("month_derive_from")
+    if src:
+        ymap = cfg["data"]["column_mapping"].get(Path(cfg["data"]["data_y"]).stem, {})
+        cfg["data"]["month_derive_from"] = ymap.get(src, src)
     _write_envelope(run_id, "column_role_infer", env)
 
 
