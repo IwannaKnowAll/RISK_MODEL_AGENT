@@ -26,6 +26,7 @@ from agents.scheduler import WORKFLOW, advance, locate_next, is_dispatch_release
 from agents.tool_runner import run_tool
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent
+from agents.param_parser import parse_query
 from tools.common.io_utils import new_run_id
 from tools.role_precheck import derive_column_mapping, derive_join_keys, precheck as role_precheck_calc
 
@@ -232,6 +233,7 @@ class RunSession:
         self.msg_marks = []      # 与 display 1:1 对齐:该展示条目录入时 messages 长度(回退截断锚)
         self.notes = []          # [(messages 下标, 步骤注册表序)] confirm 系统注记登记(回退联删)
         self.rerun_peek = False  # data_peek 重入标记:信封已存在又新登记该步入参,放行轮强制重执行数据窥探(data_peek)
+        self.pending_list_files = None  # 自然语言文件清单待执行动作:回显后等「继续」才直调(与 JSON 登记同纪律)
 
 
 _sessions = {}
@@ -312,16 +314,39 @@ def _generic_list_files(sess, run_id, query, params, q):
     q.put({"type": "done"})
 
 
+def _pending_list_files_echo(sess, run_id, query, params, q):
+    """自然语言文件清单(list_files)请求:登记待执行动作并回显,用户回复「继续」才直调;
+    缺目录路径不登记 pending,引导补参;不推进流程、不走 LLM"""
+    anchor = _turn_anchor(locate_next(run_id))
+    sess.msg_marks.append(len(sess.messages))
+    sess.display.append({"role": "user", "content": query, "step_idx": anchor})
+    inp = params.get("input")
+    if isinstance(inp, str) and inp:
+        sess.pending_list_files = params
+        text = f"已理解为文件清单(list_files)请求,目录:`{inp}`。回复「继续」执行。"
+    else:
+        text = ("文件清单(list_files)缺少入参:请说明目录路径,"
+                '或发送 {"list_files": {"input": "<目录路径>"}}')
+    sess.messages.append({"role": "user", "content": f"[系统注记] {text}"})
+    sess.msg_marks.append(len(sess.messages))
+    sess.display.append({"role": "assistant", "content": text, "step_idx": anchor})
+    q.put({"type": "token", "delta": text})
+    q.put({"type": "done"})
+
+
 def _chat_turn(sess, run_id, query, q):
     """对话轮工作线程:缺参前置门 → advance 单步推进 → bot.run 流式生成 → 相邻 yield 差量入队。
     与 main.py chat 同口径:JSON 对象输入视为入参登记(只登记不执行,调度门等「继续/执行/开始」放行);
+    非 JSON 自然语言先过 param_parser:params→登记+回显、list_files→pending 等放行、release→放行、chat→对话;
     放行轮至多执行一步即停;状态机状态随用户消息附上。
-    例外:JSON 含 list_files 键 → 通用工具分支,不推进流程"""
+    例外:JSON 含 list_files 键 → 通用工具分支立即直调,不推进流程"""
     try:
         try:
             p = json.loads(query)
         except json.JSONDecodeError:
             p = None
+        release = is_dispatch_release(query)  # 前缀放行匹配单源,命中则免解析器 LLM 调用
+        parsed_note = ""  # 自然语言解析入参注记:随用户消息附上,供 LLM 回显
         if isinstance(p, dict):
             if "list_files" in p:
                 _generic_list_files(sess, run_id, query, p["list_files"], q)
@@ -329,9 +354,27 @@ def _chat_turn(sess, run_id, query, q):
             sess.step_params.update(p)
             if "data_peek" in p and _read_envelope(run_id, "data_peek") is not None:
                 sess.rerun_peek = True  # 信封已存在又新登记窥探文件:放行轮强制重执行数据窥探(data_peek)
+        elif not release:
+            parsed = parse_query(query, locate_next(run_id), PARAM_TEMPLATES, REQUIRED_PARAMS,
+                                 [d["content"] for d in sess.display[-6:]])
+            if parsed["intent"] == "params":
+                sess.step_params.update(parsed["params"])
+                if "data_peek" in parsed["params"] and _read_envelope(run_id, "data_peek") is not None:
+                    sess.rerun_peek = True
+                parsed_note = f"\n[自然语言解析入参] {json.dumps(parsed['params'], ensure_ascii=False)}"
+            elif parsed["intent"] == "list_files":
+                _pending_list_files_echo(sess, run_id, query, parsed["params"], q)
+                return
+            elif parsed["intent"] == "release":
+                release = True
+            # intent=chat:原对话轮,不放行
+        if release and sess.pending_list_files is not None:
+            params = sess.pending_list_files  # 放行先消耗待执行文件清单动作,不推进 WORKFLOW
+            sess.pending_list_files = None
+            _generic_list_files(sess, run_id, query, params, q)
+            return
         sess.events.emit({"type": "state_read_start"})
         # 缺参前置门在 advance 内逐执行步校验(required_params),缺参返回 need_params 不落失败信封
-        release = is_dispatch_release(query)
         rerun = "data_peek" if release and sess.rerun_peek else None
         if release:
             sess.rerun_peek = False  # 放行已消耗,重入标记清除
@@ -347,7 +390,7 @@ def _chat_turn(sess, run_id, query, q):
         anchor = _turn_anchor(state)
         sess.msg_marks.append(len(sess.messages))
         sess.messages.append({"role": "user",
-                              "content": f"[run_id={run_id}] {query}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
+                              "content": f"[run_id={run_id}] {query}{parsed_note}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
         sess.display.append({"role": "user", "content": query, "step_idx": anchor})
         prev = ""
         response = []

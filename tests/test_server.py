@@ -337,6 +337,7 @@ def test_dispatch_release_channels(client, tmp_path, stub_advance, monkeypatch):
             yield [{"role": "assistant", "content": "ok"}]
 
     monkeypatch.setattr(server, "build_main_agent", lambda cfg: _Bot())
+    monkeypatch.setattr(server, "parse_query", lambda *a, **k: {"intent": "chat", "params": {}})
     rid = client.post("/api/runs").json()["run_id"]
     client.post(f"/api/runs/{rid}/chat", json={"query": "继续"})
     assert stub_advance.flags[-1] is True
@@ -703,3 +704,83 @@ def test_chat_list_files_missing_input(client, tmp_path, stub_advance, monkeypat
     body = _chat_sse(client, rid, json.dumps({"list_files": {}}))
     assert "缺参" in body
     assert not stub_advance
+
+
+#============== T8:自然语言入参解析 chat 通路 ===============
+
+def _stub_parser(monkeypatch, intent, params=None):
+    """parse_query 桩:固定意图返回,避免真实 LLM 调用"""
+    monkeypatch.setattr(server, "parse_query", lambda *a, **k: {"intent": intent, "params": params or {}})
+
+
+def test_chat_nl_params_register_no_execute(client, tmp_path, stub_advance, monkeypatch):
+    """自然语言 params 意图:登记入参不执行,解析注记随用户消息附上供 LLM 回显;放行轮执行"""
+    _stub_bot(monkeypatch)
+    _stub_parser(monkeypatch, "params", {"data_peek": {"input": "data/a.csv"}})
+    rid = client.post("/api/runs").json()["run_id"]
+    _chat_sse(client, rid, "帮我窥探 data/a.csv")
+    assert stub_advance.flags[-1] is False
+    sess = server._get_session(rid)
+    assert sess.step_params["data_peek"] == {"input": "data/a.csv"}
+    assert "[自然语言解析入参]" in sess.messages[-2]["content"]
+    _chat_sse(client, rid, "继续")  # 前缀放行免解析器
+    assert stub_advance.flags[-1] is True
+
+
+def test_chat_nl_release_intent(client, tmp_path, stub_advance, monkeypatch):
+    """自然语言 release 意图(非前缀匹配):视为放行 dispatch_approved=True"""
+    _stub_bot(monkeypatch)
+    _stub_parser(monkeypatch, "release")
+    rid = client.post("/api/runs").json()["run_id"]
+    _chat_sse(client, rid, "好的,执行吧")
+    assert stub_advance.flags[-1] is True
+
+
+def test_chat_prefix_release_skips_parser(client, tmp_path, stub_advance, monkeypatch):
+    """「继续/执行/开始」前缀放行命中即免解析器 LLM 调用"""
+    _stub_bot(monkeypatch)
+
+    def _boom(*a, **k):
+        raise AssertionError("前缀放行不应调用解析器")
+
+    monkeypatch.setattr(server, "parse_query", _boom)
+    rid = client.post("/api/runs").json()["run_id"]
+    _chat_sse(client, rid, "继续")
+    assert stub_advance.flags[-1] is True
+
+
+def test_chat_nl_list_files_pending_then_release(client, tmp_path, stub_advance, monkeypatch):
+    """自然语言 list_files 意图:登记 pending 回显不直调;「继续」放行才直调,消耗后清除、不推进 WORKFLOW"""
+    _stub_bot(monkeypatch)
+    _stub_parser(monkeypatch, "list_files", {"input": str(tmp_path)})
+    calls = []
+
+    def fake_run_tool(script, run_id, step, extra_args=None, **kw):
+        calls.append(extra_args)
+        return json.dumps({"status": "success", "results": {"markdown": "| 文件名 | 层级 | 绝对路径 |\n|---|---|---|\n| f1.txt | 1 | x |"}})
+
+    monkeypatch.setattr(server, "run_tool", fake_run_tool)
+    (tmp_path / "f1.txt").write_text("x", encoding="utf-8")
+    rid = client.post("/api/runs").json()["run_id"]
+    body = _chat_sse(client, rid, "看看目录里有哪些文件")
+    assert not calls and not stub_advance
+    assert "继续" in body
+    sess = server._get_session(rid)
+    assert sess.pending_list_files == {"input": str(tmp_path)}
+    body2 = _chat_sse(client, rid, "继续")
+    assert len(calls) == 1 and calls[0] == ["--input", str(tmp_path)]
+    assert not stub_advance and sess.pending_list_files is None
+    assert "f1.txt" in body2
+
+
+def test_chat_nl_list_files_missing_input(client, tmp_path, stub_advance, monkeypatch):
+    """自然语言 list_files 缺目录:不登记 pending,引导补参;后续「继续」走 WORKFLOW 放行"""
+    _stub_bot(monkeypatch)
+    _stub_parser(monkeypatch, "list_files", {})
+    rid = client.post("/api/runs").json()["run_id"]
+    body = _chat_sse(client, rid, "列出文件")
+    assert "目录路径" in body and not stub_advance
+    sess = server._get_session(rid)
+    assert sess.pending_list_files is None
+    _chat_sse(client, rid, "继续")
+    assert stub_advance.flags[-1] is True
