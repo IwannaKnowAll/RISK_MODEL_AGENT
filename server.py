@@ -22,7 +22,7 @@ import pandas as pd
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from agents.scheduler import WORKFLOW, advance, locate_next, _read_envelope, _step_done
+from agents.scheduler import WORKFLOW, advance, locate_next, is_dispatch_release, _read_envelope, _step_done
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent
 from tools.common.io_utils import new_run_id
@@ -299,7 +299,8 @@ def _chat_turn(sess, run_id, query, q):
         # 缺参前置门在 advance 循环内逐执行步校验(required_params),缺参返回 need_params 不落失败信封
         state = advance(run_id, step_params=sess.step_params,
                         on_event=lambda e: _emit_step_event(sess, e),
-                        required_params=REQUIRED_PARAMS)
+                        required_params=REQUIRED_PARAMS,
+                        dispatch_approved=is_dispatch_release(query))
         if state["state"] == "need_params":
             state["param_template"] = PARAM_TEMPLATES.get(state["step"])
         sess.events.emit({"type": "state_read_end"})
@@ -532,13 +533,15 @@ _CONFIRM_HANDLERS = {
 }
 
 
-def _advance_bg(sess, run_id):
-    """确认/重试后的后台推进线程:advance(on_event→events)+终态 state 事件;不走 LLM"""
+def _advance_bg(sess, run_id, dispatch_approved=False):
+    """确认/重试后的后台推进线程:advance(on_event→events)+终态 state 事件;不走 LLM。
+    dispatch_approved:confirm 通路默认 False(确认后下游决策步仍须调度门);retry 用户显式触发传 True"""
     try:
         sess.events.emit({"type": "state_read_start"})
         state = advance(run_id, step_params=sess.step_params,
                         on_event=lambda e: _emit_step_event(sess, e),
-                        required_params=REQUIRED_PARAMS)
+                        required_params=REQUIRED_PARAMS,
+                        dispatch_approved=dispatch_approved)
         if state["state"] == "need_params":
             state["param_template"] = PARAM_TEMPLATES.get(state["step"])
         sess.events.emit({"type": "state_read_end"})
@@ -614,7 +617,7 @@ def retry(run_id: str):
     if not sess.lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")
     sess.events.emit({"type": "retry", "step": loc["step"], "label": step_label(loc["step"])})
-    threading.Thread(target=_advance_bg, args=(sess, run_id), daemon=True).start()
+    threading.Thread(target=_advance_bg, args=(sess, run_id, True), daemon=True).start()
     return {"run_id": run_id, "step": loc["step"], "status": "retrying"}
 
 

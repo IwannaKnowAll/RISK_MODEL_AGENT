@@ -77,7 +77,8 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
         assert status["status"] == "success"
 
     # 推进至列角色推断(column_role_infer)决策暂停:字典覆盖 12 特征 + 桩推断 cust_no
-    r = advance(RUN, config=CFG, step_params={"column_role_infer": {"data_y": "synth_Y"}})
+    r = advance(RUN, config=CFG, step_params={"column_role_infer": {"data_y": "synth_Y"}},
+                dispatch_approved=True)
     assert r["state"] == "paused" and r["step"] == "column_role_infer"
     assert r["results"]["phase"] == "roles_pending" and r["results"]["user_confirmed"] is False
     assert r["summary"]["features"] == 12
@@ -103,14 +104,14 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     _confirm("analysis_fst_var_select")
 
     # 推进至指标终筛(final_var_select)决策暂停:真实统计筛选,只断言结构性
-    r = advance(RUN, config=CFG)
+    r = advance(RUN, config=CFG, dispatch_approved=True)
     assert r["state"] == "paused" and r["step"] == "final_var_select"
     selected = r["results"]["selected"]
     assert selected and set(selected) <= FEATURES
     _confirm("final_var_select")
 
     # 推进至超参挑选(hyperparam_choose)决策暂停:真实寻参 6 trial,纯确定性排序
-    r = advance(RUN, config=CFG)
+    r = advance(RUN, config=CFG, dispatch_approved=True)
     assert r["state"] == "paused" and r["step"] == "hyperparam_choose"
     assert r["results"]["chosen_params"] and isinstance(r["results"]["trial_id"], int)
     # SHAP贡献分析(shap_contrib_analysis):6 trials 全分析(shap_top_n 默认 20),llm_advice 由 Agent 写回固定标注

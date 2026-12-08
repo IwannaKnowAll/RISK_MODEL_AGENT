@@ -64,11 +64,17 @@ def _prefix(tmp_path, run_id, last_step):
 
 @pytest.fixture
 def stub_advance(monkeypatch):
-    """advance 桩:避免真实执行;记录调用供断言"""
-    calls = []
+    """advance 桩:避免真实执行;记录调用供断言(flags 逐次记录 dispatch_approved)"""
+    class _Calls(list):
+        def __init__(self):
+            super().__init__()
+            self.flags = []
 
-    def fake(run_id, config=None, step_params=None, on_event=None, required_params=None):
+    calls = _Calls()
+
+    def fake(run_id, config=None, step_params=None, on_event=None, required_params=None, dispatch_approved=False):
         calls.append(run_id)
+        calls.flags.append(dispatch_approved)
         return {"state": "done", "executed": []}
 
     monkeypatch.setattr(server, "advance", fake)
@@ -261,6 +267,7 @@ def test_retry_gate(client, tmp_path, stub_advance):
     assert resp.status_code == 200 and resp.json()["step"] == "data_peek"
     _wait_bg(rid)
     assert stub_advance == [rid]
+    assert stub_advance.flags[-1] is True  # retry 用户显式触发视为放行
     # paused 场景不可重试
     rid2 = client.post("/api/runs").json()["run_id"]
     _pause_role(tmp_path, rid2)
@@ -277,6 +284,31 @@ def test_retry_analysis_route_envelope_name(client, tmp_path, stub_advance):
     assert resp.status_code == 200
     _wait_bg(rid)
     assert stub_advance == [rid]
+
+
+def test_dispatch_release_channels(client, tmp_path, stub_advance, monkeypatch):
+    """放行通道:chat「继续」→dispatch_approved=True,普通 query→False;
+    confirm 后台推进→False(确认后下游决策步仍须调度门)"""
+    monkeypatch.setitem(server.LLM_config, "api_key", "test-key")
+
+    class _Bot:
+        def run(self, messages):
+            yield [{"role": "assistant", "content": "ok"}]
+
+    monkeypatch.setattr(server, "build_main_agent", lambda cfg: _Bot())
+    rid = client.post("/api/runs").json()["run_id"]
+    client.post(f"/api/runs/{rid}/chat", json={"query": "继续"})
+    assert stub_advance.flags[-1] is True
+    client.post(f"/api/runs/{rid}/chat", json={"query": "看看进度"})
+    assert stub_advance.flags[-1] is False
+    # confirm 通路:确认写回后后台推进不放行
+    rid2 = client.post("/api/runs").json()["run_id"]
+    _pause_role(tmp_path, rid2)
+    resp = client.post(f"/api/runs/{rid2}/confirm",
+                       json={"step": "column_role_infer", "decisions": _dec_roles()})
+    assert resp.status_code == 200
+    _wait_bg(rid2)
+    assert stub_advance.flags[-1] is False
 
 
 def test_run_config_readonly(client):

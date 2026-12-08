@@ -3,6 +3,7 @@
 # 信封即状态事实源:artifacts/{run_id}_{step}.json,不新增 run 级状态文件
 # LLM 不参与推进;本模块只做「定位→组参→直调→解析」,返回结构化状态交 LLM 解读
 import json
+import re
 from pathlib import Path
 
 from qwen_agent.tools.base import TOOL_REGISTRY
@@ -82,13 +83,25 @@ def locate_next(run_id):
 
 #============== 确定性推进 ===============
 
-def advance(run_id, config=None, step_params=None, on_event=None, required_params=None):
+# 放行匹配器(单源,server.py 与 main.py 共用):对话自然语言「继续/执行/开始」开头即显式放行;
+# JSON 入参登记以 { 开头,自然不匹配
+DISPATCH_RELEASE_RE = re.compile(r"^(继续|执行|开始)")
+
+
+def is_dispatch_release(query):
+    """判定用户本轮输入是否为显式调度放行(「继续/执行/开始」开头,strip 后匹配)"""
+    return bool(DISPATCH_RELEASE_RE.match(query.strip()))
+
+
+def advance(run_id, config=None, step_params=None, on_event=None, required_params=None, dispatch_approved=False):
     """推进循环:定位 → 缺参前置门 → 组参 {step, run_id}(+config+透传参数)→ 同进程直调 FunctionAgent.call → 解析单行 JSON。
     success 进下一步;决策暂停 / 缺参 / 非 success(exit_code 2/3/4)停止,返回结构化状态交 LLM 解读。
     step_params:{步骤英文名: {额外入参}},如 {"data_peek": {"input": "data/x.csv"}}
     on_event:可选事件回调(默认 None,CLI 行为不变);直调前发 step_start,解析状态行后发 step_end(携带状态行字段)
     required_params:可选 {步骤英文名: [必填键]}(默认 None,CLI 行为不变);循环内每个待执行步直调前校验,
-    缺键即返回 state=need_params(携带 missing_params),不直调工具、不落失败信封(AGENT/main_agent.md「缺参引导」)"""
+    缺键即返回 state=need_params(携带 missing_params),不直调工具、不落失败信封(AGENT/main_agent.md「缺参引导」)
+    dispatch_approved:执行前调度确认门放行标记(决策点隔离调度纪律,AGENT/main_agent.md);
+    False 时下一步为决策步即返回 state=await_dispatch 不直调;fst_var_select 全程豁免(其前置分析阈值确认即执行前决策点)"""
     executed = []  # 本次 advance 已执行步骤的状态行摘要
     while True:
         loc = locate_next(run_id)
@@ -97,6 +110,10 @@ def advance(run_id, config=None, step_params=None, on_event=None, required_param
         if loc["state"] == "paused":
             return {**loc, "executed": executed}
         step = loc["step"]
+        # 执行前调度确认门:下一步为决策步且未放行 → 不直调,返回 await_dispatch 交 LLM 呈现待用户放行
+        if loc.get("decision") and step != "fst_var_select" and not dispatch_approved:
+            return {"state": "await_dispatch", "step": step, "agent": loc["agent"],
+                    "summary": executed[-1]["summary"] if executed else {}, "executed": executed}
         missing = [k for k in (required_params or {}).get(step, [])
                    if k not in (step_params or {}).get(step, {})]
         if missing:

@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 # tests/test_scheduler.py — scheduler 调度层单测:定位/决策暂停恢复/fst_var_select 特判/推进停止/入口一致性
+from pathlib import Path
+
 from agents import scheduler
 from agents.scheduler import WORKFLOW, advance, locate_next
 from conftest import RUN
@@ -66,7 +68,7 @@ def test_advance_stops_on_failure(envelope, cfg):
     """推进遇失败步骤(column_role_infer 缺 data_y):stopped/error/exit 2,不裸崩,error.hint 供 LLM 解读"""
     cfg()  # run 级 config 起 run 必建;column_role_infer 需读 mock_mode 开关
     envelope("data_peek")
-    r = advance(RUN)
+    r = advance(RUN, dispatch_approved=True)
     assert r["state"] == "stopped" and r["step"] == "column_role_infer"
     assert r["status"] == "error" and r["exit_code"] == 2
     assert r["error"]["code"] == "missing_param" and r["error"]["hint"]
@@ -95,6 +97,40 @@ def test_advance_done_noop(sandbox, envelope):
     r2 = advance(RUN)
     assert r1 == r2 == {"state": "done", "executed": []}
     assert {p.name: p.read_bytes() for p in (sandbox / "artifacts").iterdir()} == before
+
+
+def test_dispatch_gate_blocks_decision_step(envelope, cfg):
+    """执行前调度确认门:下一步为决策步且未放行 → await_dispatch,信封未生成、executed==[];
+    放行后执行该决策步(缺 data_y 业务失败,证明门已放行)"""
+    cfg()
+    envelope("data_peek")
+    r = advance(RUN)
+    assert r["state"] == "await_dispatch" and r["step"] == "column_role_infer"
+    assert r["executed"] == [] and r["summary"] == {}
+    assert not Path("artifacts", f"{RUN}_column_role_infer.json").exists()
+    assert not Path("errors", f"{RUN}_column_role_infer.json").exists()
+    r = advance(RUN, dispatch_approved=True)
+    assert r["state"] == "stopped" and r["step"] == "column_role_infer"
+
+
+def test_dispatch_gate_fst_exempt(envelope, cfg):
+    """fst_var_select 全程豁免:前置分析已确认,未放行 advance 仍直调初筛(非 await_dispatch)"""
+    cfg()
+    for step in ("data_peek", "column_role_infer", "pre_join_clean", "data_join",
+                 "missing_single_stats", "iv_decay_stats", "psi_stats"):
+        envelope(step, {"user_confirmed": True})
+    envelope("stat_wide_merge", {})
+    envelope("analysis_fst_var_select", {"user_confirmed": True})
+    r = advance(RUN)
+    assert r["state"] == "stopped" and r["step"] == "fst_var_select"
+
+
+def test_is_dispatch_release():
+    """放行匹配器:「继续/执行/开始」开头即放行;JSON 入参登记与其他文本不匹配"""
+    for q in ("继续", "执行", "开始", "  继续执行", "执行吧"):
+        assert scheduler.is_dispatch_release(q)
+    for q in ('{"data_peek": {"input": "data/x.csv"}}', "请继续", "帮我看看数据", ""):
+        assert not scheduler.is_dispatch_release(q)
 
 
 def test_entry_uses_same_state_machine(sandbox):

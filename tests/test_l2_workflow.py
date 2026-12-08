@@ -57,8 +57,14 @@ def test_l2_mock_end_to_end(sandbox):
             {"step": "data_peek", "run_id": RUN, "config": CFG, "input": path}, ensure_ascii=False)))
         assert status["status"] == "success"
 
-    # 推进至列角色推断(column_role_infer)决策暂停
+    # 执行前调度确认门:未放行不执行决策步,await_dispatch 且信封未生成
     r = advance(RUN, config=CFG, step_params={"column_role_infer": {"data_y": "synth_Y"}})
+    assert r["state"] == "await_dispatch" and r["step"] == "column_role_infer" and r["executed"] == []
+    assert not _env_path("column_role_infer").exists()
+
+    # 放行后推进至列角色推断(column_role_infer)决策暂停
+    r = advance(RUN, config=CFG, step_params={"column_role_infer": {"data_y": "synth_Y"}},
+                dispatch_approved=True)
     assert r["state"] == "paused" and r["step"] == "column_role_infer"
     assert r["results"]["phase"] == "roles_pending" and r["results"]["user_confirmed"] is False
     assert r["summary"]["features"] == 12
@@ -76,13 +82,13 @@ def test_l2_mock_end_to_end(sandbox):
     _confirm("analysis_fst_var_select")
 
     # 推进至指标终筛(final_var_select)决策暂停:初筛存活 7,簇内去重后保留 6
-    r = advance(RUN, config=CFG)
+    r = advance(RUN, config=CFG, dispatch_approved=True)
     assert r["state"] == "paused" and r["step"] == "final_var_select"
     assert set(r["results"]["selected"]) == {"f0_01", "f0_02", "f0_04", "score_01", "score_02", "score_03"}
     _confirm("final_var_select")
 
     # 推进至超参挑选(hyperparam_choose)决策暂停
-    r = advance(RUN, config=CFG)
+    r = advance(RUN, config=CFG, dispatch_approved=True)
     assert r["state"] == "paused" and r["step"] == "hyperparam_choose"
     assert r["results"]["chosen_params"] and isinstance(r["results"]["trial_id"], int)
     _confirm("hyperparam_choose")

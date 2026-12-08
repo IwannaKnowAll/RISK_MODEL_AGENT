@@ -1292,6 +1292,8 @@ function handleProcessEvent(e) {
     } else if (e.state === "need_params") {
       addLine("缺少入参 " + e.label + ":" + (e.missing_params || []).join(", ") + ",请按模板补参后发送", "msg-system");
       renderNeedParamsCard(e);
+    } else if (e.state === "await_dispatch") {
+      addLine("待调度确认 " + e.label + ",回复「继续」后执行", "msg-system");
     }
     setChatEnabled(!store.streaming && !!store.runId);
     refreshRuns();

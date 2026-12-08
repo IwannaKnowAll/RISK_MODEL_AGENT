@@ -17,7 +17,7 @@ from qwen_agent.tools.base import TOOL_REGISTRY
 
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent, FUNCTION_LIST
-from agents.scheduler import WORKFLOW, advance
+from agents.scheduler import WORKFLOW, advance, is_dispatch_release
 from tools.common.io_utils import new_run_id
 
 #============== 框架自检 ===============
@@ -74,7 +74,8 @@ def chat(resume_run_id=None):
             p = None
         if isinstance(p, dict):
             step_params.update(p)  # JSON 对象输入视为入参登记
-        state = advance(run_id, step_params=step_params)  # 确定性推进,返回结构化状态
+        state = advance(run_id, step_params=step_params,
+                        dispatch_approved=is_dispatch_release(query))  # 确定性推进,返回结构化状态
         messages.append({"role": "user",
                          "content": f"[run_id={run_id}] {query}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
         response = []  # 本轮 AGENT 返回的消息列表
