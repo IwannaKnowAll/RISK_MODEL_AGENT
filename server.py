@@ -26,6 +26,7 @@ from agents.scheduler import WORKFLOW, advance, locate_next, _read_envelope, _st
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent
 from tools.common.io_utils import new_run_id
+from tools.role_precheck import derive_join_keys, precheck as role_precheck_calc
 
 #============== 步骤中文名映射(AGENTS.md 2.4 注册表镜像,同源改则同改) ===============
 
@@ -410,10 +411,10 @@ def run_config(run_id: str):
     return {"run_id": run_id, "config": cfg}
 
 
-def _confirm_column_role_infer(run_id, decisions, cfg):
-    """列角色推断(column_role_infer):decisions.column_roles 按(file_key,column)全量合并,
-    保留 suspect/basis,改动行 source=user_modified;CANONICAL_ID 角色新列名锁定角色值;
-    config column_mapping 按 new_name≠原始列名行生成"""
+def _merge_role_rows(run_id, decisions):
+    """角色行校验+内存合并(确认写回与拼表前预检共用,不落盘):
+    decisions.column_roles 按(file_key,column)全量合并,保留 suspect/basis,
+    改动行 source=user_modified;CANONICAL_ID 角色新列名锁定角色值。返回 (env, rows)"""
     env = _read_envelope(run_id, "column_role_infer")
     rows = env["results"]["column_roles"]
     dec = decisions.get("column_roles")
@@ -443,6 +444,13 @@ def _confirm_column_role_infer(run_id, decisions, cfg):
         if (r["role"], r["join_key"], r["new_name"]) != (d["role"], d["join_key"], new_name):
             r["source"] = "user_modified"
         r.update(role=d["role"], join_key=d["join_key"], new_name=new_name)
+    return env, rows
+
+
+def _confirm_column_role_infer(run_id, decisions, cfg):
+    """列角色推断(column_role_infer)确认写回:合并角色行后置 confirmed/user_confirmed,
+    config column_mapping 按 new_name≠原始列名行生成"""
+    env, rows = _merge_role_rows(run_id, decisions)
     env["results"]["phase"] = "confirmed"
     env["results"]["user_confirmed"] = True
     cfg["data"]["column_mapping"] = {r["column"]: r["new_name"] for r in rows if r["new_name"] != r["column"]}
@@ -566,6 +574,24 @@ def confirm(run_id: str, step: str = Body(...), decisions: dict = Body(...)):
     sess.events.emit({"type": "confirmed", "step": step, "label": step_label(step)})
     threading.Thread(target=_advance_bg, args=(sess, run_id), daemon=True).start()
     return {"run_id": run_id, "step": step, "status": "confirmed"}
+
+
+@app.post("/api/runs/{run_id}/role_precheck")
+def role_precheck(run_id: str, decisions: dict = Body(..., embed=True)):
+    """拼表前预检(列角色推断确认卡,只读不写回):校验合并角色行 → 解析 xk/yk 与 column_mapping →
+    tools/role_precheck.py 仅读键列预检;门控同确认(paused 且 step 匹配),可反复修改反复预检,
+    信封/config 写回仅由确认端点执行"""
+    _check_run_id(run_id)
+    _, cfg = _load_run_config(run_id)
+    loc = locate_next(run_id)
+    if loc["state"] != "paused" or loc.get("step") != "column_role_infer":
+        raise HTTPException(status_code=409,
+                            detail=f"禁抢跑:当前定位 {loc['state']}:{loc.get('step')},仅列角色推断待确认可预检")
+    _, rows = _merge_role_rows(run_id, decisions)
+    xk, yk = derive_join_keys(rows)
+    return {"run_id": run_id, "column_roles": rows, "x_keys": xk, "y_keys": yk,
+            "column_mapping": {r["column"]: r["new_name"] for r in rows if r["new_name"] != r["column"]},
+            "precheck": role_precheck_calc(cfg, rows)}
 
 
 @app.post("/api/runs/{run_id}/retry")
