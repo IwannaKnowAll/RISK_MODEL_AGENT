@@ -62,6 +62,11 @@ select { font: inherit; max-width: 100%; }
 .msg-body.md table.md-table th { background: var(--bg-head); }
 .msg-body.md a { color: var(--accent); }
 .msg-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+/* 调度参数气泡:头部可点击收缩/展开,默认展开;收缩后内容区隐藏仅剩头部一行 */
+.dispatch-head { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.dispatch-toggle { font-size: 11px; padding: 0 6px; flex: none; }
+.dispatch-content { margin-top: 4px; }
+.msg-dispatch.collapsed .dispatch-content { display: none; }
 #chat-input-row { flex: none; display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
 #chat-input { flex: 1; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 3px; }
 .placeholder { color: var(--muted); padding: 16px; }
@@ -551,6 +556,9 @@ function mdInline(s) {
   /* 行内代码先保护,避免内部再套粗斜体 */
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return MD_NUL + "I" + (codes.length - 1) + MD_NUL; });
+  /* 两色 span 白名单放行(调度参数展示规范第4章):仅精确匹配转义后的固定写法,其余 HTML 维持转义 */
+  s = s.replace(/&lt;span style=&quot;color:#(2563EB|B45309)&quot;&gt;/g, '<span style="color:#$1">');
+  s = s.replace(/&lt;\/span&gt;/g, "</span>");
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
   s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
@@ -628,7 +636,7 @@ function addMsg(role, text, cls) {
   if (role === "user" || role === "assistant") {
     const r = document.createElement("div");
     r.className = "msg-role";
-    r.textContent = role === "user" ? "用户" : "AGENT";
+    r.textContent = role === "user" ? "👨🏻用户" : "🤖AGENT"; /* 角色图标:用户明确指定,仅限角色标签两处 */
     wrap.appendChild(r);
   }
   const body = document.createElement("div");
@@ -643,6 +651,76 @@ function addMsg(role, text, cls) {
   box.appendChild(wrap);
   box.scrollTop = box.scrollHeight;
   return body;
+}
+/* ============ 回复双 chunk 拆块渲染(AGENT/main_agent.md「回复双chunk结构规范」第4章) ============ */
+/* 按整行标题「调度参数」「回答」切块;无标题前导文本归回答块;标题行作边界消费不入正文 */
+function splitBlocks(text) {
+  const blocks = [];
+  let cur = null;
+  for (const ln of text.split("\n")) {
+    const t = ln.trim();
+    if (t === "调度参数" || t === "回答") {
+      if (cur && cur.lines.join("\n").trim()) blocks.push(cur);
+      cur = { kind: t === "调度参数" ? "dispatch" : "answer", lines: [] };
+    } else {
+      if (!cur) cur = { kind: "answer", lines: [] };
+      cur.lines.push(ln);
+    }
+  }
+  if (cur && cur.lines.join("\n").trim()) blocks.push(cur);
+  return blocks.map((b) => ({ kind: b.kind, text: b.lines.join("\n").trim() }));
+}
+/* 调度参数气泡:默认展开,头部点击收缩/展开;收缩后仅剩一行「调度参数 工具:`脚本名`」 */
+function addDispatchBubble(text) {
+  const box = $("chat-messages");
+  const ph = box.querySelector(".placeholder");
+  if (ph) ph.remove();
+  const wrap = document.createElement("div");
+  wrap.className = "msg msg-assistant msg-dispatch";
+  const r = document.createElement("div");
+  r.className = "msg-role";
+  r.textContent = "🤖AGENT";
+  wrap.appendChild(r);
+  const body = document.createElement("div");
+  body.className = "msg-body md";
+  const head = document.createElement("div");
+  head.className = "dispatch-head";
+  const title = document.createElement("span");
+  const spacer = document.createElement("span");
+  spacer.className = "spacer";
+  const toggle = document.createElement("button");
+  toggle.className = "dispatch-toggle";
+  head.append(title, spacer, toggle);
+  const content = document.createElement("div");
+  content.className = "dispatch-content";
+  content.innerHTML = renderMd(text); /* 先转义后转换,防注入 */
+  /* 工具名:块内「工具」行首个行内代码值;收缩行着色写法同展示规范 */
+  const toolLine = text.split("\n").find((l) => l.includes("**工具**")) || "";
+  const tm = toolLine.match(/`([^`]+)`/);
+  const collapsedLine = '调度参数 <span style="color:#2563EB">**工具**</span>:' +
+    (tm ? "`" + tm[1] + "`" : "");
+  const collapsedHtml = mdInline(mdEsc(collapsedLine));
+  const setCollapsed = (collapsed) => {
+    wrap.classList.toggle("collapsed", collapsed);
+    if (collapsed) { title.innerHTML = collapsedHtml; toggle.textContent = "展开"; }
+    else { title.textContent = "调度参数"; toggle.textContent = "收缩"; }
+  };
+  head.addEventListener("click", () => setCollapsed(!wrap.classList.contains("collapsed")));
+  setCollapsed(false);
+  body.append(head, content);
+  wrap.appendChild(body);
+  box.appendChild(wrap);
+  box.scrollTop = box.scrollHeight;
+  return wrap;
+}
+/* 助手全文拆块渲染:调度参数块独立可收缩气泡,回答块普通 md 气泡;返回末尾气泡 wrap(meta 挂载用) */
+function addAssistantBlocks(text) {
+  let last = null;
+  for (const b of splitBlocks(text)) {
+    if (b.kind === "dispatch") last = addDispatchBubble(b.text);
+    else last = addMsg("assistant", b.text).parentElement;
+  }
+  return last;
 }
 function addLine(text, cls) {
   const box = $("chat-messages");
@@ -1342,7 +1420,10 @@ async function switchRun(runId) {
     return;
   }
   const data = await (await fetch("/api/runs/" + runId + "/chat")).json();
-  for (const m of data.messages) addMsg(m.role, m.content);
+  for (const m of data.messages) {
+    if (m.role === "assistant") addAssistantBlocks(m.content); /* 历史恢复同走双 chunk 拆块 */
+    else addMsg(m.role, m.content);
+  }
   if (!data.messages.length) box.innerHTML = '<div class="placeholder">暂无对话,输入消息开始</div>';
   // run 切换/刷新按 locate 补渲染确认卡/失败卡(信封即事实源;与事件渲染经 activeCard 去重)
   const st = await (await fetch("/api/runs/" + runId + "/steps")).json();
@@ -1412,16 +1493,17 @@ async function sendChat() {
           body.textContent += evt.delta;
           $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
         } else if (evt.type === "done") {
-          /* 流式结束:纯文本气泡切换为 md 渲染视图 */
+          /* 流式结束:撤下流式纯文本气泡,按双 chunk 规范拆块重渲染 */
           if (body) {
-            body.classList.add("md");
-            body.innerHTML = renderMd(body.textContent);
-          }
-          if (body && tFirst !== null) {
-            const meta = document.createElement("div");
-            meta.className = "msg-meta";
-            meta.textContent = "首字符时延 " + Math.round(tFirst - tSend) + " ms";
-            body.parentElement.appendChild(meta);
+            const streamWrap = body.parentElement;
+            const last = addAssistantBlocks(body.textContent);
+            streamWrap.remove();
+            if (last && tFirst !== null) {
+              const meta = document.createElement("div");
+              meta.className = "msg-meta";
+              meta.textContent = "首字符时延 " + Math.round(tFirst - tSend) + " ms";
+              last.appendChild(meta);
+            }
           }
         } else if (evt.type === "error") {
           addLine("本轮出错:" + evt.message, "msg-error");

@@ -128,7 +128,14 @@ def advance(run_id, config=None, step_params=None, on_event=None, required_param
         status = json.loads(agent.call(json.dumps(params, ensure_ascii=False)))
         if on_event:
             on_event({"event": "step_end", "step": step, **status})
-        executed.append({"step": step, "status": status.get("status"), "summary": status.get("summary", {})})
+        # 调度参数展示规范:executed 行补 agent/tool/params/out,供 LLM 如实组装六字段(tool 取自 out 信封)
+        out_path = status.get("out")
+        tool_name = None
+        if out_path and Path(out_path).exists():
+            tool_name = json.loads(Path(out_path).read_text(encoding="utf-8")).get("tool")
+        executed.append({"step": step, "agent": loc["agent"], "status": status.get("status"),
+                         "summary": status.get("summary", {}),
+                         "tool": tool_name, "params": params, "out": out_path})
         if status.get("status") != "success":
             # 失败详情在信封(协议 5.3),读 out 路径取 error.hint 供 LLM 解读
             error = None
