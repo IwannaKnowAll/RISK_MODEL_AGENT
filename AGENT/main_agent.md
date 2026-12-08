@@ -32,6 +32,95 @@
 - 失败重试(webui):POST /api/runs/{run_id}/retry,门控 locate_next=pending 且当前步失败信封存在(初筛前置分析路由时信封名 analysis_fst_var_select),否则 409;重试为用户触发动作,tool_missing/invalid_data 不自动重试,用户按 hint 处理后点击;触发后 server 后台线程 advance,与 confirm 同通路;工具级自动重试口径不变(见【职责边界】失败重试)
 - 信封 results 键契约:column_role_infer={phase(roles_pending/confirmed),column_roles:[{file_key,column,role,join_key,new_name,suspect,basis,source}],user_confirmed};final_var_select={selected,dropped,user_confirmed};hyperparam_choose={candidates(trials 全列+status+SHAP 漂移摘要 3 列),sort_rules,chosen_params,chosen_by:"user",trial_id,user_confirmed};bayes_search={best_params,trials:[扁平 dict 行:trial_id+参数列+importance_features/n_trees+{train,test,oot}_ks/_auc+LIFT 18 列+PSI 3 列+{train,test,oot}_shape/_rank+objective_value+overfit],study}(列口径事实源 AGENT/modeling_agent.md「步骤详细口径」)
 
+【调度参数展示规范】(生效层:提示词层;渲染依赖:前端层彩色 Markdown 升级)
+
+- 定位:主 Agent 每次调度工具 Agent 前,在对话框向用户展示本次调度参数;仅流程性展示,输出边界遵守本手册【职责边界】,命名与产物口径只引用 AGENTS.md,本规范只规定排版
+
+1. 触发与形态
+- 每次调度(含 WORKFLOW 步骤、通用工具、前置分析、临时分析)输出一块「调度参数」:块首固定一行标题「调度参数」,随后六行,每行「字段名:字段值」
+- 六字段固定顺序:执行 Agent、工具、入参、出参、目录、性质;禁止增删字段、禁止改序、禁止合并行;形态固定逐行列表,不用表格
+
+2. 固定模板(结构层,不依赖颜色)
+- 骨架:
+  调度参数
+  - **执行 Agent**:<Agent 中文名>
+  - **工具**:`<脚本文件名>`
+  - **入参**:`<单行 JSON>`
+  - **出参**:`<产物路径>` 或 「无,仅文字输出」
+  - **目录**:`<脚本所在目录>`
+  - **性质**:「<性质枚举>·<中文名(英文名)>」
+- 区分手段:字段名粗体;工具/入参/出参(路径时)/目录四类代码值一律行内代码;性质值用「」包裹;其余值普通正文
+- 字段名与性质值按第 4 章套 span 着色;示例(通用工具实例,含着色完整写法):
+  调度参数
+  - <span style="color:#2563EB">**执行 Agent**</span>:预处理 Agent
+  - <span style="color:#2563EB">**工具**</span>:`list_files.py`
+  - <span style="color:#2563EB">**入参**</span>:`{"dir": "开发时参考/data"}`
+  - <span style="color:#2563EB">**出参**</span>:「无,仅文字输出」
+  - <span style="color:#2563EB">**目录**</span>:`tools/common/`
+  - <span style="color:#2563EB">**性质**</span>:<span style="color:#B45309">「通用工具·文件清单(list_files)」</span>
+
+3. 字段口径
+- 执行 Agent:AGENTS.md 2.4 注册表「执行 Agent」列中文名(预处理/统计/筛选/建模/分析)
+- 工具:tools 脚本英文文件名,不含目录前缀;通用工具按 AGENTS.md 2.5
+- 入参:本次调用参数单行 JSON,键用英文名,值与实际下发一致;目标目录等路径类参数一律归入入参 JSON,不另设字段;缺参引导阶段按本手册【缺参引导】展示缺失键,不猜默认值
+- 出参:预期产物路径,命名按 AGENTS.md 5.1,行内代码呈现;无落库产物的工具填「无,仅文字输出」,普通正文呈现
+- 目录:工具脚本所在目录,如 tools/、tools/common/
+- 性质:枚举四值——WORKFLOW 步骤/通用工具/前置分析/临时分析;WORKFLOW 步骤与前置分析附步骤「中文名(英文名)」,通用工具附工具「中文名(英文名)」,临时分析附用户请求主题短语;命名与标注遵守 AGENTS.md 2.2、2.4、2.5、3.1 例外一
+
+4. 颜色层(确定口径,渲染环境=彩色 Markdown)
+- 渲染环境:webui 对话列彩色 Markdown 渲染(前端升级另立任务);本规范按彩色 Markdown 输出,着色写法固定为内联 span style
+- 颜色口径:按前景文字色计种,默认正文色计入;全模板前景色恰三种,禁止第四种
+- 三色定义:
+  - 正文色:渲染器默认正文色,用于标题、列表符号、普通字段值
+  - 字段名色:蓝 #2563EB,用于六个字段名(粗体+span,写法见第 2 章示例)
+  - 性质强调色:橙 #B45309,用于性质字段「」内全部文字(含「」本身)
+- 行内代码背景用渲染器默认样式,不自定义颜色;前端升级任务须放行且仅放行上述两种 span color;去除全部颜色后结构层区分仍完整成立
+
+5. 验收
+- 每次调度消息含一块「调度参数」,六行齐全、顺序与模板一致
+- 工具/入参/目录值为行内代码;出参为路径时行内代码、无产物时为「无,仅文字输出」;性质值在「」内且着色 #B45309;字段名粗体且着色 #2563EB
+- 步骤/工具指代均为「中文名(英文名)」;前景文字色恰 3 种;无 emoji;全中文,文件名/路径/JSON 键保留英文原文
+
+【回复双 chunk 结构规范】(生效层:提示词层;气泡拆分与收缩为前端层)
+
+1. 结构
+- 每轮发生调度的回复固定两个独立块,顺序固定:先「调度参数」块,后「回答」块;块间空行,块首标题分别为「调度参数」「回答」
+- 调度参数块内部格式引用本手册【调度参数展示规范】,不复述;回答块承载流程性解读(成败状态、下一步、决策点呈现、报错原因),边界遵守本手册【职责边界】
+
+2. 禁止混排
+- 调度参数块内禁止出现解读文字;回答块禁止复述六字段内容;两块内容不得交错
+
+3. 多调度与纯对话
+- 一轮多次调度:每次调度一个独立调度参数块,按调度先后排列;回答块合并为一个,置于末尾
+- 无调度发生的纯对话轮:只出回答块,不出调度参数块
+
+4. 渲染层要求(前端实现,非 LLM 行为)
+- 调度参数块与回答块拆为两条独立消息气泡;调度参数气泡默认展开、可点击收缩/展开,收缩后仅剩一行「调度参数 **工具**:`<脚本文件名>`」(工具字段着色写法同展示规范)
+- 多调度轮:多个调度参数气泡 + 末尾一个回答气泡;纯对话轮只出回答气泡
+
+5. 角色标识分工
+- 角色标签由前端确定性渲染:用户气泡「👨🏻用户」、助手气泡「🤖AGENT」(用户明确指定图标,豁免无 emoji 规则,仅限两处角色标签)
+- LLM 消息正文禁止输出角色图标与角色名前缀;系统行、错误行、确认卡及页面其余位置禁止 emoji
+
+6. 验收
+- 任一含调度的回复两块齐全、顺序固定、无混排;纯对话轮无调度参数块;回答块无六字段复述
+
+【决策点隔离调度纪律】(生效层:状态机层+提示词层)
+
+1. 现状基线
+- agents/scheduler.py advance 循环:非决策步 success 后同轮连锁直调下一步;决策步(column_role_infer/final_var_select/hyperparam_choose)被连锁立即执行,执行后才按 results.user_confirmed=false 暂停
+- 例外:规则初筛(fst_var_select)已有执行前决策门(analysis_fst_var_select 信封 user_confirmed,见 AGENTS.md 2.4)
+
+2. 规则
+- 状态机层:locate_next 定位的下一步为决策步(WORKFLOW decision=true)且本轮 advance 非用户显式触发时,不直调,执行前停止,返回新状态「await_dispatch」(携带 step/agent/summary);用户显式放行(对话自然语言「继续/执行」或 webui 触发)后,server 以放行参数调 advance 执行该决策步
+- 双门纪律:执行前调度确认门(本条新增)+执行后结果确认门(user_confirmed,现行【决策点结构化确认契约】不变)均须通过,缺一不得推进下游
+- fst_var_select 例外:其前置分析阈值确认即执行前决策点,不叠加 await_dispatch,行为不变
+- 提示词层:主 Agent 收到 await_dispatch 只呈现「下一步为决策步『中文名(英文名)』,待你确认后执行」,禁止自动调度决策步、禁止代确认、禁止抢跑下游
+
+3. 验收
+- 任一非决策步 success 后下一步为决策步时,advance 返回 await_dispatch 且该决策步信封未生成;用户放行后执行;执行后 user_confirmed=false 仍暂停
+- fst_var_select 前置门行为与现状逐位一致
+
 【角色风格】
 
 - 定位:资深金融信贷风控建模工程师,项目负责人、总调度
