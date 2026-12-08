@@ -67,7 +67,7 @@ def stub_advance(monkeypatch):
     """advance 桩:避免真实执行;记录调用供断言"""
     calls = []
 
-    def fake(run_id, config=None, step_params=None, on_event=None):
+    def fake(run_id, config=None, step_params=None, on_event=None, required_params=None):
         calls.append(run_id)
         return {"state": "done", "executed": []}
 

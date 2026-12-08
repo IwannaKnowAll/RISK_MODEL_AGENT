@@ -82,11 +82,13 @@ def locate_next(run_id):
 
 #============== 确定性推进 ===============
 
-def advance(run_id, config=None, step_params=None, on_event=None):
-    """推进循环:定位 → 组参 {step, run_id}(+config+透传参数)→ 同进程直调 FunctionAgent.call → 解析单行 JSON。
-    success 进下一步;决策暂停 / 非 success(exit_code 2/3/4)停止,返回结构化状态交 LLM 解读。
+def advance(run_id, config=None, step_params=None, on_event=None, required_params=None):
+    """推进循环:定位 → 缺参前置门 → 组参 {step, run_id}(+config+透传参数)→ 同进程直调 FunctionAgent.call → 解析单行 JSON。
+    success 进下一步;决策暂停 / 缺参 / 非 success(exit_code 2/3/4)停止,返回结构化状态交 LLM 解读。
     step_params:{步骤英文名: {额外入参}},如 {"data_peek": {"input": "data/x.csv"}}
-    on_event:可选事件回调(默认 None,CLI 行为不变);直调前发 step_start,解析状态行后发 step_end(携带状态行字段)"""
+    on_event:可选事件回调(默认 None,CLI 行为不变);直调前发 step_start,解析状态行后发 step_end(携带状态行字段)
+    required_params:可选 {步骤英文名: [必填键]}(默认 None,CLI 行为不变);循环内每个待执行步直调前校验,
+    缺键即返回 state=need_params(携带 missing_params),不直调工具、不落失败信封(AGENT/main_agent.md「缺参引导」)"""
     executed = []  # 本次 advance 已执行步骤的状态行摘要
     while True:
         loc = locate_next(run_id)
@@ -95,6 +97,10 @@ def advance(run_id, config=None, step_params=None, on_event=None):
         if loc["state"] == "paused":
             return {**loc, "executed": executed}
         step = loc["step"]
+        missing = [k for k in (required_params or {}).get(step, [])
+                   if k not in (step_params or {}).get(step, {})]
+        if missing:
+            return {**loc, "state": "need_params", "missing_params": missing, "executed": executed}
         params = {"step": step, "run_id": run_id}
         if config:
             params["config"] = config

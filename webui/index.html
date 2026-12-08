@@ -578,6 +578,49 @@ const ROLES = ["test_id", "id_number", "ds", "mobile", "target", "month", "featu
 const JOIN_KEYS = ["not_key", "x_join_x", "y_join_x", "x_join_x+y_join_x"];
 const CANONICAL_ID = ["test_id", "id_number", "mobile", "ds"]; // 新列名锁定角色值
 
+/* 用户命令模板框:占位符高亮+复制入对话框+逐键说明;详情页与缺参引导卡共用 */
+function paramTplBox(step, template) {
+  const box = document.createElement("div");
+  box.className = "param-tpl";
+  const head = document.createElement("div");
+  head.className = "param-tpl-head";
+  const title = document.createElement("span");
+  title.textContent = "用户命令模板";
+  const spacer = document.createElement("span");
+  spacer.className = "spacer";
+  const copy = document.createElement("button");
+  copy.textContent = "复制";
+  copy.title = "将模板填入对话框,替换入参后发送";
+  const tplText = JSON.stringify(template, null, 2);
+  copy.addEventListener("click", () => {
+    const inp = $("chat-input");
+    inp.value = tplText; // 覆盖写入对话框,不自动发送
+    inp.focus();
+  });
+  head.append(title, spacer, copy);
+  box.appendChild(head);
+  const pre = document.createElement("pre");
+  for (const part of tplText.split(/(<[^>]*>)/)) {
+    if (/^<[^>]*>$/.test(part)) {
+      const b = document.createElement("b"); // 占位符加粗高亮
+      b.className = "tpl-ph";
+      b.textContent = part;
+      pre.appendChild(b);
+    } else {
+      pre.appendChild(document.createTextNode(part));
+    }
+  }
+  box.appendChild(pre);
+  const guide = PARAM_GUIDE[step];
+  if (guide) {
+    const g = document.createElement("div");
+    g.className = "param-guide";
+    g.textContent = [PARAM_GUIDE_INTRO].concat(guide).join("\n");
+    box.appendChild(g);
+  }
+  return box;
+}
+
 function activeCard(step) {
   return document.querySelector('.confirm-card[data-step="' + step + '"]:not(.done)');
 }
@@ -1026,12 +1069,26 @@ function addSource(text) {
   d.textContent = text;
   box.appendChild(d);
 }
+/* 缺参引导卡:need_params 状态渲染缺失键+模板+说明;同步骤只留最新一张,步骤开始执行即移除 */
+function renderNeedParamsCard(e) {
+  const old = document.querySelector('.confirm-card[data-kind="need_params"][data-step="' + e.step + '"]');
+  if (old) old.remove();
+  const card = cardShell(e.step, "缺少入参:" + e.label);
+  card.dataset.kind = "need_params";
+  const miss = document.createElement("div");
+  miss.className = "fail-detail";
+  miss.textContent = "缺失必填参数:" + (e.missing_params || []).join(", ");
+  card.appendChild(miss);
+  if (e.param_template) card.appendChild(paramTplBox(e.step, e.param_template));
+}
 function handleProcessEvent(e) {
   if (e.type === "state_read_start") {
     addLine("正在检索运行状态…", "msg-system");
   } else if (e.type === "state_read_end") {
     addLine("已完成检索，正在生成回答", "msg-system");
   } else if (e.type === "step_start") {
+    const np = document.querySelector('.confirm-card[data-kind="need_params"][data-step="' + e.step + '"]');
+    if (np) np.remove(); // 补参后步骤开始执行,引导卡撤下
     addLine("正在执行 " + e.label + "…", "msg-system");
   } else if (e.type === "step_end") {
     if (e.status === "success") {
@@ -1052,6 +1109,9 @@ function handleProcessEvent(e) {
       renderFailCard(e.step, err.code ? err : { code: e.status });
     } else if (e.state === "done") {
       addLine("全流程完成", "msg-system");
+    } else if (e.state === "need_params") {
+      addLine("缺少入参 " + e.label + ":" + (e.missing_params || []).join(", ") + ",请按模板补参后发送", "msg-system");
+      renderNeedParamsCard(e);
     }
     setChatEnabled(!store.streaming && !!store.runId);
     refreshRuns();
@@ -1421,47 +1481,7 @@ function stepDetailItem(rid, s, locate, files) {
     }
     det.appendChild(box);
   }
-  if (s.param_template) {
-    const box = document.createElement("div");
-    box.className = "param-tpl";
-    const head = document.createElement("div");
-    head.className = "param-tpl-head";
-    const title = document.createElement("span");
-    title.textContent = "用户命令模板";
-    const spacer = document.createElement("span");
-    spacer.className = "spacer";
-    const copy = document.createElement("button");
-    copy.textContent = "复制";
-    copy.title = "将模板填入对话框,替换入参后发送";
-    const tplText = JSON.stringify(s.param_template, null, 2);
-    copy.addEventListener("click", () => {
-      const inp = $("chat-input");
-      inp.value = tplText; // 覆盖写入对话框,不自动发送
-      inp.focus();
-    });
-    head.append(title, spacer, copy);
-    box.appendChild(head);
-    const pre = document.createElement("pre");
-    for (const part of tplText.split(/(<[^>]*>)/)) {
-      if (/^<[^>]*>$/.test(part)) {
-        const b = document.createElement("b"); // 占位符加粗高亮
-        b.className = "tpl-ph";
-        b.textContent = part;
-        pre.appendChild(b);
-      } else {
-        pre.appendChild(document.createTextNode(part));
-      }
-    }
-    box.appendChild(pre);
-    const guide = PARAM_GUIDE[s.step];
-    if (guide) {
-      const g = document.createElement("div");
-      g.className = "param-guide";
-      g.textContent = [PARAM_GUIDE_INTRO].concat(guide).join("\n");
-      box.appendChild(g);
-    }
-    det.appendChild(box);
-  }
+  if (s.param_template) det.appendChild(paramTplBox(s.step, s.param_template));
   return det;
 }
 async function renderDetail() {

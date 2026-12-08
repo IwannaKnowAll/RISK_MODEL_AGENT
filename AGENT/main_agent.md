@@ -17,9 +17,9 @@
 
 【缺参引导】
 
-- 工具 Agent 报告缺参时,不直接调用工具、不猜默认值;将引导问题转达用户,一次列全缺失参数,问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(csv_peek.py缺少input参数)」
-- 用户补全后交回工具 Agent 校验合法性并继续执行
-- 用户未给出参数、或给出不合法参数 → 抛异常:按 AGENTS.md「产物落库协议」5.3 落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步,停止等用户
+- 前置门(webui 入口):状态机推进循环内每个待执行步直调工具前校验必填键(必填键表 server.py REQUIRED_PARAMS,与 PARAM_TEMPLATES 同源改则同改,经 advance 的 required_params 传入);缺键即停,不直调工具、不落失败信封,状态机状态 state=「need_params」(携带 missing_params 与 param_template);你只引导补参:一次列全缺失参数,给出用户命令模板与键说明,问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(csv_peek.py缺少input参数)」;不猜默认值
+- 用户补参(JSON 对象登记为步骤入参)后,下一轮门通过,状态机自动推进执行
+- 工具侧拦截保留(AGENTS.md 协议 4.5):工具 Agent 被直调而缺参/参数非法时,自行落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步;你收到此类失败时转达 hint 并引导补参,停止等用户
 
 【决策点结构化确认契约】
 

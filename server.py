@@ -68,6 +68,14 @@ PARAM_TEMPLATES = {
     "data_join": {"data_join": {"precheck": False, "force": False}},
 }
 
+# 缺参前置门必填键表(PARAM_TEMPLATES 子集,同源改则同改),经 advance(required_params=...)
+# 在推进循环内逐执行步校验:缺键即停(state=need_params),不直调工具、不落失败信封,
+# 只引导补参(AGENT/main_agent.md「缺参引导」);data_join 各键有默认值,不设门
+REQUIRED_PARAMS = {
+    "data_peek": ["input"],
+    "column_role_infer": ["data_y"],
+}
+
 
 def _turn_anchor(state):
     """对话轮步骤锚:该轮 executed 与 locate 步的最大注册表序;done=末步;无步可锚 None"""
@@ -277,7 +285,7 @@ def _emit_state(sess, state):
 
 
 def _chat_turn(sess, run_id, query, q):
-    """对话轮工作线程:advance 确定性推进 → bot.run 流式生成 → 相邻 yield 差量入队。
+    """对话轮工作线程:缺参前置门 → advance 确定性推进 → bot.run 流式生成 → 相邻 yield 差量入队。
     与 main.py chat 同口径:JSON 对象输入视为入参登记;状态机状态随用户消息附上"""
     try:
         try:
@@ -287,8 +295,12 @@ def _chat_turn(sess, run_id, query, q):
         if isinstance(p, dict):
             sess.step_params.update(p)
         sess.events.emit({"type": "state_read_start"})
+        # 缺参前置门在 advance 循环内逐执行步校验(required_params),缺参返回 need_params 不落失败信封
         state = advance(run_id, step_params=sess.step_params,
-                        on_event=lambda e: _emit_step_event(sess, e))
+                        on_event=lambda e: _emit_step_event(sess, e),
+                        required_params=REQUIRED_PARAMS)
+        if state["state"] == "need_params":
+            state["param_template"] = PARAM_TEMPLATES.get(state["step"])
         sess.events.emit({"type": "state_read_end"})
         _emit_state(sess, state)
         q.put({"type": "state", "state": state})
@@ -513,7 +525,10 @@ def _advance_bg(sess, run_id):
     try:
         sess.events.emit({"type": "state_read_start"})
         state = advance(run_id, step_params=sess.step_params,
-                        on_event=lambda e: _emit_step_event(sess, e))
+                        on_event=lambda e: _emit_step_event(sess, e),
+                        required_params=REQUIRED_PARAMS)
+        if state["state"] == "need_params":
+            state["param_template"] = PARAM_TEMPLATES.get(state["step"])
         sess.events.emit({"type": "state_read_end"})
         _emit_state(sess, state)
     except Exception as e:
