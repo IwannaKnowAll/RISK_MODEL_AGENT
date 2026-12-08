@@ -450,6 +450,9 @@ def test_run_config_readonly(client):
     data = client.get(f"/api/runs/{rid}/config").json()
     assert data["run_id"] == rid
     assert "screen_rules" in data["config"] and "search_space" in data["config"]["search"]
+    # F3:locked_roles 下发,前端角色卡据此锁定 {ROLE}_COL 大写新列名
+    assert data["locked_roles"] == list(server.LOCKED_ROLES)
+    assert "target" in data["locked_roles"] and "feature" not in data["locked_roles"]
 
 
 #============== T6:rollback 回退(步骤断点级) ===============

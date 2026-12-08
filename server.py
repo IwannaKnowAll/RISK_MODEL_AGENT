@@ -469,7 +469,6 @@ def run_events(run_id: str, request: Request, last_id: int = 0):
 
 ROLE_ENUM = ("test_id", "id_number", "ds", "mobile", "target", "month", "feature", "exclude")
 JOIN_KEY_ENUM = ("not_key", "x_join_x", "y_join_x", "x_join_x+y_join_x")
-CANONICAL_ID = ("test_id", "id_number", "mobile", "ds")  # 与 agents/preprocess_agent.py 同源,改则同改
 LOCKED_ROLES = tuple(r for r in ROLE_ENUM if r not in ("feature", "exclude"))  # 新列名锁定 {ROLE}_COL 大写,同源同改
 
 
@@ -494,10 +493,11 @@ def _write_envelope(run_id, step, env):
 
 @app.get("/api/runs/{run_id}/config")
 def run_config(run_id: str):
-    """run 级 config 只读(确认卡预填:fst 阈值表 screen_rules、超参 search_space 键)"""
+    """run 级 config 只读(确认卡预填:fst 阈值表 screen_rules、超参 search_space 键);
+    locked_roles:新列名锁定 {ROLE}_COL 大写的角色(前端角色卡锁定编辑,与 _merge_role_rows 同源)"""
     _check_run_id(run_id)
     _, cfg = _load_run_config(run_id)
-    return {"run_id": run_id, "config": cfg}
+    return {"run_id": run_id, "config": cfg, "locked_roles": list(LOCKED_ROLES)}
 
 
 def _merge_role_rows(run_id, decisions):
