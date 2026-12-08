@@ -166,7 +166,8 @@ class PreprocessAgent(BaseTool):
                     # 连接键确定性:身份/日期角色且新列名命中 config 连接键 → 组合枚举
                     jk = "not_key"
                     if role in CANONICAL_ID:
-                        parts = (["x_join_x"] if new_name in (d.get("x_join_x_keys") or []) else []) + \
+                        # data_y 行禁 x_join_x:标签表为左表基准,不参与 X 间连接
+                        parts = (["x_join_x"] if new_name in (d.get("x_join_x_keys") or []) and fk != data_y else []) + \
                                 (["y_join_x"] if new_name in (d.get("y_join_x_keys") or []) else [])
                         jk = "+".join(parts) or "not_key"
                     suspect = (fk in data_x and dict_map is not None

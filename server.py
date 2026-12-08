@@ -532,6 +532,14 @@ def _merge_role_rows(run_id, decisions):
         if (r["role"], r["join_key"], r["new_name"]) != (d["role"], d["join_key"], new_name):
             r["source"] = "user_modified"
         r.update(role=d["role"], join_key=d["join_key"], new_name=new_name)
+    # data_y 行禁 x_join_x:标签表为左表基准,不参与 X 间连接(确认与预检共用本校验)
+    _, cfg = _load_run_config(run_id)
+    dy = cfg["data"].get("data_y")
+    if dy:
+        yfk = Path(dy).stem
+        for r in rows:
+            if r["file_key"] == yfk and "x_join_x" in r["join_key"]:
+                _bad_param(f"data_y 行 {r['column']} 不允许 x_join_x 连接键")
     return env, rows
 
 

@@ -225,3 +225,20 @@ def test_no_pending_skips_llm(sandbox, cfg, envelope, monkeypatch):
     resp = _call()
     assert resp["exit_code"] == 0
     assert resp["summary"] == {"files": 2, "columns": 5, "features": 1}
+
+
+def test_y_row_no_x_join_x(sandbox, cfg, envelope, monkeypatch):
+    """B2:data_y 行禁 x_join_x——Y 表 test_id 仅标 y_join_x,X 表仍组合键"""
+    _write_dict(sandbox)
+    _peek_env(envelope, x_cols=("test_id", "f001"), y_cols=("test_id", "label", "month"))
+    cfg(data=_data_cfg(), prompts={"column_role_infer": TEMPLATE})
+
+    def boom(messages):
+        raise AssertionError("全确定性不应调 LLM")
+
+    monkeypatch.setattr("agents.llm_client.call_llm", boom)
+    resp = _call()
+    assert resp["exit_code"] == 0
+    roles = _roles(resp)
+    assert roles[("synth_Y", "test_id")]["join_key"] == "y_join_x"
+    assert roles[("synth_X1", "test_id")]["join_key"] == "x_join_x+y_join_x"

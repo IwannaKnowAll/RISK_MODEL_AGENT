@@ -150,6 +150,28 @@ def test_confirm_missing_field_400(client, tmp_path, stub_advance):
     assert resp.status_code == 400
 
 
+def test_confirm_y_row_x_join_x_400(client, tmp_path, stub_advance):
+    """B2:data_y 行 join_key 含 x_join_x → 400(标签表不参与 X 间连接)"""
+    rid = client.post("/api/runs").json()["run_id"]
+    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["data"]["data_y"] = "data/synth_Y.csv"
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    rows = _role_rows() + [{"file_key": "synth_Y", "column": "test_id", "role": "test_id",
+                            "join_key": "y_join_x", "new_name": "test_id",
+                            "suspect": False, "basis": "规范名", "source": "inferred"}]
+    _mk_env(tmp_path, rid, "data_peek")
+    _mk_env(tmp_path, rid, "column_role_infer",
+            {"phase": "roles_pending", "column_roles": rows, "user_confirmed": False})
+    dec = {"column_roles": [
+        {"file_key": r["file_key"], "column": r["column"], "role": r["role"],
+         "join_key": r["join_key"], "new_name": r["new_name"]} for r in rows]}
+    dec["column_roles"][-1]["join_key"] = "x_join_x+y_join_x"
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
+    assert resp.status_code == 400 and "x_join_x" in resp.json()["detail"]
+    assert not stub_advance
+
+
 def test_column_role_confirm_writeback(client, tmp_path, stub_advance):
     """写回:改动行 source=user_modified、保留 suspect/basis;未改行 source 不变;
     phase=confirmed、user_confirmed=true;config column_mapping 按 new_name≠原始列名生成;

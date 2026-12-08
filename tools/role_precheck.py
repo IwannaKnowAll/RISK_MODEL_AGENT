@@ -55,6 +55,12 @@ def precheck(cfg, rows):
         if r["new_name"] in keyset and r["role"] in FORBIDDEN_KEY_ROLES:
             add(f"连接键 {r['new_name']} 为 {r['role']} 角色列,禁止作连接键",
                 "回角色卡改标连接键后重新预检")
+    # data_y 行禁 x_join_x:标签表为左表基准,不参与 X 间连接
+    yfk = Path(d["data_y"]).stem if d.get("data_y") else None
+    for r in rows:
+        if yfk and r["file_key"] == yfk and "x_join_x" in r["join_key"]:
+            add(f"data_y 行 {r['column']} 标记 x_join_x:标签表不参与 X 间连接键",
+                "回角色卡将该行连接键改为 y_join_x 或 not_key 后重新预检")
     if not d.get("data_x") or not d.get("data_y"):
         add("data_x/data_y 未登记", "先完成列角色推断(column_role_infer)输入登记")
         return result()
