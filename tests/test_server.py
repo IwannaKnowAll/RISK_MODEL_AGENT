@@ -2,6 +2,7 @@
 # tests/test_server.py — webui server 层单测(沙箱:server.ROOT 与 cwd 均指向临时目录,仓库零污染)
 import json
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -33,9 +34,9 @@ def test_new_run_visible_before_first_envelope(client):
 #============== T5:confirm/retry 端点 ===============
 
 def _mk_env(tmp_path, run_id, step, results=None, status="success"):
-    """落最小合法信封:success→artifacts/,非 success→errors/(含 error 三要素)"""
-    d = tmp_path / ("artifacts" if status == "success" else "errors")
-    d.mkdir(exist_ok=True)
+    """落最小合法信封:success→artifacts/{run_id}/,非 success→errors/{run_id}/(含 error 三要素)"""
+    d = tmp_path / ("artifacts" if status == "success" else "errors") / run_id
+    d.mkdir(parents=True, exist_ok=True)
     env = {"run_id": run_id, "step": step, "tool": "t", "timestamp": "2026-12-07T00:00:00+08:00",
            "params": {}, "status": status, "results": results or {}, "summary": {}}
     if status != "success":
@@ -57,6 +58,8 @@ def _prefix(tmp_path, run_id, last_step):
             res["user_confirmed"] = True
         if s["step"] == "stat_wide_merge" and idx > fst_idx:
             res["waterfall"] = []
+        if s["step"] == "data_join":
+            res["phase"] = "joined"  # data_join 完成特判:phase=joined 才算完成
         _mk_env(tmp_path, run_id, s["step"], res)
     if idx > fst_idx:
         _mk_env(tmp_path, run_id, "analysis_fst_var_select", {"user_confirmed": True})
@@ -95,7 +98,7 @@ def _role_rows():
     return [{"file_key": "data_x_1", "column": "f0", "role": "feature", "join_key": "not_key",
              "new_name": "f0", "suspect": True, "basis": "命中指标字典", "source": "inferred"},
             {"file_key": "data_x_1", "column": "phone_no", "role": "mobile", "join_key": "not_key",
-             "new_name": "mobile", "suspect": False, "basis": "LLM 语义推断", "source": "inferred"}]
+             "new_name": "MOBILE_COL", "suspect": False, "basis": "LLM 语义推断", "source": "inferred"}]
 
 
 def _pause_role(tmp_path, rid):
@@ -107,7 +110,7 @@ def _pause_role(tmp_path, rid):
 def _dec_roles():
     return {"column_roles": [
         {"file_key": "data_x_1", "column": "f0", "role": "exclude", "join_key": "not_key", "new_name": "f0"},
-        {"file_key": "data_x_1", "column": "phone_no", "role": "mobile", "join_key": "not_key", "new_name": "mobile"}]}
+        {"file_key": "data_x_1", "column": "phone_no", "role": "mobile", "join_key": "not_key", "new_name": "MOBILE_COL"}]}
 
 
 def test_confirm_rejected_when_not_paused(client, stub_advance):
@@ -136,7 +139,7 @@ def test_confirm_invalid_enum_400(client, tmp_path, stub_advance):
     dec["column_roles"][0]["role"] = "not_a_role"
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
     assert resp.status_code == 400 and "invalid_param" in resp.json()["detail"]
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is False
 
 
@@ -150,6 +153,28 @@ def test_confirm_missing_field_400(client, tmp_path, stub_advance):
     assert resp.status_code == 400
 
 
+def test_confirm_y_row_x_join_x_400(client, tmp_path, stub_advance):
+    """B2:data_y 行 join_key 含 x_join_x → 400(标签表不参与 X 间连接)"""
+    rid = client.post("/api/runs").json()["run_id"]
+    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["data"]["data_y"] = "data/synth_Y.csv"
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    rows = _role_rows() + [{"file_key": "synth_Y", "column": "test_id", "role": "test_id",
+                            "join_key": "y_join_x", "new_name": "test_id",
+                            "suspect": False, "basis": "规范名", "source": "inferred"}]
+    _mk_env(tmp_path, rid, "data_peek")
+    _mk_env(tmp_path, rid, "column_role_infer",
+            {"phase": "roles_pending", "column_roles": rows, "user_confirmed": False})
+    dec = {"column_roles": [
+        {"file_key": r["file_key"], "column": r["column"], "role": r["role"],
+         "join_key": r["join_key"], "new_name": r["new_name"]} for r in rows]}
+    dec["column_roles"][-1]["join_key"] = "x_join_x+y_join_x"
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
+    assert resp.status_code == 400 and "x_join_x" in resp.json()["detail"]
+    assert not stub_advance
+
+
 def test_column_role_confirm_writeback(client, tmp_path, stub_advance):
     """写回:改动行 source=user_modified、保留 suspect/basis;未改行 source 不变;
     phase=confirmed、user_confirmed=true;config column_mapping 按 new_name≠原始列名生成;
@@ -159,7 +184,7 @@ def test_column_role_confirm_writeback(client, tmp_path, stub_advance):
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": _dec_roles()})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
     res = env["results"]
     assert res["phase"] == "confirmed" and res["user_confirmed"] is True
     r0, r1 = res["column_roles"]
@@ -167,8 +192,44 @@ def test_column_role_confirm_writeback(client, tmp_path, stub_advance):
     assert r0["suspect"] is True and r0["basis"] == "命中指标字典"
     assert r1["source"] == "inferred"  # 未改动行不改标
     cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
-    assert cfg["data"]["column_mapping"] == {"data_x_1": {"phone_no": "mobile"}}
+    assert cfg["data"]["column_mapping"] == {"data_x_1": {"phone_no": "MOBILE_COL"}}
     assert stub_advance == [rid]
+
+
+def test_confirm_locked_name_and_col_keys_writeback(client, tmp_path, stub_advance):
+    """B3:锁定角色新列名强制 {ROLE}_COL 大写(用户传任意值无效);
+    确认写回 target_col/month_col/ds_cols,month_derive_from 按 mapping 重映射"""
+    rid = client.post("/api/runs").json()["run_id"]
+    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["data"]["data_y"] = "data/synth_Y.csv"
+    cfg["data"]["month_derive_from"] = "ds"
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    rows = _role_rows() + [
+        {"file_key": "synth_Y", "column": "label", "role": "target", "join_key": "not_key",
+         "new_name": "label", "suspect": False, "basis": "b", "source": "inferred"},
+        {"file_key": "synth_Y", "column": "month", "role": "month", "join_key": "not_key",
+         "new_name": "month", "suspect": False, "basis": "b", "source": "inferred"},
+        {"file_key": "synth_Y", "column": "ds", "role": "ds", "join_key": "y_join_x",
+         "new_name": "ds", "suspect": False, "basis": "b", "source": "inferred"}]
+    _mk_env(tmp_path, rid, "data_peek")
+    _mk_env(tmp_path, rid, "column_role_infer",
+            {"phase": "roles_pending", "column_roles": rows, "user_confirmed": False})
+    dec = {"column_roles": [{k: r[k] for k in ("file_key", "column", "role", "join_key", "new_name")}
+                            for r in rows]}
+    dec["column_roles"][1]["new_name"] = "whatever"  # mobile 行传任意值,应被锁定覆盖
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    names = {(r["file_key"], r["column"]): r["new_name"] for r in env["results"]["column_roles"]}
+    assert names[("data_x_1", "phone_no")] == "MOBILE_COL"
+    assert names[("synth_Y", "label")] == "TARGET_COL"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert cfg["data"]["target_col"] == "TARGET_COL"
+    assert cfg["data"]["month_col"] == "MONTH_COL"
+    assert cfg["data"]["ds_cols"] == ["DS_COL"]
+    assert cfg["data"]["month_derive_from"] == "DS_COL"
 
 
 def test_confirm_mapping_feeds_clean(client, tmp_path, stub_advance):
@@ -206,7 +267,7 @@ def test_confirm_mapping_feeds_clean(client, tmp_path, stub_advance):
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     clean(cfg, rid)
     header = pd.read_csv(tmp_path / "data" / f"{rid}_X_Cleanedu_x.csv", nrows=0).columns.tolist()
-    assert "test_id" in header, "清洗 csv 未改名:confirm 写回 column_mapping 格式与 data_clean 期望不符"
+    assert "TEST_ID_COL" in header, "清洗 csv 未改名:confirm 写回 column_mapping 格式与 data_clean 期望不符"
 
 
 def test_fst_confirm_writeback(client, tmp_path, stub_advance):
@@ -221,7 +282,7 @@ def test_fst_confirm_writeback(client, tmp_path, stub_advance):
                        json={"step": "fst_var_select", "decisions": {"screen_rules": rules}})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is True
     cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
     assert cfg["screen_rules"] == rules
@@ -252,7 +313,7 @@ def test_final_confirm_writeback(client, tmp_path, stub_advance):
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "final_var_select", "decisions": dec})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_final_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_final_var_select.json").read_text(encoding="utf-8"))
     assert env["results"]["selected"] == ["b"]
     assert env["results"]["dropped"] == [{"feature": "a", "reason": "用户剔除"}]
     assert env["results"]["user_confirmed"] is True
@@ -285,7 +346,7 @@ def test_hyper_confirm_writeback(client, tmp_path, stub_advance):
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "hyperparam_choose", "decisions": dec})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_hyperparam_choose.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_hyperparam_choose.json").read_text(encoding="utf-8"))
     assert env["results"]["trial_id"] == 3
     assert env["results"]["chosen_params"] == {k: 2 for k in keys}
     assert env["results"]["chosen_by"] == "user" and env["results"]["user_confirmed"] is True
@@ -389,6 +450,9 @@ def test_run_config_readonly(client):
     data = client.get(f"/api/runs/{rid}/config").json()
     assert data["run_id"] == rid
     assert "screen_rules" in data["config"] and "search_space" in data["config"]["search"]
+    # F3:locked_roles 下发,前端角色卡据此锁定 {ROLE}_COL 大写新列名
+    assert data["locked_roles"] == list(server.LOCKED_ROLES)
+    assert "target" in data["locked_roles"] and "feature" not in data["locked_roles"]
 
 
 #============== T6:rollback 回退(步骤断点级) ===============
@@ -407,11 +471,11 @@ def test_rollback_preview_plan(client, tmp_path):
     assert resp.status_code == 200
     plan = resp.json()
     dele = set(plan["will_delete"])
-    assert f"artifacts/{rid}_psi_stats.json" in dele
-    assert f"artifacts/{rid}_stat_wide_merge.json" in dele
-    assert f"artifacts/{rid}_correlation_cluster.json" in dele
-    assert f"artifacts/{rid}_analysis_fst_var_select.json" in dele
-    assert f"artifacts/{rid}_iv_decay_stats.json" not in dele  # 上游保留
+    assert f"artifacts/{rid}/{rid}_psi_stats.json" in dele
+    assert f"artifacts/{rid}/{rid}_stat_wide_merge.json" in dele
+    assert f"artifacts/{rid}/{rid}_correlation_cluster.json" in dele
+    assert f"artifacts/{rid}/{rid}_analysis_fst_var_select.json" in dele
+    assert f"artifacts/{rid}/{rid}_iv_decay_stats.json" not in dele  # 上游保留
     assert plan["will_modify"] == []
 
 
@@ -422,8 +486,8 @@ def test_rollback_executes_and_relocates(client, tmp_path):
     resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "psi_stats"})
     assert resp.status_code == 200
     for s in ("psi_stats", "stat_wide_merge", "correlation_cluster", "analysis_fst_var_select"):
-        assert not (tmp_path / "artifacts" / f"{rid}_{s}.json").exists()
-    assert (tmp_path / "artifacts" / f"{rid}_iv_decay_stats.json").exists()
+        assert not (tmp_path / "artifacts" / rid / f"{rid}_{s}.json").exists()
+    assert (tmp_path / "artifacts" / rid / f"{rid}_iv_decay_stats.json").exists()
     loc = server.locate_next(rid)
     assert loc["state"] == "pending" and loc["step"] == "psi_stats"
 
@@ -435,10 +499,10 @@ def test_rollback_fst_special(client, tmp_path):
     _full_to_cluster(tmp_path, rid)
     resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "fst_var_select"})
     assert resp.status_code == 200
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_stat_wide_merge.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_stat_wide_merge.json").read_text(encoding="utf-8"))
     assert "waterfall" not in env["results"] and env["status"] == "success"
-    assert not (tmp_path / "artifacts" / f"{rid}_analysis_fst_var_select.json").exists()
-    assert not (tmp_path / "artifacts" / f"{rid}_correlation_cluster.json").exists()
+    assert not (tmp_path / "artifacts" / rid / f"{rid}_analysis_fst_var_select.json").exists()
+    assert not (tmp_path / "artifacts" / rid / f"{rid}_correlation_cluster.json").exists()
     loc = server.locate_next(rid)
     assert loc["state"] == "pending" and loc["step"] == "fst_var_select"
     assert loc["agent"] == "analysis_agent"
@@ -532,9 +596,12 @@ def _mk_run_files(tmp_path, rid):
     for d, name in (("artifacts", f"{rid}_data_peek.json"), ("errors", f"{rid}_psi_stats.json"),
                     ("data", f"{rid}_joined.csv"), ("models", f"{rid}_model.txt"),
                     ("reports", f"{rid}_final_report.xlsx")):
-        (tmp_path / d).mkdir(exist_ok=True)
-        (tmp_path / d / name).write_text("x", encoding="utf-8")
-        rels.add(f"{d}/{name}")
+        # artifacts/errors 按 run 子目录归类,data/models/reports 保持平铺
+        sub = d in ("artifacts", "errors")
+        p = tmp_path / d / rid if sub else tmp_path / d
+        p.mkdir(parents=True, exist_ok=True)
+        (p / name).write_text("x", encoding="utf-8")
+        rels.add(f"{d}/{rid}/{name}" if sub else f"{d}/{name}")
     rels.add(f"config/runs/{rid}.json")
     return rels
 
@@ -784,3 +851,44 @@ def test_chat_nl_list_files_missing_input(client, tmp_path, stub_advance, monkey
     assert sess.pending_list_files is None
     _chat_sse(client, rid, "继续")
     assert stub_advance.flags[-1] is True
+
+
+#============== F1:paused 状态 /events 实时送达(确认卡实时渲染链路) ===============
+
+def test_paused_state_delivered_via_events_realtime(client, tmp_path, monkeypatch):
+    """重现 F1:chat 放行轮产 paused 后,state 事件须经 /events SSE 实时送达(前端确认卡依赖此渲染);
+    先发探针事件确认订阅就绪,排除断点补发干扰,验证实时推送链路"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    _mk_env(tmp_path, rid, "data_peek")
+    paused = {"state": "paused", "step": "column_role_infer", "agent": "preprocess_agent",
+              "summary": {}, "results": {"phase": "roles_pending", "column_roles": _role_rows(),
+                                          "user_confirmed": False}, "executed": []}
+    monkeypatch.setattr(server, "advance", lambda *a, **k: paused)
+    sess = server._get_session(rid)
+    probe_seen = threading.Event()
+    paused_seen = threading.Event()
+    errors = []
+
+    def subscribe():
+        try:
+            with client.stream("GET", f"/api/runs/{rid}/events") as r:
+                for line in r.iter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    evt = json.loads(line[6:])
+                    if evt.get("type") == "probe":
+                        probe_seen.set()
+                    if evt.get("type") == "state" and evt.get("state") == "paused":
+                        assert evt.get("results", {}).get("column_roles"), "paused 事件缺 results.column_roles"
+                        paused_seen.set()
+                        return
+        except Exception as e:
+            errors.append(e)
+
+    t = threading.Thread(target=subscribe, daemon=True)
+    t.start()
+    sess.events.emit({"type": "probe"})
+    assert probe_seen.wait(5), "SSE 订阅未就绪(探针未送达)"
+    _chat_sse(client, rid, "继续")
+    assert paused_seen.wait(5), f"paused 未经 /events 实时送达(errors={errors})"

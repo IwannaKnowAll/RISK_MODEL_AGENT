@@ -13,8 +13,9 @@ from tools.common.artifact import BusinessError, InvalidDataError, read_latest, 
 
 # 列角色 8 值封闭枚举与确定性规则常量(口径见 AGENT/preprocess_agent.md「数据规范」4)
 ROLE_ENUM = {"test_id", "id_number", "ds", "mobile", "target", "month", "feature", "exclude"}
-CANONICAL_ID = ("test_id", "id_number", "mobile", "ds")  # 身份/日期规范名:新列名锁定为角色值
+CANONICAL_ID = ("test_id", "id_number", "mobile", "ds")  # 身份/日期规范名:连接键派生与 key_matrix 用
 LLM_ROLES = ROLE_ENUM - {"exclude"}  # LLM 禁止输出 exclude,仅用户下拉选择
+LOCKED_ROLES = ROLE_ENUM - {"feature", "exclude"}  # 新列名锁定 {ROLE}_COL 全大写,不可编辑
 
 #============== function 注册 ===============
 
@@ -161,12 +162,13 @@ class PreprocessAgent(BaseTool):
                             basis = f"LLM 判不出或非法,兜底 {role}"
                         else:
                             basis = ans.get("basis") or "LLM 语义推断"
-                    # 新列名确定性:身份/日期角色锁定为角色值,其余原始列名
-                    new_name = role if role in CANONICAL_ID else col
+                    # 新列名确定性:非 feature/exclude 角色锁定 {ROLE}_COL 大写,其余原始列名
+                    new_name = f"{role.upper()}_COL" if role in LOCKED_ROLES else col
                     # 连接键确定性:身份/日期角色且新列名命中 config 连接键 → 组合枚举
                     jk = "not_key"
                     if role in CANONICAL_ID:
-                        parts = (["x_join_x"] if new_name in (d.get("x_join_x_keys") or []) else []) + \
+                        # data_y 行禁 x_join_x:标签表为左表基准,不参与 X 间连接
+                        parts = (["x_join_x"] if new_name in (d.get("x_join_x_keys") or []) and fk != data_y else []) + \
                                 (["y_join_x"] if new_name in (d.get("y_join_x_keys") or []) else [])
                         jk = "+".join(parts) or "not_key"
                     suspect = (fk in data_x and dict_map is not None
@@ -215,12 +217,12 @@ class PreprocessAgent(BaseTool):
 
     @staticmethod
     def _load_history(run_id):
-        """跨 run 历史确认记录:扫 artifacts/*_column_role_infer.json(排除当前 run),
+        """跨 run 历史确认记录:扫 artifacts/*/*_column_role_infer.json(排除当前 run 子目录),
         user_confirmed=true,run_id 倒序,原始列名→role/新列名首见优先,仅取 8 值行"""
         history = {}
         suffix = "_column_role_infer.json"
-        for f in sorted(Path("artifacts").glob(f"*{suffix}"), reverse=True):
-            if f.name[:-len(suffix)] == run_id:
+        for f in sorted(Path("artifacts").glob(f"*/*{suffix}"), reverse=True):
+            if f.parent.name == run_id:
                 continue
             env = json.loads(f.read_text(encoding="utf-8"))
             res = env.get("results") or {}

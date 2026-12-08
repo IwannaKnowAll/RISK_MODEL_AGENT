@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # agents/scheduler.py — 纯代码状态机(WORKFLOW 确定性推进)
-# 信封即状态事实源:artifacts/{run_id}_{step}.json,不新增 run 级状态文件
+# 信封即状态事实源:artifacts/{run_id}/{run_id}_{step}.json,不新增 run 级状态文件
 # LLM 不参与推进;本模块只做「定位→组参→直调→解析」,返回结构化状态交 LLM 解读
 import json
 import re
@@ -37,8 +37,8 @@ WORKFLOW = [
 #============== 状态定位 ===============
 
 def _read_envelope(run_id, step):
-    """读 artifacts/{run_id}_{step}.json;缺失或非 success 返回 None"""
-    path = Path("artifacts") / f"{run_id}_{step}.json"
+    """读 artifacts/{run_id}/{run_id}_{step}.json;缺失或非 success 返回 None"""
+    path = Path("artifacts") / run_id / f"{run_id}_{step}.json"
     if not path.exists():
         return None
     env = json.loads(path.read_text(encoding="utf-8"))
@@ -47,10 +47,14 @@ def _read_envelope(run_id, step):
 
 def _step_done(run_id, step):
     """步骤完成判定。特判(AGENTS.md 2.4):规则初筛(fst_var_select)无自身信封,
-    统计量宽表合并(stat_wide_merge)信封 results.waterfall 键存在即已完成"""
+    统计量宽表合并(stat_wide_merge)信封 results.waterfall 键存在即已完成;
+    宽表连接(data_join)信封 results.phase=joined 才算完成(precheck_pending 预检信封不算,防流程误推进)"""
     if step == "fst_var_select":
         env = _read_envelope(run_id, "stat_wide_merge")
         return bool(env and "waterfall" in (env.get("results") or {}))
+    if step == "data_join":
+        env = _read_envelope(run_id, step)
+        return bool(env and (env.get("results") or {}).get("phase") == "joined")
     return _read_envelope(run_id, step) is not None
 
 

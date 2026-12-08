@@ -73,7 +73,7 @@ def peek(cfg, run_id, input_path):
         "mem_estimate": {"bytes": mem_bytes, "human": _human_size(mem_bytes)},
     }
     # 信封合并:读已有成功信封 results,按 file_key(文件名去扩展名)覆盖更新
-    env_path = Path("artifacts") / f"{run_id}_data_peek.json"
+    env_path = Path("artifacts") / run_id / f"{run_id}_data_peek.json"
     results = {}
     if env_path.exists():
         old = json.loads(env_path.read_text(encoding="utf-8"))

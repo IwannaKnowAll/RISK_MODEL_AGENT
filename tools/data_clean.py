@@ -68,7 +68,7 @@ def clean(cfg, run_id):
                 raise InvalidDataError(f"月份派生源列 {src} 缺失", "检查 config month_derive_from 与 data_Y 列名后重跑拼表前清洗(pre_join_clean)")
             if df[src].isna().any():
                 raise InvalidDataError(f"月份派生源列 {src} 存在空值", "补齐日期列空值后重跑拼表前清洗(pre_join_clean)")
-            df["month"] = _parse_dates(df[src], src).dt.strftime("%Y%m").astype(int)
+            df[d["month_col"]] = _parse_dates(df[src], src).dt.strftime("%Y%m").astype(int)
             month_derived = {"from": src, "n_rows": len(df)}
         out = out_dir / (f"{run_id}_X_Cleaned{fk}.csv" if kind == "X" else f"{run_id}_Y_Cleaned.csv")
         df.to_csv(out, index=False)
@@ -83,4 +83,4 @@ def clean(cfg, run_id):
 if __name__ == "__main__":
     cli_main("pre_join_clean", TOOL, clean,
              param_keys=["data.data_x", "data.data_y", "data.column_mapping",
-                         "data.clean_rules", "data.ds_cols", "data.month_derive_from"])
+                         "data.clean_rules", "data.ds_cols", "data.month_derive_from", "data.month_col"])

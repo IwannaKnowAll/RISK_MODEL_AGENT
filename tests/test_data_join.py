@@ -51,8 +51,10 @@ def test_golden_join(sandbox, envelope):
     results, summary = join(cfg, RUN, precheck=False, force=False)
     assert results["phase"] == "joined" and results["n_rows"] == 4 and results["n_features"] == 2
     assert results["join_details"] == [
-        {"file_key": "x1", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2"]},
-        {"file_key": "x2", "rows": 3, "unmatched": 1, "match_rate": 0.75, "keys": ["k1", "k2"]},
+        {"file_key": "x1", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2"],
+         "wide_rows": 4, "wide_cols": 3},
+        {"file_key": "x2", "rows": 3, "unmatched": 1, "match_rate": 0.75, "keys": ["k1", "k2"],
+         "wide_rows": 3, "wide_cols": 4},
         {"file_key": "y", "rows": 4, "unmatched": 1, "match_rate": 0.75, "keys": ["k1"]}]
     assert results["target_dist"] == {"0": 2, "1": 2}
     h = results["health"]
@@ -64,20 +66,38 @@ def test_golden_join(sandbox, envelope):
 
 
 def test_precheck_pending(sandbox, envelope):
-    """X 间匹配率 2/4<100%(与正式连接同口径,分母=累积宽表行数)→ phase=precheck_pending,不产 joined.csv"""
+    """X 间匹配率 2/4<100% → precheck_pending 报告:files(shape/keys/order)、
+    x_join_steps 含基表与累积宽表 shape、y_match 实际 left join 最终 shape;不产 joined.csv"""
     cfg = _setup(sandbox, envelope, x2="k1,k2,f_b\n1,10,7\n2,20,8\n9,90,9\n")
     results, summary = join(cfg, RUN, precheck=True, force=False)
     assert results["phase"] == "precheck_pending"
-    assert results["steps"] == [{"file_key": "x2", "keys": ["k1", "k2"], "match_rate": 0.5}]
-    assert summary == {"steps": 1}
+    assert results["x_keys"] == ["k1", "k2"] and results["y_keys"] == ["k1"] and results["issues"] == []
+    assert results["files"] == [
+        {"file_key": "x1", "rows": 4, "cols": 3, "keys": ["k1", "k2"], "order": 1},
+        {"file_key": "x2", "rows": 3, "cols": 3, "keys": ["k1", "k2"], "order": 2},
+        {"file_key": "y", "rows": 4, "cols": 3, "keys": ["k1"], "order": 3}]
+    assert results["x_join_steps"] == [
+        {"file_key": "x1", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2"],
+         "wide_rows": 4, "wide_cols": 3},
+        {"file_key": "x2", "rows": 3, "unmatched": 2, "match_rate": 0.5, "keys": ["k1", "k2"],
+         "wide_rows": 2, "wide_cols": 4}]
+    # Y 4 行匹配 2(k1=3,5 无特征);left join 保 4 行,列=3+4-1=6
+    assert results["y_match"] == {"rows": 4, "matched": 2, "unmatched": 2, "match_rate": 0.5,
+                                  "wide_rows": 4, "wide_cols": 6}
+    assert summary == {"files": 3, "steps": 2}
     assert not (sandbox / "data" / f"{RUN}_joined.csv").exists()
 
 
 def test_precheck_all_match(sandbox, envelope):
-    """预检全 100%(每步保留率=1,与正式连接同口径)→ 直接正式连接"""
+    """预检全 100% → 仍一律 precheck_pending 不落 csv(是否正式连接由用户裁决 force)"""
     cfg = _setup(sandbox, envelope, x2="k1,k2,f_b\n1,10,7\n2,20,8\n3,30,9\n4,40,10\n")
-    results, _ = join(cfg, RUN, precheck=True, force=False)
-    assert results["phase"] == "joined"
+    results, summary = join(cfg, RUN, precheck=True, force=False)
+    assert results["phase"] == "precheck_pending"
+    assert results["x_join_steps"][1]["match_rate"] == 1.0
+    assert results["y_match"] == {"rows": 4, "matched": 3, "unmatched": 1, "match_rate": 0.75,
+                                  "wide_rows": 4, "wide_cols": 6}
+    assert summary == {"files": 3, "steps": 2}
+    assert not (sandbox / "data" / f"{RUN}_joined.csv").exists()
 
 
 def test_force_skips_precheck(sandbox, envelope):
@@ -87,11 +107,21 @@ def test_force_skips_precheck(sandbox, envelope):
     assert results["phase"] == "joined"
 
 
-def test_single_x_skips_precheck(sandbox, envelope):
-    """仅 1 个 data_X → 跳过预检直接连接"""
+def test_single_x_precheck(sandbox, envelope):
+    """仅 1 个 data_X → 同样一律 precheck_pending:steps 仅基表步,Y order 末位,不产 csv"""
     cfg = _setup(sandbox, envelope, x_names=("x1",))
-    results, _ = join(cfg, RUN, precheck=True, force=False)
-    assert results["phase"] == "joined" and results["n_rows"] == 4
+    results, summary = join(cfg, RUN, precheck=True, force=False)
+    assert results["phase"] == "precheck_pending"
+    assert results["files"] == [
+        {"file_key": "x1", "rows": 4, "cols": 3, "keys": ["k1", "k2"], "order": 1},
+        {"file_key": "y", "rows": 4, "cols": 3, "keys": ["k1"], "order": 2}]
+    assert results["x_join_steps"] == [
+        {"file_key": "x1", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2"],
+         "wide_rows": 4, "wide_cols": 3}]
+    assert results["y_match"] == {"rows": 4, "matched": 3, "unmatched": 1, "match_rate": 0.75,
+                                  "wide_rows": 4, "wide_cols": 5}
+    assert summary == {"files": 2, "steps": 1}
+    assert not (sandbox / "data" / f"{RUN}_joined.csv").exists()
 
 
 def test_yk_missing_config(sandbox, envelope):
@@ -142,9 +172,12 @@ def test_partial_key_three_x(sandbox, envelope):
     results, summary = join(cfg, RUN, precheck=False, force=False)
     assert results["phase"] == "joined" and results["n_rows"] == 4 and results["n_features"] == 3
     assert results["join_details"] == [
-        {"file_key": "x2", "rows": 3, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2", "k3"]},
-        {"file_key": "x1", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2"]},
-        {"file_key": "x3", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1"]},
+        {"file_key": "x2", "rows": 3, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2", "k3"],
+         "wide_rows": 3, "wide_cols": 4},
+        {"file_key": "x1", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1", "k2"],
+         "wide_rows": 3, "wide_cols": 5},
+        {"file_key": "x3", "rows": 4, "unmatched": 0, "match_rate": 1.0, "keys": ["k1"],
+         "wide_rows": 3, "wide_cols": 6},
         {"file_key": "y", "rows": 4, "unmatched": 1, "match_rate": 0.75, "keys": ["k1"]}]
     assert summary == {"n_rows": 4, "n_features": 3, "base_data": 2, "test_data": 2}
 
@@ -300,7 +333,7 @@ def test_cli_success(sandbox, envelope, cfg):
     c = _setup(sandbox, envelope)
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 0 and s["status"] == "success"
-    assert s["out"] == f"artifacts/{RUN}_data_join.json"
+    assert s["out"] == f"artifacts/{RUN}/{RUN}_data_join.json"
     assert s["summary"] == {"n_rows": 4, "n_features": 2, "base_data": 2, "test_data": 2}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["run_id"] == RUN and env["step"] == "data_join" and env["tool"] == "tools/data_join.py"
@@ -314,12 +347,14 @@ def test_cli_precheck_and_error(sandbox, envelope, cfg):
     c = _setup(sandbox, envelope, x2="k1,k2,f_b\n1,10,7\n2,20,8\n9,90,9\n")
     code, s = _cli(sandbox, cfg(data=c["data"]), "--precheck")
     assert code == 0 and s["status"] == "success"
+    assert s["summary"] == {"files": 3, "steps": 2}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["results"]["phase"] == "precheck_pending"
+    assert len(env["results"]["files"]) == 3 and env["results"]["y_match"]["wide_cols"] == 6
     c["data"]["y_join_x_keys"] = []
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 2 and s["status"] == "error"
-    assert s["out"] == f"errors/{RUN}_data_join.json"
+    assert s["out"] == f"errors/{RUN}/{RUN}_data_join.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["hint"] and env["results"] == {}
 

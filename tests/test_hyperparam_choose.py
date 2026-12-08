@@ -58,7 +58,7 @@ def test_choose_success_default_first(sandbox, cfg, envelope):
     assert res["trial_id"] == 3 and res["chosen_by"] == "user" and res["user_confirmed"] is False
     assert res["sort_rules"] == SORT_RULES
     assert r["summary"] == {"trial_id": 3, "n_candidates": 3, "n_fail": 1}
-    assert Path(r["out"]).parent.name == "artifacts"
+    assert Path(r["out"]).parent.parent.name == "artifacts"
 
 
 def test_choose_top_n(sandbox, cfg, envelope):
@@ -76,7 +76,7 @@ def test_choose_upstream_missing(sandbox, cfg):
     """寻参信封缺失 → error/exit_code 2,失败信封落 errors/(协议 4.5)"""
     r = _call(_cfg(cfg))
     assert r["status"] == "error" and r["exit_code"] == 2
-    assert Path(r["out"]).parent.name == "errors"
+    assert Path(r["out"]).parent.parent.name == "errors"
     env = json.loads(Path(r["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "business_error"
     assert env["results"] == {}
@@ -107,7 +107,7 @@ def test_choose_shap_upstream_missing(sandbox, cfg, envelope):
     envelope("bayes_search", {"trials": _trials()})
     r = _call(_cfg(cfg))
     assert r["status"] == "error" and r["exit_code"] == 2
-    assert Path(r["out"]).parent.name == "errors"
+    assert Path(r["out"]).parent.parent.name == "errors"
     env = json.loads(Path(r["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "business_error"
     assert "shap_contrib_analysis" in env["error"]["message"]

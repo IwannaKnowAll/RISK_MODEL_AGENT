@@ -56,19 +56,22 @@ def column_role_infer_mock(p):
     for fk in data_x + [data_y]:
         for col in peek[fk]["columns"]:
             if col == "cust_no":
-                role, jk, new = "test_id", "x_join_x+y_join_x", "test_id"
+                # 新列名锁定 {ROLE}_COL 大写;data_y 行禁 x_join_x(与真实实现同口径)
+                role = "test_id"
+                jk = "y_join_x" if fk == data_y else "x_join_x+y_join_x"
+                new = "TEST_ID_COL"
                 basis = "MOCK:列名语义 cust_no → 索引"
             elif fk == data_y and col == cfg["data"].get("target_col"):
-                role, jk, new = "target", "not_key", col
+                role, jk, new = "target", "not_key", "TARGET_COL"
                 basis = "MOCK:命中 config target_col"
             elif fk == data_y and col == cfg["data"].get("month_col"):
-                role, jk, new = "month", "not_key", col
+                role, jk, new = "month", "not_key", "MONTH_COL"
                 basis = "MOCK:命中 config month_col"
             elif fk in data_x:
                 role, jk, new = "feature", "not_key", col
                 basis = "MOCK:data_X 兜底 feature"
             else:
-                role, jk, new = "target", "not_key", col
+                role, jk, new = "target", "not_key", "TARGET_COL"
                 basis = "MOCK:data_Y 兜底 target"
             roles.append({"file_key": fk, "column": col, "role": role, "join_key": jk,
                           "new_name": new, "suspect": False, "basis": basis, "source": "inferred"})
@@ -113,7 +116,7 @@ def final_report_mock(p):
     from tools.final_report import SHEETS  # sheet 清单单一事实源,避免与真实实现漂移
     xlsx_path = f"reports/{run_id}_final_report.xlsx"
     results = {"xlsx_path": xlsx_path, "sheets": SHEETS,
-               "source_artifacts": [f"artifacts/{run_id}_model_train_eval.json"]}
+               "source_artifacts": [f"artifacts/{run_id}/{run_id}_model_train_eval.json"]}
     summary = {"sheets": len(SHEETS), "xlsx_path": xlsx_path}
     out = write_artifact(run_id, "final_report", TOOL, params=p, status="success",
                          results=results, summary=summary)

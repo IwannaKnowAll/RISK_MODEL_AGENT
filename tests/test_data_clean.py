@@ -53,7 +53,8 @@ def _write_csv(sandbox, name, content):
 
 def _cfg(sandbox, **data_overrides):
     d = {"data_x": [str(sandbox / "x1.csv")], "data_y": str(sandbox / "y.csv"),
-         "column_mapping": {}, "clean_rules": RULES, "ds_cols": ["ds"], "month_derive_from": "ds"}
+         "column_mapping": {}, "clean_rules": RULES, "ds_cols": ["ds"], "month_derive_from": "ds",
+         "month_col": "month"}
     d.update(data_overrides)
     return {"data": d}
 
@@ -201,16 +202,16 @@ def _cli(sandbox, cfg_path):
 
 
 def test_cli_success(sandbox, envelope, cfg):
-    """CLI 成功:exit 0,信封 schema 齐全,params 记录本步 6 个入参键"""
+    """CLI 成功:exit 0,信封 schema 齐全,params 记录本步 7 个入参键"""
     c = _setup(sandbox, envelope)
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 0 and s["status"] == "success"
-    assert s["out"] == f"artifacts/{RUN}_pre_join_clean.json"
+    assert s["out"] == f"artifacts/{RUN}/{RUN}_pre_join_clean.json"
     assert s["summary"] == {"files": 2, "special_to_nan": 5}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["run_id"] == RUN and env["step"] == "pre_join_clean" and env["tool"] == "tools/data_clean.py"
     assert set(env["params"]) == {"data.data_x", "data.data_y", "data.column_mapping",
-                                  "data.clean_rules", "data.ds_cols", "data.month_derive_from"}
+                                  "data.clean_rules", "data.ds_cols", "data.month_derive_from", "data.month_col"}
     assert env["results"]["files"]["y"]["month_derived"] == {"from": "ds", "n_rows": 3}
 
 
@@ -219,7 +220,7 @@ def test_cli_error_envelope(sandbox, envelope, cfg):
     c = _setup(sandbox, envelope, confirmed=False)
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 2 and s["status"] == "error"
-    assert s["out"] == f"errors/{RUN}_pre_join_clean.json"
+    assert s["out"] == f"errors/{RUN}/{RUN}_pre_join_clean.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["hint"] and env["results"] == {}
 

@@ -280,7 +280,7 @@ def final_report(cfg, run_id):
 
     wb.close()
     results = {"xlsx_path": str(xlsx_path), "sheets": SHEETS,
-               "source_artifacts": [f"artifacts/{run_id}_model_train_eval.json"]}
+               "source_artifacts": [f"artifacts/{run_id}/{run_id}_model_train_eval.json"]}
     summary = {"sheets": len(SHEETS), "xlsx_path": str(xlsx_path)}
     return results, summary
 

@@ -113,8 +113,8 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 - 输入:三类原始文件路径(--input 直传,一次一文件,多文件分别调用);config peek_rows(默认 5)
 - 处理:只读前 peek_rows 行(nrows 限内存)+ 完整列名 + dtype(样本推断);总行数只读最窄列计数;体积取磁盘 stat;全量内存按固定公式预估 n_rows×(8+Σ列宽),单位自适应
 - 输出:{run_id}_data_peek.json;多次调用按 file_key(文件名去扩展名)合并 results 进同一信封,同文件重跑覆盖更新
-- 失败:文件缺失 → error(退出码 2);类型不支持 → invalid_data(退出码 4);失败信封落 errors/{run_id}_data_peek.json
-- 真实样例(摘录,run 20261130_131625,源 artifacts/20261130_131625_data_peek.json;路径相对化,身份证/手机号哈希脱敏):
+- 失败:文件缺失 → error(退出码 2);类型不支持 → invalid_data(退出码 4);失败信封落 errors/{run_id}/{run_id}_data_peek.json
+- 真实样例(摘录,run 20261130_131625,源 artifacts/20261130_131625/20261130_131625_data_peek.json;路径相对化,身份证/手机号哈希脱敏):
 
 ```json
 {
@@ -152,11 +152,11 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 ### 2. 列角色推断(column_role_infer)
 
 - 步骤名:列角色推断(column_role_infer);预处理 Agent(用户确认);无计算(LLM 仅语义归属),tool 记 agents/preprocess_agent.py
-- 输入:data_peek 信封 + 指标字典 + config + 跨 run 历史确认记录(扫 artifacts/*_column_role_infer.json 取 user_confirmed=true,run_id 倒序);首调必传 data_y(file_key),可选 data_x
+- 输入:data_peek 信封 + 指标字典 + config + 跨 run 历史确认记录(扫 artifacts/*/*_column_role_infer.json 取 user_confirmed=true,run_id 倒序);首调必传 data_y(file_key),可选 data_x
 - 处理:双通路——通路1(默认)内部 LLM 按字段名语义+字典+peek+config+历史记录归 8 值枚举(test_id/id_number/ds/mobile/target/month/feature/exclude),每条附 basis;通路2 mode=manual 空表用户批量归入;确定性覆盖优先级=规范名命中 > config target_col/month_col > 字典成员→feature > LLM;兜底 X 判不出→feature、Y 判不出→target;字典缺失列标 feature+suspect=true 置顶;决策点单卡五列(所属文件/原始列名/角色/连接键/新列名),确认后生成 column_mapping 写 run 级 config
 - 输出:{run_id}_column_role_infer.json;results={phase(roles_pending/confirmed), column_roles:[{file_key,column,role,join_key,new_name,suspect,basis,source}], key_matrix(文件×键可用性矩阵 {file_key:{规范键名:true/false}},由角色表确定性派生,供确认卡辅助展示), user_confirmed};join_key 枚举 not_key/x_join_x/y_join_x/x_join_x+y_join_x
 - 失败:缺 data_y 登记 → error(missing_param);确认校验失败(target 非恰 1 列、month 与 ds 约束、四身份列同缺、连接键并集覆盖不满足——每个 x 键存在于至少一个 X 且每个 X 至少 1 个可用 x 键、y 键存在于 Y 与至少一个 X、跨 X 同名指标冲突等)→ 提示改标或 invalid_data;user_confirmed=false 时主 Agent 停止调度等确认
-- 真实样例(摘录,run 20261130_131625,源 artifacts/20261130_131625_column_role_infer.json):
+- 真实样例(摘录,run 20261130_131625,源 artifacts/20261130_131625/20261130_131625_column_role_infer.json):
 
 ```json
 {
@@ -187,8 +187,8 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 - 输入:原始 data_X/data_Y;run 级 config(column_mapping、clean_rules、ds_cols、month_derive_from);column_role_infer 产物(取 feature 列 new_name)
 - 处理:先按 column_mapping 逐文件改名;仅对 feature 列按 clean_rules(col_pattern 子串匹配 + values)将特殊值转 np.nan;ds_cols 日期列统一转 %Y%m%d(8 位整型日期按 %Y%m%d 显式解析,防 epoch 误读);month_derive_from 非空时从 ds 派生 month(%Y%m 整型)写入 data/{run_id}_Y_Cleaned.csv
 - 输出:成功产 artifact {run_id}_pre_join_clean.json(清洗摘要:逐文件 clean_rules 命中、ds 转换、month 派生)+ data/{run_id}_X_Cleaned<file_key>.csv(逐 X 文件)与 data/{run_id}_Y_Cleaned.csv
-- 失败:失败信封落 errors/{run_id}_pre_join_clean.json;月份派生源列存在空值 → invalid_data
-- 真实样例(摘录,run 20261130_131625;该 run 时清洗摘要随宽表连接信封落库,现行口径随本步 artifact 落库,结构一致;源 artifacts/20261130_131625_data_join.json results.clean_summary 的 data_Y 段):
+- 失败:失败信封落 errors/{run_id}/{run_id}_pre_join_clean.json;月份派生源列存在空值 → invalid_data
+- 真实样例(摘录,run 20261130_131625;该 run 时清洗摘要随宽表连接信封落库,现行口径随本步 artifact 落库,结构一致;源 artifacts/20261130_131625/20261130_131625_data_join.json results.clean_summary 的 data_Y 段):
 
 ```json
 {
@@ -213,10 +213,10 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 
 - 步骤名:宽表连接(data_join);预处理 Agent;tools/data_join.py
 - 输入:pre_join_clean 产出的清洗 csv 文件(例外:直读清洗文件,不检索 artifact,见 AGENTS.md 4.2);config x_join_x_keys/y_join_x_keys/split_col/month_col/target_col
-- 处理:正式连接先各 data_X 按 x_join_x_keys 顺序累积 inner join(基文件=可用 x 键最多的 X,并列按 config 登记顺序取先;每步连接键=该文件可用键 ∩ 累积键集,允许部分键文件,交集为空 → invalid_data),再以 data_Y 为基表按 y_join_x_keys 连接;复合键按列列表 merge,不做键值归一化;快速预检(--precheck)按正式连接同一顺序、同一每步键集逐步算匹配率,任一 <100% 落 phase=precheck_pending 提示用户(决策点,不设硬阈值;改标重跑或明确继续后 force 跳过);按 split_col 整型切分点派生 split 列(month<=切分点→base_data,>→test_data);强制数据体检(行数、split 样本量、各月样本量、坏率)
-- 输出:{run_id}_data_join.json + data/{run_id}_joined.csv;results={phase(precheck_pending/joined);precheck_pending 含 steps(逐步 {file_key,keys,match_rate});joined 含 wide_path、n_rows、n_features、join_details(逐文件匹配明细,每步含 keys)、target_dist、health};清洗摘要见拼表前清洗(pre_join_clean)产物;此后全部步骤只读宽表
+- 处理:正式连接先各 data_X 按 x_join_x_keys 顺序累积 inner join(基文件=可用 x 键最多的 X,并列按 config 登记顺序取先;每步连接键=该文件可用键 ∩ 累积键集,允许部分键文件,交集为空 → invalid_data),再以 data_Y 为基表按 y_join_x_keys 连接;复合键按列列表 merge,不做键值归一化;快速预检(--precheck)一律只预检不进正式连接(含单 X、全匹配情形):按正式连接同一顺序、同一每步键集逐步算匹配率,一律落 phase=precheck_pending 不落 csv,报告由 build_precheck_report 产出(与拼表前预检 role_precheck 共享单源),是否正式连接由用户裁决(决策点,不设硬阈值;改标重跑或明确继续后 force 跳过);正式连接按 split_col 整型切分点派生 split 列(month<=切分点→base_data,>→test_data);强制数据体检(行数、split 样本量、各月样本量、坏率)
+- 输出:{run_id}_data_join.json + data/{run_id}_joined.csv(仅 joined 落 csv);results={phase(precheck_pending/joined);precheck_pending 含预检报告 files(文件清单 rows/cols/可用键子集/order,X 按连接序 1 起、Y 末位)、x_join_steps(含基表全量 X 连接步,每步含 keys 与累积宽表 wide_rows/wide_cols)、y_match(Y left join 匹配率与最终宽表 shape,实际 merge 取 shape 不落地);joined 含 wide_path、n_rows、n_features、join_details(逐文件匹配明细,每步含 keys,X 步含 wide_rows/wide_cols)、target_dist、health};调度器完成判定特判:phase=joined 才算 data_join 完成(precheck_pending 不算);清洗摘要见拼表前清洗(pre_join_clean)产物;此后全部步骤只读宽表
 - 失败:键缺失、键交集为空、重复匹配(各 X 按其可用 x 键子集查)、非法角色作键 → invalid_data(退出码 4),提示回角色卡改标重跑;标签非 0/1 → invalid_data 终止;匹配率 <100% 展示差异转交用户判断(决策点,不设硬阈值、不写 config)
-- 真实样例(成功,摘录,run 20261130_131625,源 artifacts/20261130_131625_data_join.json):
+- 真实样例(成功,摘录,run 20261130_131625,源 artifacts/20261130_131625/20261130_131625_data_join.json):
 
 ```json
 {

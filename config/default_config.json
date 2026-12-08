@@ -11,11 +11,11 @@
     "column_mapping": {},
     "month_derive_from": null,
     "x_join_x_keys": [
-      "test_id"
+      "TEST_ID_COL"
     ],
     "y_join_x_keys": [
-      "test_id",
-      "ds"
+      "TEST_ID_COL",
+      "DS_COL"
     ],
     "target_col": "label",
     "split_col": 202601,

@@ -16,7 +16,7 @@ ENVELOPE_KEYS = {"run_id", "step", "tool", "timestamp", "params", "status", "res
 
 
 def _env_path(step):
-    return Path("artifacts") / f"{RUN}_{step}.json"
+    return Path("artifacts") / RUN / f"{RUN}_{step}.json"
 
 
 def _read_env(step):
@@ -106,7 +106,7 @@ def test_l2_mock_end_to_end(sandbox):
     assert r["state"] == "done"
 
     # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛前置分析文件 = 19)
-    files = sorted(Path("artifacts").glob(f"{RUN}_*.json"))
+    files = sorted(Path("artifacts", RUN).glob(f"{RUN}_*.json"))
     assert len(files) == 19
     assert {f.stem.removeprefix(f"{RUN}_") for f in files} == (
         {s["step"] for s in WORKFLOW} - {"fst_var_select"} | {"analysis_fst_var_select"})
@@ -132,7 +132,7 @@ def test_l2_mock_end_to_end(sandbox):
     fr = _read_env("final_report")["results"]
     assert fr["xlsx_path"] == f"reports/{RUN}_final_report.xlsx"
     assert fr["sheets"] == ["参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息"]
-    assert fr["source_artifacts"] == [f"artifacts/{RUN}_model_train_eval.json"]
+    assert fr["source_artifacts"] == [f"artifacts/{RUN}/{RUN}_model_train_eval.json"]
 
     # 断言 5:全程无失败信封
-    assert not Path("errors").exists() or not list(Path("errors").glob("*.json"))
+    assert not Path("errors").exists() or not list(Path("errors").glob("*/*.json"))

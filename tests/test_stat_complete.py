@@ -135,7 +135,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_stat_wide_complete.json"
+    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_stat_wide_complete.json"
     assert s["summary"] == {"n_rows": 4, "null_filled": 1}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "stat_wide_complete" and env["tool"] == "tools/stat_merge.py"
@@ -150,6 +150,6 @@ def test_cli_invalid_data(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 4
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}_stat_wide_complete.json"
+    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}/{RUN}_stat_wide_complete.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "invalid_data" and env["results"] == {}

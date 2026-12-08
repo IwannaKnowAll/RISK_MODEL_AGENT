@@ -39,6 +39,7 @@ select { font: inherit; max-width: 100%; }
 .msg-user .msg-body { background: #dce9fb; }
 .msg-assistant .msg-body { background: var(--bg); border: 1px solid var(--border); }
 .msg-system { font-size: 12px; color: var(--muted); padding: 2px 4px; }
+.msg-guide { font-size: 12px; color: var(--danger); padding: 2px 4px; } /* 补参/调度确认引导:红色醒目 */
 .msg-error { font-size: 12px; color: var(--danger); padding: 2px 4px; }
 .msg-source { font-size: 11px; color: var(--muted); padding: 0 4px 2px; word-break: break-all; }
 /* 助手消息 md 渲染视图(done 后切换;流式阶段保持 pre-wrap 纯文本) */
@@ -67,8 +68,9 @@ select { font: inherit; max-width: 100%; }
 .dispatch-toggle { font-size: 11px; padding: 0 6px; flex: none; }
 .dispatch-content { margin-top: 4px; }
 .msg-dispatch.collapsed .dispatch-content { display: none; }
-#chat-input-row { flex: none; display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
-#chat-input { flex: 1; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 3px; }
+#chat-input-row { flex: none; display: flex; align-items: flex-end; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
+#chat-input { flex: 1; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 3px;
+  resize: vertical; min-height: 32px; max-height: 40vh; }
 .placeholder { color: var(--muted); padding: 16px; }
 
 /* ============ 预览框:视图切换 ============ */
@@ -206,7 +208,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
       <div class="placeholder">选择或新建 run 开始对话</div>
     </div>
     <div id="chat-input-row">
-      <input id="chat-input" placeholder="自然语言或 JSON 登记入参,回显后回复「继续」执行" disabled>
+      <textarea id="chat-input" rows="2" placeholder="自然语言或 JSON 登记入参,回显后回复「继续」执行;Enter 发送,Shift+Enter 换行" disabled></textarea>
       <button id="chat-send" disabled>发送</button>
     </div>
   </div>
@@ -765,7 +767,6 @@ const PARAM_GUIDE = {
 };
 const ROLES = ["test_id", "id_number", "ds", "mobile", "target", "month", "feature", "exclude"];
 const JOIN_KEYS = ["not_key", "x_join_x", "y_join_x", "x_join_x+y_join_x"];
-const CANONICAL_ID = ["test_id", "id_number", "mobile", "ds"]; // 新列名锁定角色值
 
 /* 用户命令模板框:占位符高亮+复制入对话框+逐键说明;详情页与缺参引导卡共用 */
 function paramTplBox(step, template) {
@@ -922,9 +923,14 @@ function renderConfirmCard(step, results) {
   else if (step === "hyperparam_choose") renderHyperCard(results);
 }
 
-/* 列角色推断:单卡五列 + 搜索筛选 + 批量归入角色;CANONICAL_ID 新列名锁定 */
-function renderRoleCard(results) {
+/* 列角色推断:单卡五列 + 搜索筛选 + 批量归入角色;
+   locked_roles 由 /config 下发,锁定角色新列名 {ROLE}_COL 大写;data_y 行禁 x_join_x 连接键 */
+async function renderRoleCard(results) {
   const card = cardShell("column_role_infer", "决策确认 " + stepLabel("column_role_infer"));
+  const cfgRes = await (await fetch("/api/runs/" + store.runId + "/config")).json();
+  const lockedRoles = cfgRes.locked_roles;
+  const dy = cfgRes.config.data.data_y;
+  const yfk = dy ? dy.split("/").pop().replace(/\.[^.]+$/, "") : null; // Path(data_y).stem 同口径
   const rows = (results.column_roles || []).map((r) => ({ ...r }));
   const bar = document.createElement("div");
   bar.className = "cc-toolbar";
@@ -945,11 +951,14 @@ function renderRoleCard(results) {
     tdC.textContent = r.column;
     const roleSel = sel(ROLES, r.role);
     const jkSel = sel(JOIN_KEYS, r.join_key);
+    if (r.file_key === yfk) { // 标签表为左表基准,不参与 X 间连接(与后端 _merge_role_rows 校验同源)
+      for (const op of jkSel.options) if (op.value.includes("x_join_x")) op.disabled = true;
+    }
     const nameInp = inp("text", r.new_name);
     const lock = () => {
-      const canonical = CANONICAL_ID.includes(roleSel.value);
-      if (canonical) nameInp.value = roleSel.value;
-      nameInp.disabled = canonical;
+      const locked = lockedRoles.includes(roleSel.value);
+      if (locked) nameInp.value = roleSel.value.toUpperCase() + "_COL";
+      nameInp.disabled = locked;
     };
     roleSel.addEventListener("change", lock);
     lock();
@@ -1012,7 +1021,7 @@ function renderRoleCard(results) {
   });
 }
 
-/* 预检结果渲染:解析入参 + 问题清单 + X 间连接匹配率表 + Y 匹配率 */
+/* 预检结果渲染:解析入参 + 问题清单 + 文件清单表 + X 间连接步表(含基表与累积宽表 shape) + Y 匹配率与最终宽表 shape */
 function renderPrecheckResult(box, res) {
   box.textContent = "";
   const pc = res.precheck;
@@ -1032,19 +1041,27 @@ function renderPrecheckResult(box, res) {
     d.textContent = i.message + "(提示:" + i.hint + ")";
     box.appendChild(d);
   }
+  if (pc.files && pc.files.length) {
+    const wrap = document.createElement("div");
+    wrap.className = "cc-table-wrap";
+    wrap.appendChild(simpleTable(["file_key", "rows", "cols", "keys", "order"],
+      pc.files.map((f) => [f.file_key, f.rows, f.cols, f.keys.join("+"), f.order])));
+    box.appendChild(wrap);
+  }
   if (pc.x_join_steps.length) {
     const wrap = document.createElement("div");
     wrap.className = "cc-table-wrap";
-    wrap.appendChild(simpleTable(["file_key", "keys", "rows", "unmatched", "match_rate"],
+    wrap.appendChild(simpleTable(["file_key", "keys", "rows", "unmatched", "match_rate", "wide_rows", "wide_cols"],
       pc.x_join_steps.map((s) => [s.file_key, s.keys.join("+"), s.rows, s.unmatched,
-        (s.match_rate * 100).toFixed(2) + "%"])));
+        (s.match_rate * 100).toFixed(2) + "%", s.wide_rows, s.wide_cols])));
     box.appendChild(wrap);
   }
   if (pc.y_match) {
     const d = document.createElement("div");
     d.className = "pc-ymatch";
     d.textContent = "Y 匹配:rows=" + pc.y_match.rows + " matched=" + pc.y_match.matched +
-      " unmatched=" + pc.y_match.unmatched + " match_rate=" + (pc.y_match.match_rate * 100).toFixed(2) + "%";
+      " unmatched=" + pc.y_match.unmatched + " match_rate=" + (pc.y_match.match_rate * 100).toFixed(2) + "%" +
+      " 最终宽表:rows=" + pc.y_match.wide_rows + " cols=" + pc.y_match.wide_cols;
     box.appendChild(d);
   }
 }
@@ -1368,10 +1385,10 @@ function handleProcessEvent(e) {
     } else if (e.state === "done") {
       addLine("全流程完成", "msg-system");
     } else if (e.state === "need_params") {
-      addLine("缺少入参 " + e.label + ":" + (e.missing_params || []).join(", ") + ",请按模板补参发送,登记后回复「继续」执行", "msg-system");
+      addLine("缺少入参 " + e.label + ":" + (e.missing_params || []).join(", ") + ",请按模板补参发送,登记后回复「继续」执行", "msg-guide");
       renderNeedParamsCard(e);
     } else if (e.state === "await_dispatch") {
-      addLine("待调度确认 " + e.label + ",回复「继续」后执行", "msg-system");
+      addLine("待调度确认 " + e.label + ",回复「继续」后执行", "msg-guide");
     }
     setChatEnabled(!store.streaming && !!store.runId);
     refreshRuns();
@@ -1520,7 +1537,10 @@ async function sendChat() {
   }
 }
 $("chat-send").addEventListener("click", sendChat);
-$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendChat(); });
+/* Enter 发送,Shift+Enter 换行;输入法组词中(isComposing)不发送 */
+$("chat-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
+});
 
 /* ============ T7:任务列表/详情页/只读画布(信封即唯一事实源,零新增状态存储) ============ */
 const STATE_META = {
@@ -1660,11 +1680,11 @@ function envFields(env) {
 function stepArtifacts(rid, s, files) {
   const out = [];
   const add = (p) => { if (files.has(p) && !out.includes(p)) out.push(p); };
-  if (s.envelope) add("artifacts/" + rid + "_" + s.step + ".json");
+  if (s.envelope) add("artifacts/" + rid + "/" + rid + "_" + s.step + ".json");
   const errStep = s.step === "fst_var_select" ? "analysis_fst_var_select" : s.step;
-  if (s.error_envelope) add("errors/" + rid + "_" + errStep + ".json");
+  if (s.error_envelope) add("errors/" + rid + "/" + rid + "_" + errStep + ".json");
   if (s.step === "fst_var_select" && s.analysis_envelope)
-    add("artifacts/" + rid + "_analysis_fst_var_select.json");
+    add("artifacts/" + rid + "/" + rid + "_analysis_fst_var_select.json");
   const fixed = {
     pre_join_clean: ["data/" + rid + "_Y_Cleaned.csv"],
     data_join: ["data/" + rid + "_joined.csv"],

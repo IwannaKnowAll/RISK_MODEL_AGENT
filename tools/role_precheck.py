@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # tools/role_precheck.py — 拼表前预检(列角色推断确认卡临时查询,不入 WORKFLOW、不落库、不产 csv)
-# 按用户编辑后的角色行解析 xk/yk,仅读原始登记文件的键列(usecols,未涉及指标不读),
-# 键校验与 X 间顺序累积 inner join / Y 匹配率复用 tools/data_join.py 同口径
+# 按用户编辑后的角色行解析 xk/yk,全量读原始登记文件(报告需呈现文件 shape),
+# 键校验与 X 间顺序累积 inner join / 预检报告复用 tools/data_join.py 同口径(build_precheck_report 单源)
 import sys
 from pathlib import Path
 
@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # tools/ 入 path,供 
 import pandas as pd
 
 from common.artifact import InvalidDataError
-from data_join import FORBIDDEN_KEY_ROLES, _sequential_join
+from data_join import FORBIDDEN_KEY_ROLES, _sequential_join, build_precheck_report
 
 
 def derive_join_keys(rows):
@@ -40,13 +40,16 @@ def precheck(cfg, rows):
     d = cfg["data"]
     xk, yk = derive_join_keys(rows)
     issues = []
+    yfk = Path(d["data_y"]).stem if d.get("data_y") else None
+    x_frames, y = {}, None  # 早退路径闭包可见:files 含已读文件(order=None)
 
     def add(message, hint):
         issues.append({"message": message, "hint": hint})
 
-    def result(steps=None, y_match=None):
-        return {"x_keys": xk, "y_keys": yk, "issues": issues,
-                "x_join_steps": steps or [], "y_match": y_match}
+    def result(wide=None, details=None):
+        rep = build_precheck_report(x_frames, y, yfk, xk, yk, wide=wide, details=details)
+        rep["issues"] = issues
+        return rep
 
     if not yk:
         add("未标记 y_join_x 键", "在角色卡标记 Y 对 X 连接键后重新预检")
@@ -55,6 +58,11 @@ def precheck(cfg, rows):
         if r["new_name"] in keyset and r["role"] in FORBIDDEN_KEY_ROLES:
             add(f"连接键 {r['new_name']} 为 {r['role']} 角色列,禁止作连接键",
                 "回角色卡改标连接键后重新预检")
+    # data_y 行禁 x_join_x:标签表为左表基准,不参与 X 间连接
+    for r in rows:
+        if yfk and r["file_key"] == yfk and "x_join_x" in r["join_key"]:
+            add(f"data_y 行 {r['column']} 标记 x_join_x:标签表不参与 X 间连接键",
+                "回角色卡将该行连接键改为 y_join_x 或 not_key 后重新预检")
     if not d.get("data_x") or not d.get("data_y"):
         add("data_x/data_y 未登记", "先完成列角色推断(column_role_infer)输入登记")
         return result()
@@ -74,7 +82,7 @@ def precheck(cfg, rows):
         if not pairs:
             continue
         try:
-            df = pd.read_csv(p, usecols=[c for c, _ in pairs])
+            df = pd.read_csv(p)  # 全量读:报告 files 需呈现文件 rows/cols
         except ValueError as e:
             add(f"{fk} 键列读取失败: {e}", "核对角色卡列名与文件实际表头后重新预检")
             continue
@@ -116,12 +124,4 @@ def precheck(cfg, rows):
     except InvalidDataError as e:
         add(e.message, e.hint)
         return result()
-    steps = [{"file_key": s["file_key"], "keys": s["keys"], "rows": s["rows"],
-              "unmatched": s["unmatched"], "match_rate": s["match_rate"]} for s in details[1:]]
-    # Y 基表匹配率(left join 口径,不实际落宽表)
-    y_match = None
-    if all(k in wide.columns for k in yk):
-        matched = int(pd.MultiIndex.from_frame(y[yk]).isin(pd.MultiIndex.from_frame(wide[yk])).sum())
-        y_match = {"rows": len(y), "matched": matched, "unmatched": len(y) - matched,
-                   "match_rate": matched / len(y) if len(y) else 0.0}
-    return result(steps, y_match)
+    return result(wide, details)

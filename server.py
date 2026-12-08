@@ -94,26 +94,31 @@ def _turn_anchor(state):
 #============== run 扫描与状态判定 ===============
 
 RUN_ID_RE = re.compile(r"^(\d{8}_\d{6})_")  # run_id 格式 YYYYMMDD_HHMMSS(协议 5.4)
+RUN_DIR_RE = re.compile(r"^\d{8}_\d{6}$")  # artifacts/errors 一级子目录名全匹配 run_id
 
 
 def _scan_run_ids():
-    """扫描 run 级 config 与 artifacts/、errors/ 信封文件名,按 run_id 归组,倒序返回。
+    """扫描 run 级 config 文件名与 artifacts/、errors/ 一级 run 子目录名,按 run_id 归组,倒序返回。
     config/runs 为 run 存在事实源(起 run 即复制):新 run 信封落库前即可见"""
     ids = set()
-    for d, pat in (("config/runs", re.compile(r"^(\d{8}_\d{6})\.json$")),
-                   ("artifacts", RUN_ID_RE), ("errors", RUN_ID_RE)):
+    p = ROOT / "config/runs"
+    if p.exists():
+        for f in p.glob("*.json"):
+            m = re.match(r"^(\d{8}_\d{6})\.json$", f.name)
+            if m:
+                ids.add(m.group(1))
+    for d in ("artifacts", "errors"):
         p = ROOT / d
         if p.exists():
-            for f in p.glob("*.json"):
-                m = pat.match(f.name)
-                if m:
-                    ids.add(m.group(1))
+            for sub in p.iterdir():
+                if sub.is_dir() and RUN_DIR_RE.match(sub.name):
+                    ids.add(sub.name)
     return sorted(ids, reverse=True)
 
 
 def _read_error_envelope(run_id, step):
-    """读 errors/{run_id}_{step}.json 失败信封;缺失返回 None"""
-    path = ROOT / "errors" / f"{run_id}_{step}.json"
+    """读 errors/{run_id}/{run_id}_{step}.json 失败信封;缺失返回 None"""
+    path = ROOT / "errors" / run_id / f"{run_id}_{step}.json"
     if not path.exists():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
@@ -464,7 +469,7 @@ def run_events(run_id: str, request: Request, last_id: int = 0):
 
 ROLE_ENUM = ("test_id", "id_number", "ds", "mobile", "target", "month", "feature", "exclude")
 JOIN_KEY_ENUM = ("not_key", "x_join_x", "y_join_x", "x_join_x+y_join_x")
-CANONICAL_ID = ("test_id", "id_number", "mobile", "ds")  # 与 agents/preprocess_agent.py 同源,改则同改
+LOCKED_ROLES = tuple(r for r in ROLE_ENUM if r not in ("feature", "exclude"))  # 新列名锁定 {ROLE}_COL 大写,同源同改
 
 
 def _bad_param(msg):
@@ -481,22 +486,24 @@ def _load_run_config(run_id):
 
 def _write_envelope(run_id, step, env):
     """确认写回:原信封整体更新(保留 run_id/tool/timestamp/params 等原字段)"""
-    path = ROOT / "artifacts" / f"{run_id}_{step}.json"
+    path = ROOT / "artifacts" / run_id / f"{run_id}_{step}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 @app.get("/api/runs/{run_id}/config")
 def run_config(run_id: str):
-    """run 级 config 只读(确认卡预填:fst 阈值表 screen_rules、超参 search_space 键)"""
+    """run 级 config 只读(确认卡预填:fst 阈值表 screen_rules、超参 search_space 键);
+    locked_roles:新列名锁定 {ROLE}_COL 大写的角色(前端角色卡锁定编辑,与 _merge_role_rows 同源)"""
     _check_run_id(run_id)
     _, cfg = _load_run_config(run_id)
-    return {"run_id": run_id, "config": cfg}
+    return {"run_id": run_id, "config": cfg, "locked_roles": list(LOCKED_ROLES)}
 
 
 def _merge_role_rows(run_id, decisions):
     """角色行校验+内存合并(确认写回与拼表前预检共用,不落盘):
     decisions.column_roles 按(file_key,column)全量合并,保留 suspect/basis,
-    改动行 source=user_modified;CANONICAL_ID 角色新列名锁定角色值。返回 (env, rows)"""
+    改动行 source=user_modified;非 feature/exclude 角色新列名锁定 {ROLE}_COL 大写。返回 (env, rows)"""
     env = _read_envelope(run_id, "column_role_infer")
     rows = env["results"]["column_roles"]
     dec = decisions.get("column_roles")
@@ -522,17 +529,27 @@ def _merge_role_rows(run_id, decisions):
             _bad_param("new_name 须为非空字符串")
     for d in dec:
         r = index[(d["file_key"], d["column"])]
-        new_name = d["role"] if d["role"] in CANONICAL_ID else d["new_name"]
+        new_name = f"{d['role'].upper()}_COL" if d["role"] in LOCKED_ROLES else d["new_name"]
         if (r["role"], r["join_key"], r["new_name"]) != (d["role"], d["join_key"], new_name):
             r["source"] = "user_modified"
         r.update(role=d["role"], join_key=d["join_key"], new_name=new_name)
+    # data_y 行禁 x_join_x:标签表为左表基准,不参与 X 间连接(确认与预检共用本校验)
+    _, cfg = _load_run_config(run_id)
+    dy = cfg["data"].get("data_y")
+    if dy:
+        yfk = Path(dy).stem
+        for r in rows:
+            if r["file_key"] == yfk and "x_join_x" in r["join_key"]:
+                _bad_param(f"data_y 行 {r['column']} 不允许 x_join_x 连接键")
     return env, rows
 
 
 def _confirm_column_role_infer(run_id, decisions, cfg):
     """列角色推断(column_role_infer)确认写回(仅用户明文开始拼表前清洗触发):
     合并角色行后置 confirmed/user_confirmed,config column_mapping 按 new_name≠原始列名行生成,
-    x_join_x_keys/y_join_x_keys 写回角色行解析键(最近一次预检解析的入参)"""
+    x_join_x_keys/y_join_x_keys 写回角色行解析键(最近一次预检解析的入参);
+    target_col/month_col 取对应角色行锁定新列名,ds_cols 汇总 ds 行新列名,
+    month_derive_from 非空时按 column_mapping 重映射为改名后列名"""
     env, rows = _merge_role_rows(run_id, decisions)
     env["results"]["phase"] = "confirmed"
     env["results"]["user_confirmed"] = True
@@ -540,6 +557,15 @@ def _confirm_column_role_infer(run_id, decisions, cfg):
     xk, yk = derive_join_keys(rows)
     cfg["data"]["x_join_x_keys"] = xk
     cfg["data"]["y_join_x_keys"] = yk
+    for role, key in (("target", "target_col"), ("month", "month_col")):
+        hit = next((r for r in rows if r["role"] == role), None)
+        if hit:
+            cfg["data"][key] = hit["new_name"]
+    cfg["data"]["ds_cols"] = sorted({r["new_name"] for r in rows if r["role"] == "ds"})
+    src = cfg["data"].get("month_derive_from")
+    if src:
+        ymap = cfg["data"]["column_mapping"].get(Path(cfg["data"]["data_y"]).stem, {})
+        cfg["data"]["month_derive_from"] = ymap.get(src, src)
     _write_envelope(run_id, "column_role_infer", env)
 
 
@@ -714,13 +740,13 @@ def _rollback_plan(run_id, step):
     targets = _STEP_ORDER[i:] + (["analysis_fst_var_select"] if i <= fst_i else [])
     for s in targets:
         for d in ("artifacts", "errors"):
-            p = ROOT / d / f"{run_id}_{s}.json"
+            p = ROOT / d / run_id / f"{run_id}_{s}.json"
             if p.exists():
                 will_delete.append(str(p.relative_to(ROOT)))
     if i == fst_i:
         env = _read_envelope(run_id, "stat_wide_merge")
         if env and "waterfall" in (env.get("results") or {}):
-            will_modify.append({"path": f"artifacts/{run_id}_stat_wide_merge.json",
+            will_modify.append({"path": f"artifacts/{run_id}/{run_id}_stat_wide_merge.json",
                                 "key": "results.waterfall"})
     return will_delete, will_modify
 
@@ -792,10 +818,11 @@ DELETE_DIRS = ("artifacts", "errors", "data", "models", "reports")
 
 
 def _delete_plan(run_id):
-    """删除范围:五产物目录 {run_id}_* 文件 + run 级 config,返回相对路径清单"""
+    """删除范围:artifacts/errors 的 run 子目录内 {run_id}_* 文件,data/models/reports 平铺 {run_id}_* 文件
+    + run 级 config,返回相对路径清单"""
     files = []
     for d in DELETE_DIRS:
-        p = ROOT / d
+        p = ROOT / d / run_id if d in ("artifacts", "errors") else ROOT / d
         if p.exists():
             files.extend(str(f.relative_to(ROOT)) for f in sorted(p.glob(f"{run_id}_*")) if f.is_file())
     cfg = ROOT / "config" / "runs" / f"{run_id}.json"
@@ -824,6 +851,11 @@ def delete_run(run_id: str):
         will_delete = _delete_plan(run_id)
         for rel in will_delete:
             (ROOT / rel).unlink()
+        # artifacts/errors 的 run 子目录清空后移除空目录
+        for d in ("artifacts", "errors"):
+            sub = ROOT / d / run_id
+            if sub.exists() and not any(sub.iterdir()):
+                sub.rmdir()
         with _sessions_lock:
             _sessions.pop(run_id, None)
     finally:
