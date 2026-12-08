@@ -39,6 +39,7 @@ select { font: inherit; max-width: 100%; }
 .msg-user .msg-body { background: #dce9fb; }
 .msg-assistant .msg-body { background: var(--bg); border: 1px solid var(--border); }
 .msg-system { font-size: 12px; color: var(--muted); padding: 2px 4px; }
+.msg-guide { font-size: 12px; color: var(--danger); padding: 2px 4px; } /* 补参/调度确认引导:红色醒目 */
 .msg-error { font-size: 12px; color: var(--danger); padding: 2px 4px; }
 .msg-source { font-size: 11px; color: var(--muted); padding: 0 4px 2px; word-break: break-all; }
 /* 助手消息 md 渲染视图(done 后切换;流式阶段保持 pre-wrap 纯文本) */
@@ -67,8 +68,9 @@ select { font: inherit; max-width: 100%; }
 .dispatch-toggle { font-size: 11px; padding: 0 6px; flex: none; }
 .dispatch-content { margin-top: 4px; }
 .msg-dispatch.collapsed .dispatch-content { display: none; }
-#chat-input-row { flex: none; display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
-#chat-input { flex: 1; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 3px; }
+#chat-input-row { flex: none; display: flex; align-items: flex-end; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
+#chat-input { flex: 1; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 3px;
+  resize: vertical; min-height: 32px; max-height: 40vh; }
 .placeholder { color: var(--muted); padding: 16px; }
 
 /* ============ 预览框:视图切换 ============ */
@@ -206,7 +208,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
       <div class="placeholder">选择或新建 run 开始对话</div>
     </div>
     <div id="chat-input-row">
-      <input id="chat-input" placeholder="自然语言或 JSON 登记入参,回显后回复「继续」执行" disabled>
+      <textarea id="chat-input" rows="2" placeholder="自然语言或 JSON 登记入参,回显后回复「继续」执行;Enter 发送,Shift+Enter 换行" disabled></textarea>
       <button id="chat-send" disabled>发送</button>
     </div>
   </div>
@@ -1383,10 +1385,10 @@ function handleProcessEvent(e) {
     } else if (e.state === "done") {
       addLine("全流程完成", "msg-system");
     } else if (e.state === "need_params") {
-      addLine("缺少入参 " + e.label + ":" + (e.missing_params || []).join(", ") + ",请按模板补参发送,登记后回复「继续」执行", "msg-system");
+      addLine("缺少入参 " + e.label + ":" + (e.missing_params || []).join(", ") + ",请按模板补参发送,登记后回复「继续」执行", "msg-guide");
       renderNeedParamsCard(e);
     } else if (e.state === "await_dispatch") {
-      addLine("待调度确认 " + e.label + ",回复「继续」后执行", "msg-system");
+      addLine("待调度确认 " + e.label + ",回复「继续」后执行", "msg-guide");
     }
     setChatEnabled(!store.streaming && !!store.runId);
     refreshRuns();
@@ -1535,7 +1537,10 @@ async function sendChat() {
   }
 }
 $("chat-send").addEventListener("click", sendChat);
-$("chat-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendChat(); });
+/* Enter 发送,Shift+Enter 换行;输入法组词中(isComposing)不发送 */
+$("chat-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
+});
 
 /* ============ T7:任务列表/详情页/只读画布(信封即唯一事实源,零新增状态存储) ============ */
 const STATE_META = {
