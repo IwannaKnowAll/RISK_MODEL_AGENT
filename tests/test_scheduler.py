@@ -38,7 +38,10 @@ def test_fst_var_select_special_case(envelope):
     前置门:分析信封缺失 → 路由分析 Agent;user_confirmed=false → paused;true → 路由筛选 Agent"""
     for step in ("data_peek", "column_role_infer", "pre_join_clean", "data_join",
                  "missing_single_stats", "iv_decay_stats", "psi_stats"):
-        envelope(step, {"user_confirmed": True})
+        res = {"user_confirmed": True}
+        if step == "data_join":
+            res["phase"] = "joined"  # data_join 特判:phase=joined 才算完成
+        envelope(step, res)
     envelope("stat_wide_merge", {})
     loc = locate_next(RUN)
     assert loc["state"] == "pending" and loc["step"] == "fst_var_select" and loc["agent"] == "analysis_agent"
@@ -53,6 +56,19 @@ def test_fst_var_select_special_case(envelope):
     assert loc["state"] == "pending" and loc["step"] == "correlation_cluster"
 
 
+def test_data_join_precheck_pending_not_done(envelope):
+    """data_join 特判:precheck_pending 信封不算完成(仍定位 data_join),joined 才算完成"""
+    envelope("data_peek")
+    envelope("column_role_infer", {"user_confirmed": True})
+    envelope("pre_join_clean")
+    envelope("data_join", {"phase": "precheck_pending"})
+    loc = locate_next(RUN)
+    assert loc["state"] == "pending" and loc["step"] == "data_join"
+    envelope("data_join", {"phase": "joined"})
+    loc = locate_next(RUN)
+    assert loc["state"] == "pending" and loc["step"] == "missing_single_stats"
+
+
 def test_locate_all_done(envelope):
     """19 步全完成(fst_var_select 由 waterfall 特判)→ done"""
     for s in WORKFLOW:
@@ -61,6 +77,8 @@ def test_locate_all_done(envelope):
         results = {"user_confirmed": True} if s["decision"] else {}
         if s["step"] == "stat_wide_merge":
             results["waterfall"] = []
+        if s["step"] == "data_join":
+            results["phase"] = "joined"  # data_join 特判:phase=joined 才算完成
         envelope(s["step"], results)
     assert locate_next(RUN) == {"state": "done"}
 
@@ -92,6 +110,8 @@ def test_advance_done_noop(sandbox, envelope):
         results = {"user_confirmed": True} if s["decision"] else {}
         if s["step"] == "stat_wide_merge":
             results["waterfall"] = []
+        if s["step"] == "data_join":
+            results["phase"] = "joined"  # data_join 特判:phase=joined 才算完成
         envelope(s["step"], results)
     before = {p.name: p.read_bytes() for p in (sandbox / "artifacts" / RUN).iterdir()}
     r1 = advance(RUN)
@@ -120,7 +140,10 @@ def test_dispatch_gate_fst_route(envelope, cfg):
     cfg()
     for step in ("data_peek", "column_role_infer", "pre_join_clean", "data_join",
                  "missing_single_stats", "iv_decay_stats", "psi_stats"):
-        envelope(step, {"user_confirmed": True})
+        res = {"user_confirmed": True}
+        if step == "data_join":
+            res["phase"] = "joined"  # data_join 特判:phase=joined 才算完成
+        envelope(step, res)
     envelope("stat_wide_merge", {})
     envelope("analysis_fst_var_select", {"user_confirmed": True})
     r = advance(RUN)

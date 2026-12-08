@@ -213,8 +213,8 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 
 - 步骤名:宽表连接(data_join);预处理 Agent;tools/data_join.py
 - 输入:pre_join_clean 产出的清洗 csv 文件(例外:直读清洗文件,不检索 artifact,见 AGENTS.md 4.2);config x_join_x_keys/y_join_x_keys/split_col/month_col/target_col
-- 处理:正式连接先各 data_X 按 x_join_x_keys 顺序累积 inner join(基文件=可用 x 键最多的 X,并列按 config 登记顺序取先;每步连接键=该文件可用键 ∩ 累积键集,允许部分键文件,交集为空 → invalid_data),再以 data_Y 为基表按 y_join_x_keys 连接;复合键按列列表 merge,不做键值归一化;快速预检(--precheck)按正式连接同一顺序、同一每步键集逐步算匹配率,任一 <100% 落 phase=precheck_pending 提示用户(决策点,不设硬阈值;改标重跑或明确继续后 force 跳过);按 split_col 整型切分点派生 split 列(month<=切分点→base_data,>→test_data);强制数据体检(行数、split 样本量、各月样本量、坏率)
-- 输出:{run_id}_data_join.json + data/{run_id}_joined.csv;results={phase(precheck_pending/joined);precheck_pending 含 steps(逐步 {file_key,keys,match_rate});joined 含 wide_path、n_rows、n_features、join_details(逐文件匹配明细,每步含 keys)、target_dist、health};清洗摘要见拼表前清洗(pre_join_clean)产物;此后全部步骤只读宽表
+- 处理:正式连接先各 data_X 按 x_join_x_keys 顺序累积 inner join(基文件=可用 x 键最多的 X,并列按 config 登记顺序取先;每步连接键=该文件可用键 ∩ 累积键集,允许部分键文件,交集为空 → invalid_data),再以 data_Y 为基表按 y_join_x_keys 连接;复合键按列列表 merge,不做键值归一化;快速预检(--precheck)一律只预检不进正式连接(含单 X、全匹配情形):按正式连接同一顺序、同一每步键集逐步算匹配率,一律落 phase=precheck_pending 不落 csv,报告由 build_precheck_report 产出(与拼表前预检 role_precheck 共享单源),是否正式连接由用户裁决(决策点,不设硬阈值;改标重跑或明确继续后 force 跳过);正式连接按 split_col 整型切分点派生 split 列(month<=切分点→base_data,>→test_data);强制数据体检(行数、split 样本量、各月样本量、坏率)
+- 输出:{run_id}_data_join.json + data/{run_id}_joined.csv(仅 joined 落 csv);results={phase(precheck_pending/joined);precheck_pending 含预检报告 files(文件清单 rows/cols/可用键子集/order,X 按连接序 1 起、Y 末位)、x_join_steps(含基表全量 X 连接步,每步含 keys 与累积宽表 wide_rows/wide_cols)、y_match(Y left join 匹配率与最终宽表 shape,实际 merge 取 shape 不落地);joined 含 wide_path、n_rows、n_features、join_details(逐文件匹配明细,每步含 keys,X 步含 wide_rows/wide_cols)、target_dist、health};调度器完成判定特判:phase=joined 才算 data_join 完成(precheck_pending 不算);清洗摘要见拼表前清洗(pre_join_clean)产物;此后全部步骤只读宽表
 - 失败:键缺失、键交集为空、重复匹配(各 X 按其可用 x 键子集查)、非法角色作键 → invalid_data(退出码 4),提示回角色卡改标重跑;标签非 0/1 → invalid_data 终止;匹配率 <100% 展示差异转交用户判断(决策点,不设硬阈值、不写 config)
 - 真实样例(成功,摘录,run 20261130_131625,源 artifacts/20261130_131625/20261130_131625_data_join.json):
 

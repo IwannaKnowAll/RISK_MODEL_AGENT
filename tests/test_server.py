@@ -57,6 +57,8 @@ def _prefix(tmp_path, run_id, last_step):
             res["user_confirmed"] = True
         if s["step"] == "stat_wide_merge" and idx > fst_idx:
             res["waterfall"] = []
+        if s["step"] == "data_join":
+            res["phase"] = "joined"  # data_join 完成特判:phase=joined 才算完成
         _mk_env(tmp_path, run_id, s["step"], res)
     if idx > fst_idx:
         _mk_env(tmp_path, run_id, "analysis_fst_var_select", {"user_confirmed": True})

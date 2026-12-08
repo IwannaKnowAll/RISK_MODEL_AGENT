@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # tools/mocks/data_join.py — MOCK:宽表连接(data_join)
 # 读清洗 csv → X 间顺序累积 inner join(每步键交集) → Y 基表连接 → split 派生 → 数据体检,产 data/{run_id}_joined.csv
-# --precheck 只做快速预检;--force 跳过预检正式连接;口径见 AGENT/preprocess_agent.md
+# --precheck 一律只预检不落 csv;--force 跳过预检正式连接;口径见 AGENT/preprocess_agent.md
 import argparse
 import sys
 from pathlib import Path
@@ -12,37 +12,13 @@ import numpy as np
 import pandas as pd
 
 from common.artifact import BusinessError, InvalidDataError, cli_main, read_latest
+from data_join import _sequential_join, build_precheck_report  # 顺序连接与预检报告复用真实实现单源
 
 TOOL = "tools/mocks/data_join.py"
 
 
 def _key_set(df, keys):
     return set(map(tuple, df[keys].itertuples(index=False, name=None)))
-
-
-def _sequential_join(x_frames, xk):
-    """MOCK 顺序累积 inner join,与 tools/data_join.py 同口径:
-    基文件=可用 x 键最多的 X(并列按登记顺序取先),每步连接键=该文件可用键 ∩ 累积键集,
-    交集为空 → invalid_data;返回 (wide, details),details 每步含 keys"""
-    avail = {fk: [k for k in xk if k in df.columns] for fk, df in x_frames.items()}
-    order = sorted(x_frames, key=lambda fk: -len(avail[fk]))  # 稳定排序,并列保持 config 登记顺序
-    wide, details, cur_keys = None, [], []
-    for fk in order:
-        df = x_frames[fk]
-        if wide is None:
-            wide, cur_keys = df, avail[fk]
-            details.append({"file_key": fk, "rows": len(df), "unmatched": 0, "match_rate": 1.0, "keys": cur_keys})
-            continue
-        keys = [k for k in avail[fk] if k in cur_keys]
-        if not keys:
-            raise InvalidDataError(f"{fk} 与累积宽表无公共 x_join_x 键,无法连接",
-                                   "回角色卡改标连接键后重跑宽表连接(data_join)")
-        before = len(wide)
-        wide = wide.merge(df, on=keys, how="inner")
-        cur_keys = keys
-        details.append({"file_key": fk, "rows": len(df), "unmatched": before - len(wide),
-                        "match_rate": len(wide) / before if before else 0.0, "keys": keys})
-    return wide, details
 
 
 def join(cfg, run_id, precheck, force):
@@ -78,11 +54,10 @@ def join(cfg, run_id, precheck, force):
         raise InvalidDataError(f"data_Y 的 y_join_x 键 {yk} 存在重复匹配", "回角色卡改标连接键后重跑宽表连接(data_join)")
     # X 间顺序累积 inner join(每步键交集);预检与正式连接同口径
     wide, details = _sequential_join(x_frames, xk)
-    # 快速预检:任一步匹配率 <100% 且未 force → precheck_pending 不进正式连接(不落 csv)
-    if precheck and not force and xk and len(x_frames) > 1:
-        steps = [{"file_key": s["file_key"], "keys": s["keys"], "match_rate": s["match_rate"]} for s in details[1:]]
-        if any(s["match_rate"] < 1.0 for s in steps):
-            return {"phase": "precheck_pending", "steps": steps}, {"steps": len(steps)}
+    # 快速预检:--precheck 一律只预检不进正式连接(不落 csv),报告与真实实现共享 build_precheck_report
+    if precheck and not force:
+        report = build_precheck_report(x_frames, y, Path(d["data_y"]).stem, xk, yk, wide=wide, details=details)
+        return {"phase": "precheck_pending", **report}, {"files": len(report["files"]), "steps": len(details)}
     # Y 基表 left join
     x_keys = _key_set(wide, yk)
     matched = int(y[yk].apply(tuple, axis=1).isin(x_keys).sum())

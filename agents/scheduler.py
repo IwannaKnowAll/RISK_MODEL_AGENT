@@ -47,10 +47,14 @@ def _read_envelope(run_id, step):
 
 def _step_done(run_id, step):
     """步骤完成判定。特判(AGENTS.md 2.4):规则初筛(fst_var_select)无自身信封,
-    统计量宽表合并(stat_wide_merge)信封 results.waterfall 键存在即已完成"""
+    统计量宽表合并(stat_wide_merge)信封 results.waterfall 键存在即已完成;
+    宽表连接(data_join)信封 results.phase=joined 才算完成(precheck_pending 预检信封不算,防流程误推进)"""
     if step == "fst_var_select":
         env = _read_envelope(run_id, "stat_wide_merge")
         return bool(env and "waterfall" in (env.get("results") or {}))
+    if step == "data_join":
+        env = _read_envelope(run_id, step)
+        return bool(env and (env.get("results") or {}).get("phase") == "joined")
     return _read_envelope(run_id, step) is not None
 
 
