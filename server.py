@@ -26,7 +26,7 @@ from agents.scheduler import WORKFLOW, advance, locate_next, is_dispatch_release
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent
 from tools.common.io_utils import new_run_id
-from tools.role_precheck import derive_join_keys, precheck as role_precheck_calc
+from tools.role_precheck import derive_column_mapping, derive_join_keys, precheck as role_precheck_calc
 
 #============== 步骤中文名映射(AGENTS.md 2.4 注册表镜像,同源改则同改) ===============
 
@@ -455,7 +455,7 @@ def _confirm_column_role_infer(run_id, decisions, cfg):
     env, rows = _merge_role_rows(run_id, decisions)
     env["results"]["phase"] = "confirmed"
     env["results"]["user_confirmed"] = True
-    cfg["data"]["column_mapping"] = {r["column"]: r["new_name"] for r in rows if r["new_name"] != r["column"]}
+    cfg["data"]["column_mapping"] = derive_column_mapping(rows)
     xk, yk = derive_join_keys(rows)
     cfg["data"]["x_join_x_keys"] = xk
     cfg["data"]["y_join_x_keys"] = yk
@@ -597,7 +597,7 @@ def role_precheck(run_id: str, decisions: dict = Body(..., embed=True)):
     _, rows = _merge_role_rows(run_id, decisions)
     xk, yk = derive_join_keys(rows)
     return {"run_id": run_id, "column_roles": rows, "x_keys": xk, "y_keys": yk,
-            "column_mapping": {r["column"]: r["new_name"] for r in rows if r["new_name"] != r["column"]},
+            "column_mapping": derive_column_mapping(rows),
             "precheck": role_precheck_calc(cfg, rows)}
 
 

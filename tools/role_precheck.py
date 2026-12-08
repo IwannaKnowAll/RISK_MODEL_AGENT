@@ -24,6 +24,16 @@ def derive_join_keys(rows):
     return xk, yk
 
 
+def derive_column_mapping(rows):
+    """由角色行解析嵌套列名映射 {file_key:{原始列:新列}}(仅 new_name≠原始列名行)。
+    与 tools/data_clean.py 读取格式同源:确认写回与预检展示共用,禁止另写扁平格式"""
+    mapping = {}
+    for r in rows:
+        if r["new_name"] != r["column"]:
+            mapping.setdefault(r["file_key"], {})[r["column"]] = r["new_name"]
+    return mapping
+
+
 def precheck(cfg, rows):
     """预检主流程:键解析 → 角色/存在/重复校验 → 仅读键列 → X 间连接匹配率 → Y 匹配率。
     校验有问题即返回 issues 不做连接计算;全部通过才计算匹配率。返回 dict 供确认卡展示"""
