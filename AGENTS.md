@@ -85,7 +85,7 @@
 
 5. 产物落库协议
 
-- 5.1 所有产物平铺在 artifacts/ 下,命名「{run_id}_<步骤英文名>.json」(英文名以「命名事实源」注册表为准),同一 run_id 归为一组
+- 5.1 所有产物按 run 归类在 artifacts/{run_id}/ 下,文件名「{run_id}_<步骤英文名>.json」(英文名以「命名事实源」注册表为准),同一 run_id 归为一组
 - 5.2 统一信封字段:run_id、step(步骤英文名)、tool、timestamp、params、status、results、summary
 
 ```json
@@ -102,7 +102,7 @@
 ```
 
 - step 字段一律用步骤英文名;params 只记录函数入参
-- 5.3 status 取值:success / error / tool_missing / invalid_data;非 success 也必须完整落库并含 error 详情:error / tool_missing / invalid_data 时 results 置空、必含 error:{code, message, hint},hint 给出用户可执行的下一步(如安装命令);error.code 一律用字符串语义码,枚举:missing_param / invalid_param / business_error / invalid_data / tool_missing / unknown_error(数字语义仅用于退出码,见 4.4);失败信封统一落 errors/{run_id}_<步骤英文名>.json,不与 artifacts/ 冲突
+- 5.3 status 取值:success / error / tool_missing / invalid_data;非 success 也必须完整落库并含 error 详情:error / tool_missing / invalid_data 时 results 置空、必含 error:{code, message, hint},hint 给出用户可执行的下一步(如安装命令);error.code 一律用字符串语义码,枚举:missing_param / invalid_param / business_error / invalid_data / tool_missing / unknown_error(数字语义仅用于退出码,见 4.4);失败信封统一落 errors/{run_id}/{run_id}_<步骤英文名>.json,不与 artifacts/ 冲突
 - 5.4 run_id 格式「YYYYMMDD_HHMMSS」,每次全流程开始时生成并告知用户
 
 6. 缺工具处理协议

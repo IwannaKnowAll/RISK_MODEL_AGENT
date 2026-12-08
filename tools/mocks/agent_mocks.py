@@ -113,7 +113,7 @@ def final_report_mock(p):
     from tools.final_report import SHEETS  # sheet 清单单一事实源,避免与真实实现漂移
     xlsx_path = f"reports/{run_id}_final_report.xlsx"
     results = {"xlsx_path": xlsx_path, "sheets": SHEETS,
-               "source_artifacts": [f"artifacts/{run_id}_model_train_eval.json"]}
+               "source_artifacts": [f"artifacts/{run_id}/{run_id}_model_train_eval.json"]}
     summary = {"sheets": len(SHEETS), "xlsx_path": xlsx_path}
     out = write_artifact(run_id, "final_report", TOOL, params=p, status="success",
                          results=results, summary=summary)

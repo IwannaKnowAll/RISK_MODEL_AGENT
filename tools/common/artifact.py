@@ -31,7 +31,7 @@ class InvalidDataError(Exception):
 
 def write_artifact(run_id, step, tool, params, status, results=None, summary=None, error=None, out_dir="artifacts", name=None):
     """写出统一信封,返回文件路径。step 用命名事实源英文名,如「data_peek」「bayes_search」。
-    成功信封落 artifacts/;失败信封落 errors/,不与 artifacts/ 冲突(协议 5.3)。
+    成功信封落 artifacts/{run_id}/;失败信封落 errors/{run_id}/,不与 artifacts/ 冲突(协议 5.3)。
     name:自定义文件名(如分析文件「{run_id}_analysis_<步骤英文名>.json」,AGENTS 2.4),缺省「{run_id}_{step}.json」"""
     env = {
         "run_id": run_id,
@@ -45,7 +45,7 @@ def write_artifact(run_id, step, tool, params, status, results=None, summary=Non
     }
     if status != "success":
         env["error"] = error or {"code": "unknown_error", "message": "未知错误", "hint": "检查工具日志"}
-    out = Path(out_dir) / (name or f"{run_id}_{step}.json")
+    out = Path(out_dir) / run_id / (name or f"{run_id}_{step}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
     return str(out)
@@ -57,9 +57,9 @@ def print_status(out, status, summary):
 
 
 def read_latest(run_id, step, out_dir="artifacts"):
-    """按上游步骤英文名精确检索 artifacts/{run_id}_{step}.json(工具调用协议 4.2),返回信封 dict。
+    """按上游步骤英文名精确检索 artifacts/{run_id}/{run_id}_{step}.json(工具调用协议 4.2),返回信封 dict。
     缺失或上游非 success → BusinessError(退出码 2),hint 提示先执行/重跑上游步骤"""
-    path = Path(out_dir) / f"{run_id}_{step}.json"
+    path = Path(out_dir) / run_id / f"{run_id}_{step}.json"
     if not path.exists():
         raise BusinessError(
             message=f"上游产物缺失: {path}",

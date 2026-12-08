@@ -123,7 +123,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_model_save.json"
+    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_model_save.json"
     assert s["summary"] == {"model_path": MODEL_REL}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "model_save" and env["tool"] == "tools/model_save.py"
@@ -136,6 +136,6 @@ def test_cli_business_error(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}_model_save.json"
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_model_save.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "business_error" and env["results"] == {}

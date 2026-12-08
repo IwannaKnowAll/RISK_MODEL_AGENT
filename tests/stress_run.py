@@ -33,11 +33,11 @@ def _peak_mb():
 
 
 def _read_env(run_id, step):
-    return json.loads((Path("artifacts") / f"{run_id}_{step}.json").read_text(encoding="utf-8"))
+    return json.loads((Path("artifacts") / run_id / f"{run_id}_{step}.json").read_text(encoding="utf-8"))
 
 
 def _confirm(run_id, step, **extra):
-    p = Path("artifacts") / f"{run_id}_{step}.json"
+    p = Path("artifacts") / run_id / f"{run_id}_{step}.json"
     env = json.loads(p.read_text(encoding="utf-8"))
     env["results"]["user_confirmed"] = True
     env["results"].update(extra)
@@ -123,7 +123,7 @@ def main():
         timings.append((label, sec, _peak_mb()))
 
     # 验收断言:17 步骤信封 + 1 初筛前置分析文件全 success、模型/报告产物存在
-    files = sorted(Path("artifacts").glob(f"{run_id}_*.json"))
+    files = sorted(Path("artifacts", run_id).glob(f"{run_id}_*.json"))
     assert len(files) == 18, f"artifact 数 {len(files)} != 18"
     assert {f.stem.removeprefix(f"{run_id}_") for f in files} == (
         {s["step"] for s in WORKFLOW} - {"fst_var_select"} | {"analysis_fst_var_select"})
@@ -131,7 +131,7 @@ def main():
         assert json.loads(f.read_text(encoding="utf-8"))["status"] == "success"
     assert (Path("models") / f"{run_id}_model.txt").exists()
     assert (Path("reports") / f"{run_id}_final_report.xlsx").exists()
-    assert not Path("errors").exists() or not list(Path("errors").glob("*.json"))
+    assert not Path("errors").exists() or not list(Path("errors").glob("*/*.json"))
 
     total = sum(t[1] for t in timings)
     print(f"\n压测 run_id={run_id} rows={args.rows} seed={args.seed} n_trials={args.n_trials}")

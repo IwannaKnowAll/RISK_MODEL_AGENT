@@ -93,11 +93,11 @@ def test_advance_done_noop(sandbox, envelope):
         if s["step"] == "stat_wide_merge":
             results["waterfall"] = []
         envelope(s["step"], results)
-    before = {p.name: p.read_bytes() for p in (sandbox / "artifacts").iterdir()}
+    before = {p.name: p.read_bytes() for p in (sandbox / "artifacts" / RUN).iterdir()}
     r1 = advance(RUN)
     r2 = advance(RUN)
     assert r1 == r2 == {"state": "done", "executed": []}
-    assert {p.name: p.read_bytes() for p in (sandbox / "artifacts").iterdir()} == before
+    assert {p.name: p.read_bytes() for p in (sandbox / "artifacts" / RUN).iterdir()} == before
 
 
 def test_dispatch_gate_blocks_decision_step(envelope, cfg):
@@ -108,8 +108,8 @@ def test_dispatch_gate_blocks_decision_step(envelope, cfg):
     r = advance(RUN)
     assert r["state"] == "await_dispatch" and r["step"] == "column_role_infer"
     assert r["executed"] == [] and r["summary"] == {}
-    assert not Path("artifacts", f"{RUN}_column_role_infer.json").exists()
-    assert not Path("errors", f"{RUN}_column_role_infer.json").exists()
+    assert not Path("artifacts", RUN, f"{RUN}_column_role_infer.json").exists()
+    assert not Path("errors", RUN, f"{RUN}_column_role_infer.json").exists()
     r = advance(RUN, dispatch_approved=True)
     assert r["state"] == "stopped" and r["step"] == "column_role_infer"
 
@@ -144,7 +144,7 @@ def test_dispatch_gate_blocks_non_decision_step(sandbox, cfg):
     r = advance(RUN, step_params={"data_peek": {"input": inp}})
     assert r["state"] == "await_dispatch" and r["step"] == "data_peek"
     assert r["executed"] == []
-    assert not Path("artifacts", f"{RUN}_data_peek.json").exists()
+    assert not Path("artifacts", RUN, f"{RUN}_data_peek.json").exists()
 
 
 def test_advance_single_step_stops_after_success(sandbox, cfg):
@@ -156,9 +156,9 @@ def test_advance_single_step_stops_after_success(sandbox, cfg):
     assert len(r["executed"]) == 1 and r["executed"][0]["step"] == "data_peek"
     assert r["state"] == "await_dispatch" and r["step"] == "column_role_infer"
     assert r["summary"] == r["executed"][0]["summary"]
-    assert Path("artifacts", f"{RUN}_data_peek.json").exists()
-    assert not Path("artifacts", f"{RUN}_column_role_infer.json").exists()
-    assert not Path("errors", f"{RUN}_column_role_infer.json").exists()
+    assert Path("artifacts", RUN, f"{RUN}_data_peek.json").exists()
+    assert not Path("artifacts", RUN, f"{RUN}_column_role_infer.json").exists()
+    assert not Path("errors", RUN, f"{RUN}_column_role_infer.json").exists()
 
 
 def test_data_peek_reentry_merges_new_file(sandbox, cfg):
@@ -172,7 +172,7 @@ def test_data_peek_reentry_merges_new_file(sandbox, cfg):
     # 二次登记但未放行:停在下一步调度门,信封不重执行
     r_mid = advance(RUN, step_params={"data_peek": {"input": b}})
     assert r_mid["state"] == "await_dispatch" and r_mid["step"] == "column_role_infer"
-    env_path = Path("artifacts", f"{RUN}_data_peek.json")
+    env_path = Path("artifacts", RUN, f"{RUN}_data_peek.json")
     assert set(json.loads(env_path.read_text(encoding="utf-8"))["results"]) == {"a"}
     # 放行 + rerun_step:真实重执行,合并 a/b 两文件
     r2 = advance(RUN, step_params={"data_peek": {"input": b}},

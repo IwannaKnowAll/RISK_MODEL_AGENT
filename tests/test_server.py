@@ -33,9 +33,9 @@ def test_new_run_visible_before_first_envelope(client):
 #============== T5:confirm/retry 端点 ===============
 
 def _mk_env(tmp_path, run_id, step, results=None, status="success"):
-    """落最小合法信封:success→artifacts/,非 success→errors/(含 error 三要素)"""
-    d = tmp_path / ("artifacts" if status == "success" else "errors")
-    d.mkdir(exist_ok=True)
+    """落最小合法信封:success→artifacts/{run_id}/,非 success→errors/{run_id}/(含 error 三要素)"""
+    d = tmp_path / ("artifacts" if status == "success" else "errors") / run_id
+    d.mkdir(parents=True, exist_ok=True)
     env = {"run_id": run_id, "step": step, "tool": "t", "timestamp": "2026-12-07T00:00:00+08:00",
            "params": {}, "status": status, "results": results or {}, "summary": {}}
     if status != "success":
@@ -136,7 +136,7 @@ def test_confirm_invalid_enum_400(client, tmp_path, stub_advance):
     dec["column_roles"][0]["role"] = "not_a_role"
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
     assert resp.status_code == 400 and "invalid_param" in resp.json()["detail"]
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is False
 
 
@@ -159,7 +159,7 @@ def test_column_role_confirm_writeback(client, tmp_path, stub_advance):
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": _dec_roles()})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
     res = env["results"]
     assert res["phase"] == "confirmed" and res["user_confirmed"] is True
     r0, r1 = res["column_roles"]
@@ -221,7 +221,7 @@ def test_fst_confirm_writeback(client, tmp_path, stub_advance):
                        json={"step": "fst_var_select", "decisions": {"screen_rules": rules}})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is True
     cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
     assert cfg["screen_rules"] == rules
@@ -252,7 +252,7 @@ def test_final_confirm_writeback(client, tmp_path, stub_advance):
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "final_var_select", "decisions": dec})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_final_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_final_var_select.json").read_text(encoding="utf-8"))
     assert env["results"]["selected"] == ["b"]
     assert env["results"]["dropped"] == [{"feature": "a", "reason": "用户剔除"}]
     assert env["results"]["user_confirmed"] is True
@@ -285,7 +285,7 @@ def test_hyper_confirm_writeback(client, tmp_path, stub_advance):
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "hyperparam_choose", "decisions": dec})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_hyperparam_choose.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_hyperparam_choose.json").read_text(encoding="utf-8"))
     assert env["results"]["trial_id"] == 3
     assert env["results"]["chosen_params"] == {k: 2 for k in keys}
     assert env["results"]["chosen_by"] == "user" and env["results"]["user_confirmed"] is True
@@ -407,11 +407,11 @@ def test_rollback_preview_plan(client, tmp_path):
     assert resp.status_code == 200
     plan = resp.json()
     dele = set(plan["will_delete"])
-    assert f"artifacts/{rid}_psi_stats.json" in dele
-    assert f"artifacts/{rid}_stat_wide_merge.json" in dele
-    assert f"artifacts/{rid}_correlation_cluster.json" in dele
-    assert f"artifacts/{rid}_analysis_fst_var_select.json" in dele
-    assert f"artifacts/{rid}_iv_decay_stats.json" not in dele  # 上游保留
+    assert f"artifacts/{rid}/{rid}_psi_stats.json" in dele
+    assert f"artifacts/{rid}/{rid}_stat_wide_merge.json" in dele
+    assert f"artifacts/{rid}/{rid}_correlation_cluster.json" in dele
+    assert f"artifacts/{rid}/{rid}_analysis_fst_var_select.json" in dele
+    assert f"artifacts/{rid}/{rid}_iv_decay_stats.json" not in dele  # 上游保留
     assert plan["will_modify"] == []
 
 
@@ -422,8 +422,8 @@ def test_rollback_executes_and_relocates(client, tmp_path):
     resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "psi_stats"})
     assert resp.status_code == 200
     for s in ("psi_stats", "stat_wide_merge", "correlation_cluster", "analysis_fst_var_select"):
-        assert not (tmp_path / "artifacts" / f"{rid}_{s}.json").exists()
-    assert (tmp_path / "artifacts" / f"{rid}_iv_decay_stats.json").exists()
+        assert not (tmp_path / "artifacts" / rid / f"{rid}_{s}.json").exists()
+    assert (tmp_path / "artifacts" / rid / f"{rid}_iv_decay_stats.json").exists()
     loc = server.locate_next(rid)
     assert loc["state"] == "pending" and loc["step"] == "psi_stats"
 
@@ -435,10 +435,10 @@ def test_rollback_fst_special(client, tmp_path):
     _full_to_cluster(tmp_path, rid)
     resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "fst_var_select"})
     assert resp.status_code == 200
-    env = json.loads((tmp_path / "artifacts" / f"{rid}_stat_wide_merge.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_stat_wide_merge.json").read_text(encoding="utf-8"))
     assert "waterfall" not in env["results"] and env["status"] == "success"
-    assert not (tmp_path / "artifacts" / f"{rid}_analysis_fst_var_select.json").exists()
-    assert not (tmp_path / "artifacts" / f"{rid}_correlation_cluster.json").exists()
+    assert not (tmp_path / "artifacts" / rid / f"{rid}_analysis_fst_var_select.json").exists()
+    assert not (tmp_path / "artifacts" / rid / f"{rid}_correlation_cluster.json").exists()
     loc = server.locate_next(rid)
     assert loc["state"] == "pending" and loc["step"] == "fst_var_select"
     assert loc["agent"] == "analysis_agent"
@@ -532,9 +532,12 @@ def _mk_run_files(tmp_path, rid):
     for d, name in (("artifacts", f"{rid}_data_peek.json"), ("errors", f"{rid}_psi_stats.json"),
                     ("data", f"{rid}_joined.csv"), ("models", f"{rid}_model.txt"),
                     ("reports", f"{rid}_final_report.xlsx")):
-        (tmp_path / d).mkdir(exist_ok=True)
-        (tmp_path / d / name).write_text("x", encoding="utf-8")
-        rels.add(f"{d}/{name}")
+        # artifacts/errors 按 run 子目录归类,data/models/reports 保持平铺
+        sub = d in ("artifacts", "errors")
+        p = tmp_path / d / rid if sub else tmp_path / d
+        p.mkdir(parents=True, exist_ok=True)
+        (p / name).write_text("x", encoding="utf-8")
+        rels.add(f"{d}/{rid}/{name}" if sub else f"{d}/{name}")
     rels.add(f"config/runs/{rid}.json")
     return rels
 

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # agents/scheduler.py — 纯代码状态机(WORKFLOW 确定性推进)
-# 信封即状态事实源:artifacts/{run_id}_{step}.json,不新增 run 级状态文件
+# 信封即状态事实源:artifacts/{run_id}/{run_id}_{step}.json,不新增 run 级状态文件
 # LLM 不参与推进;本模块只做「定位→组参→直调→解析」,返回结构化状态交 LLM 解读
 import json
 import re
@@ -37,8 +37,8 @@ WORKFLOW = [
 #============== 状态定位 ===============
 
 def _read_envelope(run_id, step):
-    """读 artifacts/{run_id}_{step}.json;缺失或非 success 返回 None"""
-    path = Path("artifacts") / f"{run_id}_{step}.json"
+    """读 artifacts/{run_id}/{run_id}_{step}.json;缺失或非 success 返回 None"""
+    path = Path("artifacts") / run_id / f"{run_id}_{step}.json"
     if not path.exists():
         return None
     env = json.loads(path.read_text(encoding="utf-8"))

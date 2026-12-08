@@ -300,7 +300,7 @@ def test_cli_success(sandbox, envelope, cfg):
     c = _setup(sandbox, envelope)
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 0 and s["status"] == "success"
-    assert s["out"] == f"artifacts/{RUN}_data_join.json"
+    assert s["out"] == f"artifacts/{RUN}/{RUN}_data_join.json"
     assert s["summary"] == {"n_rows": 4, "n_features": 2, "base_data": 2, "test_data": 2}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["run_id"] == RUN and env["step"] == "data_join" and env["tool"] == "tools/data_join.py"
@@ -319,7 +319,7 @@ def test_cli_precheck_and_error(sandbox, envelope, cfg):
     c["data"]["y_join_x_keys"] = []
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 2 and s["status"] == "error"
-    assert s["out"] == f"errors/{RUN}_data_join.json"
+    assert s["out"] == f"errors/{RUN}/{RUN}_data_join.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["hint"] and env["results"] == {}
 

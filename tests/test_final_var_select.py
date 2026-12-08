@@ -180,7 +180,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_final_var_select.json"
+    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_final_var_select.json"
     assert s["summary"] == {"selected": 3, "dropped": 4}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "final_var_select" and env["tool"] == "tools/final_var_select.py"
@@ -195,6 +195,6 @@ def test_cli_invalid_data(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 4
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}_final_var_select.json"
+    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}/{RUN}_final_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "invalid_data" and env["results"] == {}

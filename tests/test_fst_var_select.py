@@ -94,10 +94,10 @@ def test_envelope_writeback_no_new_artifact(sandbox, envelope):
     """瀑布写回 stat_wide_merge 信封 results,原键保留;不新增 fst_var_select artifact"""
     _setup(sandbox, envelope)
     results, _ = fst_var_select({"screen_rules": DEFAULT_RULES}, RUN)
-    env = json.loads((sandbox / "artifacts" / f"{RUN}_stat_wide_merge.json").read_text(encoding="utf-8"))
+    env = json.loads((sandbox / "artifacts" / RUN / f"{RUN}_stat_wide_merge.json").read_text(encoding="utf-8"))
     assert env["results"]["waterfall"] == results["waterfall"]
     assert env["results"]["wide_path"] == f"data/{RUN}_stat_wide.csv"
-    assert not (sandbox / "artifacts" / f"{RUN}_fst_var_select.json").exists()
+    assert not (sandbox / "artifacts" / RUN / f"{RUN}_fst_var_select.json").exists()
 
 
 def test_null_skip_warn(sandbox, envelope):
@@ -142,7 +142,7 @@ def test_zero_survivors_error(sandbox, envelope):
         fst_var_select({"screen_rules": rules}, RUN)
     wide = pd.read_csv(wide_path)
     assert not {"kept", "reason"} & set(wide.columns)
-    env = json.loads((sandbox / "artifacts" / f"{RUN}_stat_wide_merge.json").read_text(encoding="utf-8"))
+    env = json.loads((sandbox / "artifacts" / RUN / f"{RUN}_stat_wide_merge.json").read_text(encoding="utf-8"))
     assert "waterfall" not in env["results"]
 
 
@@ -178,7 +178,7 @@ def test_upstream_missing(sandbox, envelope):
 def test_idempotent_rerun(sandbox, envelope):
     """重跑幂等:重跑后宽表 csv 字节一致,stat_wide_merge 信封除 timestamp 外一致"""
     wide_path = _setup(sandbox, envelope)
-    env_path = sandbox / "artifacts" / f"{RUN}_stat_wide_merge.json"
+    env_path = sandbox / "artifacts" / RUN / f"{RUN}_stat_wide_merge.json"
     r1, s1 = fst_var_select({"screen_rules": DEFAULT_RULES}, RUN)
     wide_first = (sandbox / wide_path).read_bytes()
     env1 = json.loads(env_path.read_text(encoding="utf-8"))
@@ -203,7 +203,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(screen_rules=DEFAULT_RULES, screen_options={"drop_low_importance": False}), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_stat_wide_merge.json"
+    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_stat_wide_merge.json"
     assert s["summary"] == {"input_features": 3, "survivors": 1}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "stat_wide_merge" and env["results"]["waterfall"] == GOLDEN_WATERFALL
@@ -216,7 +216,7 @@ def test_cli_zero_survivors(sandbox, envelope, cfg):
     r = _cli(cfg(screen_rules=rules), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}_fst_var_select.json"
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_fst_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "fst_var_select" and env["tool"] == "tools/fst_var_select.py"
     assert env["error"]["code"] == "business_error" and env["results"] == {}
@@ -229,6 +229,6 @@ def test_cli_missing_param(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}_fst_var_select.json"
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_fst_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "missing_param"

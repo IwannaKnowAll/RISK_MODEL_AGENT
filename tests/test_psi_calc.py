@@ -202,7 +202,7 @@ def test_cli_success(sandbox, envelope, cfg):
         cwd=sandbox, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_psi_stats.json"
+    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_psi_stats.json"
     assert s["summary"] == {"features": 3, "months": 3, "warnings": 0}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["run_id"] == RUN and env["step"] == "psi_stats"
@@ -219,6 +219,6 @@ def test_cli_missing_param(sandbox, envelope, cfg):
         cwd=sandbox, capture_output=True, text=True, timeout=30)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}_psi_stats.json"
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_psi_stats.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "missing_param"

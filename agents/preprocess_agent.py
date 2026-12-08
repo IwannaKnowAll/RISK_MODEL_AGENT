@@ -215,12 +215,12 @@ class PreprocessAgent(BaseTool):
 
     @staticmethod
     def _load_history(run_id):
-        """跨 run 历史确认记录:扫 artifacts/*_column_role_infer.json(排除当前 run),
+        """跨 run 历史确认记录:扫 artifacts/*/*_column_role_infer.json(排除当前 run 子目录),
         user_confirmed=true,run_id 倒序,原始列名→role/新列名首见优先,仅取 8 值行"""
         history = {}
         suffix = "_column_role_infer.json"
-        for f in sorted(Path("artifacts").glob(f"*{suffix}"), reverse=True):
-            if f.name[:-len(suffix)] == run_id:
+        for f in sorted(Path("artifacts").glob(f"*/*{suffix}"), reverse=True):
+            if f.parent.name == run_id:
                 continue
             env = json.loads(f.read_text(encoding="utf-8"))
             res = env.get("results") or {}

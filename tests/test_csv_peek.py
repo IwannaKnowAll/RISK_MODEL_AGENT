@@ -57,7 +57,7 @@ def test_golden_sample(sandbox):
     assert e["mem_estimate"]["bytes"] == 504
     assert summary["file_key"] == "gold" and summary["files"] == 1
     # 成功信封落 artifacts/,schema 关键字段齐全
-    env = json.loads((sandbox / "artifacts" / f"{RUN}_data_peek.json").read_text(encoding="utf-8"))
+    env = json.loads((sandbox / "artifacts" / RUN / f"{RUN}_data_peek.json").read_text(encoding="utf-8"))
     assert env["status"] == "success" and env["step"] == "data_peek"
     assert env["params"] == {"peek_rows": 5} and env["results"]["gold"] == e
 
@@ -148,7 +148,7 @@ def test_cli_success(sandbox, cfg):
     path = _write_csv(sandbox, "gold.csv", GOLD_CSV)
     code, s = _cli(sandbox, cfg(), path)
     assert code == 0 and s["status"] == "success"
-    assert s["out"] == f"artifacts/{RUN}_data_peek.json" and s["summary"]["n_rows"] == 6
+    assert s["out"] == f"artifacts/{RUN}/{RUN}_data_peek.json" and s["summary"]["n_rows"] == 6
 
 
 def test_cli_error_envelopes(sandbox, cfg):

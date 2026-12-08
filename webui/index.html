@@ -1660,11 +1660,11 @@ function envFields(env) {
 function stepArtifacts(rid, s, files) {
   const out = [];
   const add = (p) => { if (files.has(p) && !out.includes(p)) out.push(p); };
-  if (s.envelope) add("artifacts/" + rid + "_" + s.step + ".json");
+  if (s.envelope) add("artifacts/" + rid + "/" + rid + "_" + s.step + ".json");
   const errStep = s.step === "fst_var_select" ? "analysis_fst_var_select" : s.step;
-  if (s.error_envelope) add("errors/" + rid + "_" + errStep + ".json");
+  if (s.error_envelope) add("errors/" + rid + "/" + rid + "_" + errStep + ".json");
   if (s.step === "fst_var_select" && s.analysis_envelope)
-    add("artifacts/" + rid + "_analysis_fst_var_select.json");
+    add("artifacts/" + rid + "/" + rid + "_analysis_fst_var_select.json");
   const fixed = {
     pre_join_clean: ["data/" + rid + "_Y_Cleaned.csv"],
     data_join: ["data/" + rid + "_joined.csv"],

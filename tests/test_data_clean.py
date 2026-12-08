@@ -205,7 +205,7 @@ def test_cli_success(sandbox, envelope, cfg):
     c = _setup(sandbox, envelope)
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 0 and s["status"] == "success"
-    assert s["out"] == f"artifacts/{RUN}_pre_join_clean.json"
+    assert s["out"] == f"artifacts/{RUN}/{RUN}_pre_join_clean.json"
     assert s["summary"] == {"files": 2, "special_to_nan": 5}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["run_id"] == RUN and env["step"] == "pre_join_clean" and env["tool"] == "tools/data_clean.py"
@@ -219,7 +219,7 @@ def test_cli_error_envelope(sandbox, envelope, cfg):
     c = _setup(sandbox, envelope, confirmed=False)
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 2 and s["status"] == "error"
-    assert s["out"] == f"errors/{RUN}_pre_join_clean.json"
+    assert s["out"] == f"errors/{RUN}/{RUN}_pre_join_clean.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["hint"] and env["results"] == {}
 

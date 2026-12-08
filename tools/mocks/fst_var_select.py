@@ -62,7 +62,7 @@ def fst_var_select(cfg, run_id):
     wide["reason"] = [";".join(n) for n in notes]
     wide.to_csv(env["results"]["wide_path"], index=False)
     env["results"]["waterfall"] = waterfall
-    env_path = Path("artifacts") / f"{run_id}_stat_wide_merge.json"
+    env_path = Path("artifacts") / run_id / f"{run_id}_stat_wide_merge.json"
     env_path.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"waterfall": waterfall}, {"input_features": n0, "survivors": sum(kept)}
 
@@ -146,4 +146,4 @@ if __name__ == "__main__":
     # 状态行 out:--analyze 指向分析文件;常规指向承载瀑布表的 stat_wide_merge 信封
     out_name = (f"{args.run_id}_analysis_fst_var_select.json" if args.analyze
                 else f"{args.run_id}_stat_wide_merge.json")
-    print_status(str(Path("artifacts") / out_name), "success", summary)
+    print_status(str(Path("artifacts") / args.run_id / out_name), "success", summary)

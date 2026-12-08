@@ -285,7 +285,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}_shap_contrib_analysis.json"
+    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_shap_contrib_analysis.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "shap_contrib_analysis" and env["tool"] == "tools/shap_contrib.py"
     assert env["params"] == {
@@ -303,6 +303,6 @@ def test_cli_business_error(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}_shap_contrib_analysis.json"
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_shap_contrib_analysis.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "business_error" and env["results"] == {}
