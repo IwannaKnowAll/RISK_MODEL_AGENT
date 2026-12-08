@@ -501,3 +501,48 @@ def test_param_template_only_three_steps(client):
     assert non_null["column_role_infer"] == {"column_role_infer": {"data_y": "<标签文件 file_key>"}}
     assert non_null["data_join"] == {"data_join": {"precheck": False, "force": False}}
     assert len(steps) == 19
+
+
+#============== T10:run_id 同秒撞号去重 ===============
+
+def _fake_clock(monkeypatch, io_utils, start):
+    """假时钟:now 固定起点;sleep 每次推进 1 秒(确定性重现同秒场景,不依赖真实时钟)"""
+    import time
+    from datetime import timedelta
+    clock = {"now": start}
+
+    class FakeDatetime:
+        @staticmethod
+        def now():
+            return clock["now"]
+
+    monkeypatch.setattr(io_utils, "datetime", FakeDatetime)
+    monkeypatch.setattr(time, "sleep", lambda sec: clock.update(now=clock["now"] + timedelta(seconds=1)))
+
+
+def test_new_run_id_waits_next_second(tmp_path, monkeypatch):
+    """重现:config/runs 已存在同号 run 级 config → new_run_id 不得返回撞号,须等下一秒"""
+    from datetime import datetime
+    from tools.common import io_utils
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config" / "runs").mkdir(parents=True)
+    (tmp_path / "config" / "runs" / "20261208_090000.json").write_text("{}", encoding="utf-8")
+    _fake_clock(monkeypatch, io_utils, datetime(2026, 12, 8, 9, 0, 0))
+    assert io_utils.new_run_id() == "20261208_090001"
+
+
+def test_new_run_id_no_collision_unchanged(tmp_path, monkeypatch):
+    """无撞号:当前秒空闲 → 原样返回当前秒,不等待"""
+    from datetime import datetime
+    from tools.common import io_utils
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config" / "runs").mkdir(parents=True)
+    _fake_clock(monkeypatch, io_utils, datetime(2026, 12, 8, 9, 0, 0))
+    assert io_utils.new_run_id() == "20261208_090000"
+
+
+def test_create_run_same_second_unique(client):
+    """端到端:连续两次起 run(同秒)→ run_id 必须不同,run 级 config 各自独立"""
+    a = client.post("/api/runs").json()["run_id"]
+    b = client.post("/api/runs").json()["run_id"]
+    assert a != b

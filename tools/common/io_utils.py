@@ -3,6 +3,7 @@
 # 口径事实源:AGENT/preprocess_agent.md「数据规范」(base_data/test_data、月份 %Y%m)
 from datetime import datetime
 from pathlib import Path
+import time
 
 import pandas as pd
 
@@ -11,8 +12,13 @@ from common.artifact import BusinessError, InvalidDataError
 #============== run_id 管理 ===============
 
 def new_run_id():
-    """生成 run_id,格式 YYYYMMDD_HHMMSS(产物落库协议 5.4)"""
-    return datetime.now().strftime("%Y%m%d_%H%M%S")
+    """生成 run_id,格式 YYYYMMDD_HHMMSS(产物落库协议 5.4);
+    同号 run 级 config 已存在(同秒起 run)则等待下一秒再生成,消除撞号"""
+    while True:
+        run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+        if not Path(f"config/runs/{run_id}.json").exists():
+            return run_id
+        time.sleep(0.05)
 
 #============== 数据加载 ===============
 
