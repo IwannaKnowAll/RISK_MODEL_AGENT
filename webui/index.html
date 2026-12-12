@@ -53,9 +53,12 @@ select { font: inherit; max-width: 100%; }
 .msg-body.md hr { border: none; border-top: 1px solid var(--border); margin: 6px 0; }
 .msg-body.md code { font-family: Menlo, Consolas, monospace; font-size: 12px;
   background: #eef1f4; padding: 0 3px; border-radius: 2px; }
+/* 代码块独立容器:与文字 md 块物理隔开 8px */
+.msg-body.md .md-code-wrap { margin: 8px 0; }
+/* 代码块不做滚动容器:长行换行,消除 WebKit 横滚裁剪/滚动条盒外绘制缺陷的触发场景 */
 .msg-body.md pre.md-code { background: #f6f8fa; border: 1px solid var(--border); border-radius: 4px;
-  padding: 6px 8px; overflow: auto; margin: 4px 0; }
-.msg-body.md pre.md-code code { background: none; padding: 0; white-space: pre; }
+  padding: 6px 8px; margin: 0; }
+.msg-body.md pre.md-code code { background: none; padding: 0; white-space: pre-wrap; word-break: break-all; }
 .msg-body.md table.md-table { border-collapse: collapse; margin: 4px 0; font-size: 12px;
   display: block; overflow: auto; max-width: 100%; }
 .msg-body.md table.md-table th, .msg-body.md table.md-table td {
@@ -70,7 +73,7 @@ select { font: inherit; max-width: 100%; }
 .msg-dispatch.collapsed .dispatch-content { display: none; }
 #chat-input-row { flex: none; display: flex; align-items: flex-end; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
 #chat-input { flex: 1; font: inherit; padding: 4px 6px; border: 1px solid var(--border); border-radius: 3px;
-  resize: vertical; min-height: 32px; max-height: 40vh; }
+  resize: none; min-height: 32px; max-height: 40vh; } /* 原生右下拖拽角取消,改上边拖动调高 */
 .placeholder { color: var(--muted); padding: 16px; }
 
 /* ============ 预览框:视图切换 ============ */
@@ -580,7 +583,7 @@ function renderMd(text) {
   while (i < lines.length) {
     const line = lines[i];
     const fm = line.match(fenceLine);
-    if (fm) { out.push(blocks[Number(fm[1])]); i++; continue; }
+    if (fm) { out.push('<div class="md-code-wrap">' + blocks[Number(fm[1])] + "</div>"); i++; continue; }
     if (!line.trim()) { i++; continue; }
     let m;
     if ((m = line.match(/^(#{1,4}) (.+)$/))) {
@@ -1590,6 +1593,31 @@ $("chat-send").addEventListener("click", sendChat);
 /* Enter 发送,Shift+Enter 换行;输入法组词中(isComposing)不发送 */
 $("chat-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
+});
+/* 输入框上边拖动调高:上边缘 6px 热区按下后,向上拖增高/向下拖降低;输入行底对齐,增高向上长 */
+const TOP_GRIP = 6;
+let topDragging = false;
+$("chat-input").addEventListener("mousemove", (e) => {
+  if (!topDragging) $("chat-input").style.cursor = e.offsetY <= TOP_GRIP ? "ns-resize" : "";
+});
+$("chat-input").addEventListener("mousedown", (e) => {
+  if (e.offsetY > TOP_GRIP) return;
+  e.preventDefault();
+  topDragging = true;
+  $("chat-input").style.cursor = "ns-resize";
+  const startY = e.clientY, startH = $("chat-input").offsetHeight;
+  const move = (ev) => {
+    const max = Math.round(window.innerHeight * 0.4); /* 与 CSS max-height 40vh 同口径 */
+    $("chat-input").style.height = Math.max(32, Math.min(max, startH + (startY - ev.clientY))) + "px";
+  };
+  const up = () => {
+    topDragging = false;
+    $("chat-input").style.cursor = "";
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
 });
 
 /* ============ T7:任务列表/详情页/只读画布(信封即唯一事实源,零新增状态存储) ============ */
