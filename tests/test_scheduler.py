@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from agents import scheduler
 from agents.scheduler import WORKFLOW, advance, locate_next
 from conftest import RUN
@@ -167,6 +169,19 @@ def test_dispatch_gate_blocks_non_decision_step(sandbox, cfg):
     r = advance(RUN, step_params={"data_peek": {"input": inp}})
     assert r["state"] == "await_dispatch" and r["step"] == "data_peek"
     assert r["executed"] == []
+    assert not Path("artifacts", RUN, f"{RUN}_data_peek.json").exists()
+
+
+@pytest.mark.parametrize("bad", ["<文件路径>", "", "   "])
+def test_advance_bad_value_counts_missing(sandbox, cfg, bad):
+    """重现缺陷:占位形态/空串入参(LLM 编造值)视同缺键 → need_params,
+    不得过门直调工具落失败信封"""
+    cfg()
+    r = advance(RUN, step_params={"data_peek": {"input": bad}},
+                dispatch_approved=True, required_params={"data_peek": ["input"]})
+    assert r["state"] == "need_params" and r["missing_params"] == ["input"]
+    assert r["executed"] == []
+    assert not Path("errors", RUN, f"{RUN}_data_peek.json").exists()
     assert not Path("artifacts", RUN, f"{RUN}_data_peek.json").exists()
 
 

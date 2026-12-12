@@ -20,7 +20,10 @@ def client(tmp_path, monkeypatch):
     shutil.copyfile(ROOT / "config" / "default_config.json", tmp_path / "config" / "default_config.json")
     monkeypatch.setattr(server, "ROOT", tmp_path)
     monkeypatch.chdir(tmp_path)
-    return TestClient(server.app)
+    server._sessions.clear()  # 防跨用例 run_id 秒级碰撞复用旧会话(step_params/pending 串味)
+    with TestClient(server.app) as c:
+        yield c
+    server._sessions.clear()
 
 
 def test_new_run_visible_before_first_envelope(client):
@@ -442,6 +445,39 @@ def test_chat_peek_rerun_wiring(client, tmp_path, stub_advance, monkeypatch):
     assert stub_advance.reruns[-1] == "data_peek" and stub_advance.flags[-1] is True
     _chat_sse(client, rid, "继续")
     assert stub_advance.reruns[-1] is None
+
+
+def test_chat_data_dir_reroutes_list_files(client, tmp_path, stub_advance, monkeypatch):
+    """重现缺陷:用户给目录(非文件)不得登记 data_peek 待执行,
+    转文件清单待执行回显,advance 不触发、零信封"""
+    _stub_bot(monkeypatch)
+    monkeypatch.setattr(server, "parse_query",
+                        lambda *a, **k: {"intent": "params", "params": {"data_peek": {"input": str(tmp_path)}}})
+    rid = client.post("/api/runs").json()["run_id"]
+    body = _chat_sse(client, rid, f"我的数据是 {tmp_path}")
+    assert not stub_advance
+    assert "文件清单" in body and "继续" in body
+    sess = server._get_session(rid)
+    assert sess.pending_list_files == {"input": str(tmp_path)}
+    assert "data_peek" not in sess.step_params
+    assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+
+
+def test_chat_placeholder_not_registered(client, tmp_path, stub_advance, monkeypatch):
+    """重现缺陷:占位形态入参 JSON/自然语言两路均不登记(视同缺键),
+    放行轮交缺参门引导补参,不落失败信封"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    _chat_sse(client, rid, json.dumps({"data_peek": {"input": "<文件路径>"}}))
+    sess = server._get_session(rid)
+    assert "data_peek" not in sess.step_params
+    monkeypatch.setattr(server, "parse_query",
+                        lambda *a, **k: {"intent": "params", "params": {"data_peek": {"input": "<文件路径>"}}})
+    _chat_sse(client, rid, "我的数据是 <文件路径>")
+    assert "data_peek" not in sess.step_params
+    _chat_sse(client, rid, "继续")
+    assert stub_advance.flags[-1] is True
+    assert not (tmp_path / "errors").exists()
 
 
 def test_run_config_readonly(client):

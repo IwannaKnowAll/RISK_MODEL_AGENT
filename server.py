@@ -22,7 +22,7 @@ import pandas as pd
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from agents.scheduler import WORKFLOW, advance, locate_next, is_dispatch_release, _read_envelope, _step_done
+from agents.scheduler import WORKFLOW, advance, locate_next, is_dispatch_release, bad_param_value, _read_envelope, _step_done
 from agents.tool_runner import run_tool
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent
@@ -72,7 +72,7 @@ PARAM_TEMPLATES = {
 }
 
 # 缺参前置门必填键表(PARAM_TEMPLATES 子集,同源改则同改),经 advance(required_params=...)
-# 在推进循环内逐执行步校验:缺键即停(state=need_params),不直调工具、不落失败信封,
+# 在推进循环内逐执行步校验:缺键或占位/空串值即停(state=need_params),不直调工具、不落失败信封,
 # 只引导补参(AGENT/main_agent.md「缺参引导」);data_join 各键有默认值,不设门
 REQUIRED_PARAMS = {
     "data_peek": ["input"],
@@ -380,6 +380,28 @@ def _pending_list_files_echo(sess, run_id, query, params, q):
     q.put({"type": "done"})
 
 
+def _vet_params(p):
+    """入参登记复核(JSON 与自然语言两路共用):占位/空串值视同缺键不登记;
+    data_peek input 为存在目录 → 返回该目录交调用方转文件清单引导(目录≠文件,先列清单再选文件)。
+    返回 (可登记 params, 转路由目录 or None)"""
+    clean, reroute = {}, None
+    for step, kv in p.items():
+        if not isinstance(kv, dict):
+            clean[step] = kv
+            continue
+        kept = {}
+        for k, v in kv.items():
+            if bad_param_value(v):
+                continue
+            if step == "data_peek" and k == "input" and Path(v).is_dir():
+                reroute = v
+                continue
+            kept[k] = v
+        if kept:
+            clean[step] = kept
+    return clean, reroute
+
+
 def _chat_turn(sess, run_id, query, q):
     """对话轮工作线程:缺参前置门 → advance 单步推进 → bot.run 流式生成 → 相邻 yield 差量入队。
     与 main.py chat 同口径:JSON 对象输入视为入参登记(只登记不执行,调度门等「继续/执行/开始」放行);
@@ -397,6 +419,10 @@ def _chat_turn(sess, run_id, query, q):
             if "list_files" in p:
                 _generic_list_files(sess, run_id, query, p["list_files"], q)
                 return
+            p, reroute_dir = _vet_params(p)
+            if reroute_dir:
+                _pending_list_files_echo(sess, run_id, query, {"input": reroute_dir}, q)
+                return
             sess.step_params.update(p)
             if "data_peek" in p and _read_envelope(run_id, "data_peek") is not None:
                 sess.rerun_peek = True  # 信封已存在又新登记窥探文件:放行轮强制重执行数据窥探(data_peek)
@@ -404,10 +430,14 @@ def _chat_turn(sess, run_id, query, q):
             parsed = parse_query(query, locate_next(run_id), PARAM_TEMPLATES, REQUIRED_PARAMS,
                                  [d["content"] for d in sess.display[-6:]])
             if parsed["intent"] == "params":
-                sess.step_params.update(parsed["params"])
-                if "data_peek" in parsed["params"] and _read_envelope(run_id, "data_peek") is not None:
+                p, reroute_dir = _vet_params(parsed["params"])
+                if reroute_dir:
+                    _pending_list_files_echo(sess, run_id, query, {"input": reroute_dir}, q)
+                    return
+                sess.step_params.update(p)
+                if "data_peek" in p and _read_envelope(run_id, "data_peek") is not None:
                     sess.rerun_peek = True
-                parsed_note = f"\n[自然语言解析入参] {json.dumps(parsed['params'], ensure_ascii=False)}"
+                parsed_note = f"\n[自然语言解析入参] {json.dumps(p, ensure_ascii=False)}"
             elif parsed["intent"] == "list_files":
                 _pending_list_files_echo(sess, run_id, query, parsed["params"], q)
                 return

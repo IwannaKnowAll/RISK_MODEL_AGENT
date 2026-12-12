@@ -97,6 +97,13 @@ def is_dispatch_release(query):
     return bool(DISPATCH_RELEASE_RE.match(query.strip()))
 
 
+# 入参值合法性单源:空串或 <...> 占位形态视同缺值(server 登记复核与 advance 缺参门共用);
+# 非字符串不受本门约束(布尔开关等原样透传)
+def bad_param_value(v):
+    """判定入参值是否为占位/空串(视同缺键);非字符串返回 False"""
+    return isinstance(v, str) and (not v.strip() or bool(re.fullmatch(r"<[^<>]+>", v.strip())))
+
+
 def advance(run_id, config=None, step_params=None, on_event=None, required_params=None,
             dispatch_approved=False, rerun_step=None):
     """单步推进:定位 → 全步骤调度门 → 缺参前置门 → 组参 {step, run_id}(+config+透传参数)
@@ -105,7 +112,8 @@ def advance(run_id, config=None, step_params=None, on_event=None, required_param
     step_params:{步骤英文名: {额外入参}},如 {"data_peek": {"input": "data/x.csv"}}
     on_event:可选事件回调(默认 None,CLI 行为不变);直调前发 step_start,解析状态行后发 step_end(携带状态行字段)
     required_params:可选 {步骤英文名: [必填键]}(默认 None,CLI 行为不变);待执行步直调前校验,
-    缺键即返回 state=need_params(携带 missing_params),不直调工具、不落失败信封(AGENT/main_agent.md「缺参引导」)
+    缺键或值为占位/空串(bad_param_value)即返回 state=need_params(携带 missing_params),
+    不直调工具、不落失败信封(AGENT/main_agent.md「缺参引导」)
     dispatch_approved:执行前调度确认门放行标记(全步骤逐停纪律,AGENT/main_agent.md);
     False 时待执行步一律返回 state=await_dispatch 不直调,含 fst_var_select 前置分析路由
     rerun_step:可重入步骤英文名(如 data_peek 本轮新登记文件):即使信封已存在也强制定位该步重执行,
@@ -125,8 +133,9 @@ def advance(run_id, config=None, step_params=None, on_event=None, required_param
     if not dispatch_approved:
         return {"state": "await_dispatch", "step": step, "agent": loc["agent"],
                 "summary": {}, "executed": []}
+    sp = (step_params or {}).get(step, {})
     missing = [k for k in (required_params or {}).get(step, [])
-               if k not in (step_params or {}).get(step, {})]
+               if k not in sp or bad_param_value(sp[k])]
     if missing:
         return {**loc, "state": "need_params", "missing_params": missing, "executed": []}
     params = {"step": step, "run_id": run_id}

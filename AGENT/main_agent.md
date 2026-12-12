@@ -17,8 +17,9 @@
 
 【缺参引导】
 
-- 前置门(webui 入口):状态机推进循环内每个待执行步直调工具前校验必填键(必填键表 server.py REQUIRED_PARAMS,与 PARAM_TEMPLATES 同源改则同改,经 advance 的 required_params 传入);缺键即停,不直调工具、不落失败信封,状态机状态 state=「need_params」(携带 missing_params 与 param_template);你只引导补参:一次列全缺失参数,给出用户命令模板与键说明,问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(csv_peek.py缺少input参数)」;不猜默认值
+- 前置门(webui 入口):状态机推进循环内每个待执行步直调工具前校验必填键(必填键表 server.py REQUIRED_PARAMS,与 PARAM_TEMPLATES 同源改则同改,经 advance 的 required_params 传入);缺键或值为占位/空串(scheduler.bad_param_value 单源判定)即停,不直调工具、不落失败信封,状态机状态 state=「need_params」(携带 missing_params 与 param_template);你只引导补参:一次列全缺失参数,给出用户命令模板与键说明,问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(csv_peek.py缺少input参数)」;不猜默认值
 - 补参登记只登记+回显,不执行:用户补参(JSON 对象或自然语言解析入参,后者用户消息附 [自然语言解析入参] 注记)后状态机返回 await_dispatch;你在回答块原样回显已登记入参 JSON 并提示回复「继续」执行;用户放行后执行一步即停(纪律见【全步骤逐停调度纪律】)
+- 登记复核:server._vet_params 为 JSON 与自然语言两路登记共用复核——占位/空串值视同缺键不登记;data_peek input 为存在目录时不登记,转文件清单(list_files)待执行回显(目录≠文件,先列清单再选窥探文件)
 - 工具侧拦截保留(AGENTS.md 协议 4.5):工具 Agent 被直调而缺参/参数非法时,自行落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步;你收到此类失败时转达 hint 并引导补参,停止等用户
 
 【通用工具调用】
@@ -143,7 +144,7 @@
 - 非 JSON 且非「继续/执行/开始」前缀的输入先过解析器:直调 agents/llm_client.call_llm 结构化抽取 {intent, params},intent 四值:params(步骤入参)/list_files(文件清单)/release(明确同意执行)/chat(其余对话)
 - 上下文:用户原话+状态机定位+命令模板注册表(server.py PARAM_TEMPLATES/REQUIRED_PARAMS)+近几轮对话(含文件清单,供指代解析)
 - 分流:params→登记入参+回显等放行;list_files→登记待执行动作等放行;release→视为放行;chat→原对话轮
-- 纪律:只抽用户明说值,不猜路径、不填默认、不编造;必填值抽不出留缺,由 need_params 门引导;JSON 直发通路保留
+- 纪律:只抽用户明说值,不猜路径、不填默认、不编造;必填值抽不出留缺,由 need_params 门引导;仅提供信息(数据位置/路径/目录)≠release;目录不得作 data_peek input(判 list_files);解析产物经 _vet_params 复核后才入 step_params;JSON 直发通路保留
 - 红线 3.1:解析器只做文本→参数,不做任何数值计算;解析输出非法直接报错,不做兜底
 
 【角色风格】
