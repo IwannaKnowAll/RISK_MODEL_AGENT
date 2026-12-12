@@ -235,6 +235,60 @@ def test_confirm_locked_name_and_col_keys_writeback(client, tmp_path, stub_advan
     assert cfg["data"]["month_derive_from"] == "DS_COL"
 
 
+def test_confirm_month_derive_writeback_when_y_no_month(client, tmp_path, stub_advance):
+    """重现:Y 无 month 角色且恰一条 ds 行时,确认须写回 month_derive_from=该行新列名,
+    供拼表前清洗(pre_join_clean)派生月份;根因:_confirm_column_role_infer 仅对非空重映射、
+    null 不写 → 清洗不派生 month → 宽表连接(data_join)报缺少月份列"""
+    rid = client.post("/api/runs").json()["run_id"]
+    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["data"]["data_y"] = "data/synth_Y.csv"
+    cfg["data"]["month_derive_from"] = None
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    rows = _role_rows() + [
+        {"file_key": "synth_Y", "column": "label", "role": "target", "join_key": "not_key",
+         "new_name": "label", "suspect": False, "basis": "b", "source": "inferred"},
+        {"file_key": "synth_Y", "column": "ds", "role": "ds", "join_key": "y_join_x",
+         "new_name": "ds", "suspect": False, "basis": "b", "source": "inferred"}]
+    _mk_env(tmp_path, rid, "data_peek")
+    _mk_env(tmp_path, rid, "column_role_infer",
+            {"phase": "roles_pending", "column_roles": rows, "user_confirmed": False})
+    dec = {"column_roles": [{k: r[k] for k in ("file_key", "column", "role", "join_key", "new_name")}
+                            for r in rows]}
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert cfg["data"]["month_derive_from"] == "DS_COL", "Y 无 month 角色且唯一 ds 行:确认未写回 month_derive_from"
+
+
+def test_confirm_month_derive_not_written_when_y_has_month(client, tmp_path, stub_advance):
+    """Y 自带 month 角色时月份以该列为唯一来源,确认不写 month_derive_from(保持 null)"""
+    rid = client.post("/api/runs").json()["run_id"]
+    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["data"]["data_y"] = "data/synth_Y.csv"
+    cfg["data"]["month_derive_from"] = None
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    rows = _role_rows() + [
+        {"file_key": "synth_Y", "column": "label", "role": "target", "join_key": "not_key",
+         "new_name": "label", "suspect": False, "basis": "b", "source": "inferred"},
+        {"file_key": "synth_Y", "column": "month", "role": "month", "join_key": "not_key",
+         "new_name": "month", "suspect": False, "basis": "b", "source": "inferred"},
+        {"file_key": "synth_Y", "column": "ds", "role": "ds", "join_key": "y_join_x",
+         "new_name": "ds", "suspect": False, "basis": "b", "source": "inferred"}]
+    _mk_env(tmp_path, rid, "data_peek")
+    _mk_env(tmp_path, rid, "column_role_infer",
+            {"phase": "roles_pending", "column_roles": rows, "user_confirmed": False})
+    dec = {"column_roles": [{k: r[k] for k in ("file_key", "column", "role", "join_key", "new_name")}
+                            for r in rows]}
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert cfg["data"]["month_derive_from"] is None
+
+
 def test_confirm_mapping_feeds_clean(client, tmp_path, stub_advance):
     """重现:confirm 写回 column_mapping 须为嵌套 {file_key:{列:新名}}(data_clean.clean 读取格式),
     否则拼表前清洗改名不生效 → 清洗 csv 仍原始列名 → 宽表连接(data_join)连接键缺失"""

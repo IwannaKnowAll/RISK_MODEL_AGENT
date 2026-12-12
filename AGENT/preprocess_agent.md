@@ -38,7 +38,7 @@
 - 角色为 test_id/id_number/ds/mobile/target/month 六角色时,新列名锁定为 {ROLE}_COL 全大写(如 TEST_ID_COL/TARGET_COL,不可编辑);feature/exclude 默认原始列名,用户可自定义(含冲突后缀);无「新名须原列名前缀」约束
 - 约束:每个文件(含 data_Y)的 test_id/id_number/mobile/ds 角色列均可缺失,但不可四者同时缺失;校验失败 → 提示用户补列或终止
 - month 仅 data_Y 适用(月份唯一来源);data_X 中的月份类列兜底 feature
-- 映射持久化:确认时由新列名 ≠ 原始列名的行按 file_key 分组生成 config data.column_mapping,结构 {file_key: {原始列名: 新列名}};拼表前清洗(pre_join_clean)直接读取执行,无需重复输入;确认时同步写回 target_col/month_col(取对应角色行锁定新列名)与 ds_cols(ds 行新列名汇总),month_derive_from 非空时按 column_mapping 重映射为改名后列名
+- 映射持久化:确认时由新列名 ≠ 原始列名的行按 file_key 分组生成 config data.column_mapping,结构 {file_key: {原始列名: 新列名}};拼表前清洗(pre_join_clean)直接读取执行,无需重复输入;确认时同步写回 target_col/month_col(取对应角色行锁定新列名)与 ds_cols(ds 行新列名汇总);无 month 角色且 Y 恰一条 ds 行时确认写回 month_derive_from=该行新列名(供拼表前清洗派生月份,见「步骤详细口径」月份派生);month_derive_from 非空时按 column_mapping 重映射为改名后列名
 
 3. 同名指标冲突(多 data_X):
 - 非关联键的指标列在不同 data_X 间同名 → 列出冲突列与所属文件,转交用户:标注后缀或终止(status=「invalid_data」)

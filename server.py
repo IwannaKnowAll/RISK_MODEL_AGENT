@@ -660,6 +660,7 @@ def _confirm_column_role_infer(run_id, decisions, cfg):
     合并角色行后置 confirmed/user_confirmed,config column_mapping 按 new_name≠原始列名行生成,
     x_join_x_keys/y_join_x_keys 写回角色行解析键(最近一次预检解析的入参);
     target_col/month_col 取对应角色行锁定新列名,ds_cols 汇总 ds 行新列名,
+    Y 无 month 角色且恰一条 ds 行时写回 month_derive_from=该行新列名,
     month_derive_from 非空时按 column_mapping 重映射为改名后列名"""
     env, rows = _merge_role_rows(run_id, decisions)
     env["results"]["phase"] = "confirmed"
@@ -673,6 +674,12 @@ def _confirm_column_role_infer(run_id, decisions, cfg):
         if hit:
             cfg["data"][key] = hit["new_name"]
     cfg["data"]["ds_cols"] = sorted({r["new_name"] for r in rows if r["role"] == "ds"})
+    # Y 无 month 角色且恰一条 ds 行:确认写回 month_derive_from=该行新列名,供拼表前清洗派生月份
+    if not any(r["role"] == "month" for r in rows):
+        yfk = Path(cfg["data"]["data_y"]).stem
+        yds = [r for r in rows if r["file_key"] == yfk and r["role"] == "ds"]
+        if len(yds) == 1:
+            cfg["data"]["month_derive_from"] = yds[0]["new_name"]
     src = cfg["data"].get("month_derive_from")
     if src:
         ymap = cfg["data"]["column_mapping"].get(Path(cfg["data"]["data_y"]).stem, {})
