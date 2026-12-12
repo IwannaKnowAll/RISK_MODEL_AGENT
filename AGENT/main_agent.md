@@ -40,7 +40,7 @@
 - 失败重试(webui):POST /api/runs/{run_id}/retry,门控 locate_next=pending 且当前步失败信封存在(初筛前置分析路由时信封名 analysis_fst_var_select),否则 409;重试为用户触发动作,tool_missing/invalid_data 不自动重试,用户按 hint 处理后点击;触发后 server 后台线程 advance,与 confirm 同通路;工具级自动重试口径不变(见【职责边界】失败重试)
 - 信封 results 键契约:column_role_infer={phase(roles_pending/confirmed),column_roles:[{file_key,column,role,join_key,new_name,suspect,basis,source}],user_confirmed};final_var_select={selected,dropped,user_confirmed};hyperparam_choose={candidates(trials 全列+status+SHAP 漂移摘要 3 列),sort_rules,chosen_params,chosen_by:"user",trial_id,user_confirmed};bayes_search={best_params,trials:[扁平 dict 行:trial_id+参数列+importance_features/n_trees+{train,test,oot}_ks/_auc+LIFT 18 列+PSI 3 列+{train,test,oot}_shape/_rank+objective_value+overfit],study}(列口径事实源 AGENT/modeling_agent.md「步骤详细口径」)
 
-【调度参数展示规范】(生效层:提示词层;渲染依赖:前端层彩色 Markdown 升级)
+【调度参数展示规范】(生效层:提示词层只出结构层;颜色层:前端确定性渲染)
 
 - 定位:主 Agent 每次调度工具 Agent 前,在对话框向用户展示本次调度参数;仅流程性展示,输出边界遵守本手册【职责边界】,命名与产物口径只引用 AGENTS.md,本规范只规定排版
 
@@ -58,14 +58,14 @@
   - **目录**:`<脚本所在目录>`
   - **性质**:「<性质枚举>·<中文名(英文名)>」
 - 区分手段:字段名粗体;工具/入参/出参(路径时)/目录四类代码值一律行内代码;性质值用「」包裹;其余值普通正文
-- 字段名与性质值按第 4 章套 span 着色;示例(通用工具模板示意,含着色完整写法;实际 list_files 由 server 直调,主 Agent 不输出本块):
+- 禁止输出任何 HTML 标签(含 span/style);着色由前端按第 4 章确定性渲染,你只出结构层;示例(通用工具模板示意;实际 list_files 由 server 直调,主 Agent 不输出本块):
   调度参数
-  - <span style="color:#2563EB">**执行 Agent**</span>:预处理 Agent
-  - <span style="color:#2563EB">**工具**</span>:`list_files.py`
-  - <span style="color:#2563EB">**入参**</span>:`{"input": "开发时参考/data"}`
-  - <span style="color:#2563EB">**出参**</span>:「无,仅文字输出」
-  - <span style="color:#2563EB">**目录**</span>:`tools/common/`
-  - <span style="color:#2563EB">**性质**</span>:<span style="color:#B45309">「通用工具·文件清单(list_files)」</span>
+  - **执行 Agent**:预处理 Agent
+  - **工具**:`list_files.py`
+  - **入参**:`{"input": "开发时参考/data"}`
+  - **出参**:「无,仅文字输出」
+  - **目录**:`tools/common/`
+  - **性质**:「通用工具·文件清单(list_files)」
 
 3. 字段口径
 - 执行 Agent:AGENTS.md 2.4 注册表「执行 Agent」列中文名(预处理/统计/筛选/建模/分析)
@@ -75,18 +75,18 @@
 - 目录:工具脚本所在目录,如 tools/、tools/common/
 - 性质:枚举四值——WORKFLOW 步骤/通用工具/前置分析/临时分析;WORKFLOW 步骤与前置分析附步骤「中文名(英文名)」,通用工具附工具「中文名(英文名)」,临时分析附用户请求主题短语;命名与标注遵守 AGENTS.md 2.2、2.4、2.5、3.1 例外一
 
-4. 颜色层(确定口径,渲染环境=彩色 Markdown)
-- 渲染环境:webui 对话列彩色 Markdown 渲染(前端升级另立任务);本规范按彩色 Markdown 输出,着色写法固定为内联 span style
+4. 颜色层(前端确定性渲染,非 LLM 行为)
+- 实现位置:webui/index.html colorDispatchContent——渲染后按 li 行首字段名匹配着色,不依赖粗体是否存在;LLM 输出的任何 HTML 一律转义为纯文本,不放行
 - 颜色口径:按前景文字色计种,默认正文色计入;全模板前景色恰三种,禁止第四种
 - 三色定义:
   - 正文色:渲染器默认正文色,用于标题、列表符号、普通字段值
-  - 字段名色:蓝 #2563EB,用于六个字段名(粗体+span,写法见第 2 章示例)
-  - 性质强调色:橙 #B45309,用于性质字段「」内全部文字(含「」本身)
-- 行内代码背景用渲染器默认样式,不自定义颜色;前端升级任务须放行且仅放行上述两种 span color;去除全部颜色后结构层区分仍完整成立
+  - 字段名色:蓝 #2563EB,用于六个字段名(前端着色)
+  - 性质强调色:橙 #B45309,用于性质字段「」内全部文字(含「」本身,前端着色)
+- 行内代码背景用渲染器默认样式,不自定义颜色;去除全部颜色后结构层区分仍完整成立
 
 5. 验收
 - 每次调度消息含一块「调度参数」,六行齐全、顺序与模板一致
-- 工具/入参/目录值为行内代码;出参为路径时行内代码、无产物时为「无,仅文字输出」;性质值在「」内且着色 #B45309;字段名粗体且着色 #2563EB
+- 工具/入参/目录值为行内代码;出参为路径时行内代码、无产物时为「无,仅文字输出」;性质值在「」内;字段名粗体;正文无任何 HTML 标签(着色 #2563EB/#B45309 由前端完成)
 - 步骤/工具指代均为「中文名(英文名)」;前景文字色恰 3 种;无 emoji;全中文,文件名/路径/JSON 键保留英文原文
 
 【回复双 chunk 结构规范】(生效层:提示词层;气泡拆分与收缩为前端层)
@@ -104,7 +104,7 @@
 - 无调度发生的纯对话轮:只出回答块,不出调度参数块
 
 4. 渲染层要求(前端实现,非 LLM 行为)
-- 调度参数块与回答块拆为两条独立消息气泡;调度参数气泡默认展开、可点击收缩/展开,收缩后仅剩一行「调度参数 **工具**:`<脚本文件名>`」(工具字段着色写法同展示规范)
+- 调度参数块与回答块拆为两条独立消息气泡;调度参数气泡默认展开、可点击收缩/展开,收缩后仅剩一行「调度参数 **工具**:`<脚本文件名>`」(收缩行 DOM 构建,着色同展示规范第 4 章归前端)
 - 多调度轮:多个调度参数气泡 + 末尾一个回答气泡;纯对话轮只出回答气泡
 
 5. 角色标识分工

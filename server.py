@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # server.py — Web 前端 server 层(FastAPI + uvicorn,浏览器原生 HTML,零 CDN)
 # 用法:python server.py(固定 127.0.0.1:8003)
-# 信封即状态唯一事实源:状态判定复用 agents/scheduler.locate_next,零新增状态存储
+# 信封即状态唯一事实源:状态判定复用 agents/scheduler.locate_next;会话记忆落 workspace/{run_id}/session.json
 # T1:只读端点+静态托管;T3:起 run + 流式对话(SSE)
 import json
 import os
@@ -203,18 +203,41 @@ def _check_run_id(run_id):
         raise HTTPException(status_code=400, detail=f"非法 run_id:{run_id}(格式 YYYYMMDD_HHMMSS)")
 
 
-class RunEvents:
-    """run 生命周期事件队列:自增 id,内存保留(零新增磁盘状态存储);
-    订阅者按 Last-Event-ID 断点补发,Condition 等待新事件"""
+def _session_path(run_id):
+    """run 级会话记忆落盘路径(workspace/ 已 gitignore)"""
+    return ROOT / "workspace" / run_id / "session.json"
 
-    def __init__(self):
+
+def _save_session(sess):
+    """会话记忆落盘:原子写(tmp+os.replace);events 含 id,恢复后自增 id 天然续接"""
+    payload = {
+        "messages": sess.messages, "display": sess.display, "msg_marks": sess.msg_marks,
+        "notes": sess.notes, "step_params": sess.step_params,
+        "rerun_peek": sess.rerun_peek, "pending_list_files": sess.pending_list_files,
+        "events": sess.events.events,
+    }
+    path = _session_path(sess.run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class RunEvents:
+    """run 生命周期事件队列:自增 id;订阅者按 Last-Event-ID 断点补发,Condition 等待新事件;
+    on_emit 回调:每次 emit 后触发会话记忆落盘"""
+
+    def __init__(self, on_emit=None):
         self.events = []
         self.cond = threading.Condition()
+        self.on_emit = on_emit
 
     def emit(self, evt):
         with self.cond:
             self.events.append({"id": len(self.events) + 1, **evt})
             self.cond.notify_all()
+            if self.on_emit:
+                self.on_emit()
 
     def wait_from(self, last_id, timeout=15):
         """返回 id>last_id 的事件批;超时无新事件返回 None(订阅端发 keepalive)"""
@@ -226,19 +249,37 @@ class RunEvents:
 
 
 class RunSession:
-    """单 run 会话:主 Agent 实例+对话历史+入参登记;lock 保证同 run 串行推进"""
+    """单 run 会话:主 Agent 实例+对话历史+入参登记;lock 保证同 run 串行推进;
+    会话记忆持久化 workspace/{run_id}/session.json,服务重启后懒恢复(bot/lock 不持久化)"""
 
-    def __init__(self):
+    def __init__(self, run_id):
+        self.run_id = run_id
         self.lock = threading.Lock()
         self.bot = None          # 懒装配(首次对话时)
         self.messages = []       # bot 对话历史(含状态机状态注记)
         self.display = []        # 前端展示历史(用户原始 query/助手全文)
         self.step_params = {}    # {步骤英文名: 额外入参},与 main.py 同口径
-        self.events = RunEvents()  # 过程事件队列(/events SSE 事实源)
+        self.events = RunEvents(on_emit=lambda: _save_session(self))  # 过程事件队列(/events SSE 事实源)
         self.msg_marks = []      # 与 display 1:1 对齐:该展示条目录入时 messages 长度(回退截断锚)
         self.notes = []          # [(messages 下标, 步骤注册表序)] confirm 系统注记登记(回退联删)
         self.rerun_peek = False  # data_peek 重入标记:信封已存在又新登记该步入参,放行轮强制重执行数据窥探(data_peek)
         self.pending_list_files = None  # 自然语言文件清单待执行动作:回显后等「继续」才直调(与 JSON 登记同纪律)
+        self._restore()
+
+    def _restore(self):
+        """磁盘恢复会话记忆;文件缺失保持空会话;notes JSON 列表解包用法与元组兼容"""
+        path = _session_path(self.run_id)
+        if not path.exists():
+            return
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.messages = data["messages"]
+        self.display = data["display"]
+        self.msg_marks = data["msg_marks"]
+        self.notes = data["notes"]
+        self.step_params = data["step_params"]
+        self.rerun_peek = data["rerun_peek"]
+        self.pending_list_files = data["pending_list_files"]
+        self.events.events = data["events"]
 
 
 _sessions = {}
@@ -248,7 +289,7 @@ _sessions_lock = threading.Lock()
 def _get_session(run_id):
     with _sessions_lock:
         if run_id not in _sessions:
-            _sessions[run_id] = RunSession()
+            _sessions[run_id] = RunSession(run_id)
         return _sessions[run_id]
 
 
@@ -412,6 +453,7 @@ def _chat_turn(sess, run_id, query, q):
     except Exception as e:
         q.put({"type": "error", "message": str(e)})
     finally:
+        _save_session(sess)  # 单点落盘:覆盖通用工具早退分支与异常路径
         sess.lock.release()
         q.put(None)  # 结束哨兵
 
@@ -445,7 +487,8 @@ def chat(run_id: str, query: str = Body(..., embed=True)):
 @app.get("/api/runs/{run_id}/events")
 def run_events(run_id: str, request: Request, last_id: int = 0):
     """过程事件 SSE:自增 id 断点补发(Last-Event-ID 头或 last_id 查询参,EventSource 自动重连语义)。
-    事件源:scheduler.advance 回调(step_start/step_end)+ 对话轮状态检索/终态;run 生命周期内存保留"""
+    事件源:scheduler.advance 回调(step_start/step_end)+ 对话轮状态检索/终态;
+    run 生命周期保留并随会话记忆落盘,重启后断点补发仍可用"""
     _check_run_id(run_id)
     sess = _get_session(run_id)
     header = request.headers.get("last-event-id")
@@ -805,6 +848,7 @@ def rollback(run_id: str, step: str = Body(..., embed=True)):
             del env["results"]["waterfall"]
             (ROOT / m["path"]).write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
         _truncate_session(sess, _STEP_ORDER.index(step))
+        _save_session(sess)  # 回撤后立即落盘,重启不复活已截断历史
     finally:
         sess.lock.release()
     sess.events.emit({"type": "rollback", "step": step, "label": step_label(step)})
@@ -828,6 +872,9 @@ def _delete_plan(run_id):
     cfg = ROOT / "config" / "runs" / f"{run_id}.json"
     if cfg.exists():
         files.append(str(cfg.relative_to(ROOT)))
+    sess_file = _session_path(run_id)
+    if sess_file.exists():
+        files.append(str(sess_file.relative_to(ROOT)))
     return files
 
 
@@ -841,7 +888,7 @@ def delete_preview(run_id: str):
 
 @app.post("/api/runs/{run_id}/delete")
 def delete_run(run_id: str):
-    """执行删除:删该 run 全部产物与 run 级 config,会话内存一并清除;不可恢复"""
+    """执行删除:删该 run 全部产物与 run 级 config,会话内存(workspace)一并清除;不可恢复"""
     _check_run_id(run_id)
     _load_run_config(run_id)
     sess = _get_session(run_id)
@@ -856,6 +903,9 @@ def delete_run(run_id: str):
             sub = ROOT / d / run_id
             if sub.exists() and not any(sub.iterdir()):
                 sub.rmdir()
+        ws = ROOT / "workspace" / run_id
+        if ws.exists():
+            shutil.rmtree(ws)  # 会话记忆目录联删(含残留 tmp)
         with _sessions_lock:
             _sessions.pop(run_id, None)
     finally:

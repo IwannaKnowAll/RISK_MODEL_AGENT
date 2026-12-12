@@ -558,9 +558,7 @@ function mdInline(s) {
   /* 行内代码先保护,避免内部再套粗斜体 */
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return MD_NUL + "I" + (codes.length - 1) + MD_NUL; });
-  /* 两色 span 白名单放行(调度参数展示规范第4章):仅精确匹配转义后的固定写法,其余 HTML 维持转义 */
-  s = s.replace(/&lt;span style=&quot;color:#(2563EB|B45309)&quot;&gt;/g, '<span style="color:#$1">');
-  s = s.replace(/&lt;\/span&gt;/g, "</span>");
+  /* HTML 一律维持转义,不放行任何标签;调度参数着色由 addDispatchBubble DOM 确定性渲染 */
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
   s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
@@ -673,6 +671,46 @@ function splitBlocks(text) {
   return blocks.map((b) => ({ kind: b.kind, text: b.lines.join("\n").trim() }));
 }
 /* 调度参数气泡:默认展开,头部点击收缩/展开;收缩后仅剩一行「调度参数 工具:`脚本名`」 */
+/* ============ 调度参数确定性着色(展示规范第4章:颜色层归前端,LLM 只出结构层) ============ */
+/* 按 li 行首字段名匹配,不依赖粗体/行内代码是否存在;字段名蓝 #2563EB,性质「」值橙 #B45309 */
+const DISPATCH_FIELD_RE = /^(执行 Agent|工具|入参|出参|目录|性质)\s*[:：]/;
+function colorDispatchContent(content) {
+  for (const li of content.querySelectorAll("li")) {
+    const m = li.textContent.match(DISPATCH_FIELD_RE);
+    if (!m) continue;
+    const field = m[1];
+    const first = li.firstChild;
+    if (first && first.nodeType === 1 && first.tagName === "STRONG" && first.textContent.trim() === field) {
+      first.style.color = "#2563EB"; /* 规范形态:粗体字段名直接着色 */
+    } else if (first && first.nodeType === 3 && first.textContent.startsWith(field)) {
+      /* 粗体丢失形态:拆首文本节点,字段名包蓝 span,冒号及其余保持正文色 */
+      const span = document.createElement("span");
+      span.style.color = "#2563EB";
+      span.textContent = field;
+      const rest = document.createTextNode(first.textContent.slice(field.length));
+      li.replaceChild(rest, first);
+      li.insertBefore(span, rest);
+    }
+    if (field !== "性质") continue;
+    /* 性质值:li 内文本节点中「…」整段(含「」)包橙 span */
+    const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+    const texts = [];
+    while (walker.nextNode()) texts.push(walker.currentNode);
+    for (const n of texts) {
+      const vm = n.textContent.match(/「[^」]*」/);
+      if (!vm) continue;
+      const frag = document.createDocumentFragment();
+      if (vm.index > 0) frag.appendChild(document.createTextNode(n.textContent.slice(0, vm.index)));
+      const vs = document.createElement("span");
+      vs.style.color = "#B45309";
+      vs.textContent = vm[0];
+      frag.appendChild(vs);
+      const tail = n.textContent.slice(vm.index + vm[0].length);
+      if (tail) frag.appendChild(document.createTextNode(tail));
+      n.parentNode.replaceChild(frag, n);
+    }
+  }
+}
 function addDispatchBubble(text) {
   const box = $("chat-messages");
   const ph = box.querySelector(".placeholder");
@@ -696,15 +734,27 @@ function addDispatchBubble(text) {
   const content = document.createElement("div");
   content.className = "dispatch-content";
   content.innerHTML = renderMd(text); /* 先转义后转换,防注入 */
-  /* 工具名:块内「工具」行首个行内代码值;收缩行着色写法同展示规范 */
-  const toolLine = text.split("\n").find((l) => l.includes("**工具**")) || "";
+  colorDispatchContent(content); /* 颜色层前端确定性渲染,不依赖 LLM 输出 span */
+  /* 工具名:块内「工具」行值(行内代码优先,粗体/代码丢失时取冒号后纯文本) */
+  const toolLine = text.split("\n").find((l) => /^\s*[-*+]?\s*(\*\*)?工具(\*\*)?\s*[:：]/.test(l)) || "";
   const tm = toolLine.match(/`([^`]+)`/);
-  const collapsedLine = '调度参数 <span style="color:#2563EB">**工具**</span>:' +
-    (tm ? "`" + tm[1] + "`" : "");
-  const collapsedHtml = mdInline(mdEsc(collapsedLine));
+  const toolName = tm ? tm[1] : toolLine.replace(/^.*?[:：]\s*/, "").replace(/\*/g, "").trim();
   const setCollapsed = (collapsed) => {
     wrap.classList.toggle("collapsed", collapsed);
-    if (collapsed) { title.innerHTML = collapsedHtml; toggle.textContent = "展开"; }
+    if (collapsed) {
+      /* 收缩行 DOM 构建:字段名蓝色粗体,工具名行内代码,不走 mdInline */
+      title.textContent = "";
+      const f = document.createElement("strong");
+      f.style.color = "#2563EB";
+      f.textContent = "工具";
+      title.append("调度参数 ", f, ":");
+      if (toolName) {
+        const c = document.createElement("code");
+        c.textContent = toolName;
+        title.appendChild(c);
+      }
+      toggle.textContent = "展开";
+    }
     else { title.textContent = "调度参数"; toggle.textContent = "收缩"; }
   };
   head.addEventListener("click", () => setCollapsed(!wrap.classList.contains("collapsed")));
