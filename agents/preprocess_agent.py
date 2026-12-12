@@ -52,6 +52,16 @@ class PreprocessAgent(BaseTool):
                            "hint": "请提供待窥探文件路径(csv_peek.py缺少input参数)"},
                     out_dir="errors")
                 return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
+            from agents.scheduler import bad_param_type  # 延迟导入:scheduler 导入链触发本模块注册,避免循环
+            if bad_param_type("data_peek", "input", p["input"]):
+                # 协议 4.5:类型非法由本 Agent 拦截,先落失败信封再返回状态行(类型表单源 scheduler.PARAM_TYPES)
+                out = write_artifact(
+                    run_id, "data_peek", "tools/csv_peek.py", params=p, status="error",
+                    error={"code": "invalid_param",
+                           "message": "data_peek input 须为字符串(单文件路径,一次一文件),多文件请分别调用",
+                           "hint": "请登记单个文件路径后重跑数据窥探(data_peek)"},
+                    out_dir="errors")
+                return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
             return run_tool("tools/csv_peek.py", run_id, "data_peek", cfg, ["--input", p["input"]])
         if step == "column_role_infer":
             return self.column_role_infer(p)

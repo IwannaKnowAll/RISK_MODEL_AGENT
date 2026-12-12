@@ -104,6 +104,22 @@ def bad_param_value(v):
     return isinstance(v, str) and (not v.strip() or bool(re.fullmatch(r"<[^<>]+>", v.strip())))
 
 
+# 步骤入参类型表(类型校验唯一事实源,与 server.REQUIRED_PARAMS 同层):
+# 路径/文件键值必须是 str;未列入的键(布尔开关、data_x 列表等)不受类型门约束
+PARAM_TYPES = {
+    "data_peek": {"input": str},
+    "column_role_infer": {"data_y": str},
+}
+
+
+def bad_param_type(step, k, v):
+    """入参类型非法判定(PARAM_TYPES 单源):非法类型视同缺键。
+    登记复核(server._vet_params)/advance 缺参门/工具 Agent 边界三处共用,
+    防 list 等混入 subprocess 命令裸抛 TypeError"""
+    t = PARAM_TYPES.get(step, {}).get(k)
+    return t is not None and not isinstance(v, t)
+
+
 def advance(run_id, config=None, step_params=None, on_event=None, required_params=None,
             dispatch_approved=False, rerun_step=None):
     """单步推进:定位 → 全步骤调度门 → 缺参前置门 → 组参 {step, run_id}(+config+透传参数)
@@ -112,7 +128,7 @@ def advance(run_id, config=None, step_params=None, on_event=None, required_param
     step_params:{步骤英文名: {额外入参}},如 {"data_peek": {"input": "data/x.csv"}}
     on_event:可选事件回调(默认 None,CLI 行为不变);直调前发 step_start,解析状态行后发 step_end(携带状态行字段)
     required_params:可选 {步骤英文名: [必填键]}(默认 None,CLI 行为不变);待执行步直调前校验,
-    缺键或值为占位/空串(bad_param_value)即返回 state=need_params(携带 missing_params),
+    缺键、值为占位/空串(bad_param_value)或类型非法(bad_param_type)即返回 state=need_params(携带 missing_params),
     不直调工具、不落失败信封(AGENT/main_agent.md「缺参引导」)
     dispatch_approved:执行前调度确认门放行标记(全步骤逐停纪律,AGENT/main_agent.md);
     False 时待执行步一律返回 state=await_dispatch 不直调,含 fst_var_select 前置分析路由
@@ -135,7 +151,7 @@ def advance(run_id, config=None, step_params=None, on_event=None, required_param
                 "summary": {}, "executed": []}
     sp = (step_params or {}).get(step, {})
     missing = [k for k in (required_params or {}).get(step, [])
-               if k not in sp or bad_param_value(sp[k])]
+               if k not in sp or bad_param_value(sp[k]) or bad_param_type(step, k, sp[k])]
     if missing:
         return {**loc, "state": "need_params", "missing_params": missing, "executed": []}
     params = {"step": step, "run_id": run_id}

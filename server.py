@@ -22,12 +22,13 @@ import pandas as pd
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from agents.scheduler import WORKFLOW, advance, locate_next, is_dispatch_release, bad_param_value, _read_envelope, _step_done
+from agents.scheduler import WORKFLOW, advance, locate_next, is_dispatch_release, bad_param_value, bad_param_type, _read_envelope, _step_done
 from agents.tool_runner import run_tool
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent
 from agents.param_parser import parse_query
 from tools.common.io_utils import new_run_id
+from tools.common.artifact import write_artifact
 from tools.role_precheck import derive_column_mapping, derive_join_keys, precheck as role_precheck_calc
 
 #============== 步骤中文名映射(AGENTS.md 2.4 注册表镜像,同源改则同改) ===============
@@ -382,9 +383,10 @@ def _pending_list_files_echo(sess, run_id, query, params, q):
 
 def _vet_params(p):
     """入参登记复核(JSON 与自然语言两路共用):占位/空串值视同缺键不登记;
+    类型非法(scheduler.bad_param_type 单源,如 input 为 list)直接拒绝,交调用方回引导;
     data_peek input 为存在目录 → 返回该目录交调用方转文件清单引导(目录≠文件,先列清单再选文件)。
-    返回 (可登记 params, 转路由目录 or None)"""
-    clean, reroute = {}, None
+    返回 (可登记 params, 转路由目录 or None, 非法类型键列表 [(step, k, v)])"""
+    clean, reroute, rejects = {}, None, []
     for step, kv in p.items():
         if not isinstance(kv, dict):
             clean[step] = kv
@@ -393,13 +395,34 @@ def _vet_params(p):
         for k, v in kv.items():
             if bad_param_value(v):
                 continue
+            if bad_param_type(step, k, v):
+                rejects.append((step, k, v))
+                continue
             if step == "data_peek" and k == "input" and Path(v).is_dir():
                 reroute = v
                 continue
             kept[k] = v
         if kept:
             clean[step] = kept
-    return clean, reroute
+    return clean, reroute, rejects
+
+
+def _type_reject_echo(sess, run_id, query, rejects, q):
+    """入参类型非法登记拒绝引导:确定性文字直回(与占位不登记同纪律),
+    零信封、不走 LLM、不推进流程;注记入对话历史,防 LLM 下轮误宣称 list 可用"""
+    anchor = _turn_anchor(locate_next(run_id))
+    sess.msg_marks.append(len(sess.messages))
+    sess.display.append({"role": "user", "content": query, "step_idx": anchor})
+    lines = ["入参类型非法,未登记:"]
+    for step, k, v in rejects:
+        lines.append(f"- {step_label(step)} {k}:应为字符串(一次一文件),实际为 {type(v).__name__}")
+    lines.append('多文件请逐个登记,如 {"data_peek": {"input": "<文件路径>"}};登记后回复「继续」执行。')
+    text = "\n".join(lines)
+    sess.messages.append({"role": "user", "content": f"[系统注记] {text}"})
+    sess.msg_marks.append(len(sess.messages))
+    sess.display.append({"role": "assistant", "content": text, "step_idx": anchor})
+    q.put({"type": "token", "delta": text})
+    q.put({"type": "done"})
 
 
 def _chat_turn(sess, run_id, query, q):
@@ -419,7 +442,10 @@ def _chat_turn(sess, run_id, query, q):
             if "list_files" in p:
                 _generic_list_files(sess, run_id, query, p["list_files"], q)
                 return
-            p, reroute_dir = _vet_params(p)
+            p, reroute_dir, rejects = _vet_params(p)
+            if rejects:
+                _type_reject_echo(sess, run_id, query, rejects, q)
+                return
             if reroute_dir:
                 _pending_list_files_echo(sess, run_id, query, {"input": reroute_dir}, q)
                 return
@@ -430,7 +456,10 @@ def _chat_turn(sess, run_id, query, q):
             parsed = parse_query(query, locate_next(run_id), PARAM_TEMPLATES, REQUIRED_PARAMS,
                                  [d["content"] for d in sess.display[-6:]])
             if parsed["intent"] == "params":
-                p, reroute_dir = _vet_params(parsed["params"])
+                p, reroute_dir, rejects = _vet_params(parsed["params"])
+                if rejects:
+                    _type_reject_echo(sess, run_id, query, rejects, q)
+                    return
                 if reroute_dir:
                     _pending_list_files_echo(sess, run_id, query, {"input": reroute_dir}, q)
                     return
@@ -481,7 +510,16 @@ def _chat_turn(sess, run_id, query, q):
         sess.display.append({"role": "assistant", "content": prev, "step_idx": anchor})
         q.put({"type": "done"})
     except Exception as e:
-        q.put({"type": "error", "message": str(e)})
+        # 协议 4.5/5.3:未知异常先落失败信封 errors/ 再回 error 事件;
+        # 信封步名与 _run_status 同口径(初筛路由用分析信封名);run 已完成无当前步时锚定末步
+        loc = locate_next(run_id)
+        err_step = ("analysis_fst_var_select" if loc.get("agent") == "analysis_agent"
+                    else loc.get("step")) or _STEP_ORDER[-1]
+        out = write_artifact(run_id, err_step, "server.py", params={"query": query}, status="error",
+                             error={"code": "unknown_error", "message": str(e),
+                                    "hint": f"检查入参与环境后重试{step_label(err_step)}"},
+                             out_dir="errors")
+        q.put({"type": "error", "message": str(e), "out": out})
     finally:
         _save_session(sess)  # 单点落盘:覆盖通用工具早退分支与异常路径
         sess.lock.release()

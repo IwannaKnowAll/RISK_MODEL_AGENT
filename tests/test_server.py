@@ -447,6 +447,60 @@ def test_chat_peek_rerun_wiring(client, tmp_path, stub_advance, monkeypatch):
     assert stub_advance.reruns[-1] is None
 
 
+#============== 入参类型守卫(缺陷复现:多文件 list 裸抛 TypeError) ===============
+
+def test_chat_json_list_input_rejected(client, tmp_path, stub_advance, monkeypatch):
+    """重现缺陷1a:input 为 list → 登记轮明确拒绝并引导(一次一文件),
+    不裸抛 TypeError、不登记、不推进、零信封"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    q = json.dumps({"data_peek": {"input": ["data/a.csv", "data/b.csv"]}})
+    body = _chat_sse(client, rid, q)
+    assert '"type": "error"' not in body
+    assert "一次一文件" in body
+    assert not stub_advance
+    sess = server._get_session(rid)
+    assert "data_peek" not in sess.step_params
+    assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+
+
+def test_chat_legacy_session_list_need_params(client, tmp_path, monkeypatch):
+    """重现缺陷1b:旧 server 已把 list 登记进 session.json,重启后「继续」→
+    advance 类型门视同缺键 need_params 引导,不裸抛异常、不落失败信封"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    sp = tmp_path / "workspace" / rid / "session.json"
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_text(json.dumps({"messages": [], "display": [], "msg_marks": [], "notes": [],
+                              "step_params": {"data_peek": {"input": ["data/a.csv", "data/b.csv"]}},
+                              "rerun_peek": False, "pending_list_files": None, "events": []},
+                             ensure_ascii=False), encoding="utf-8")
+    server._sessions.clear()  # 强制从磁盘恢复(模拟服务重启)
+    body = _chat_sse(client, rid, "继续")
+    assert '"type": "error"' not in body
+    assert '"need_params"' in body
+    assert not (tmp_path / "errors").exists()
+
+
+def test_chat_turn_exception_writes_error_envelope(client, tmp_path, monkeypatch):
+    """协议4.5/5.3:对话轮未知异常 → 先落失败信封 errors/ 再回 error 事件,
+    error.code=unknown_error,含 message 与可执行 hint"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+
+    def _boom(*a, **k):
+        raise RuntimeError("探针异常")
+
+    monkeypatch.setattr(server, "advance", _boom)
+    body = _chat_sse(client, rid, "继续")
+    assert '"type": "error"' in body
+    env_path = tmp_path / "errors" / rid / f"{rid}_data_peek.json"
+    assert env_path.exists()
+    env = json.loads(env_path.read_text(encoding="utf-8"))
+    assert env["status"] == "error" and env["error"]["code"] == "unknown_error"
+    assert "探针异常" in env["error"]["message"] and env["error"]["hint"]
+
+
 def test_chat_data_dir_reroutes_list_files(client, tmp_path, stub_advance, monkeypatch):
     """重现缺陷:用户给目录(非文件)不得登记 data_peek 待执行,
     转文件清单待执行回显,advance 不触发、零信封"""

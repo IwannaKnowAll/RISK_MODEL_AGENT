@@ -185,6 +185,18 @@ def test_advance_bad_value_counts_missing(sandbox, cfg, bad):
     assert not Path("artifacts", RUN, f"{RUN}_data_peek.json").exists()
 
 
+def test_advance_list_input_counts_missing(sandbox, cfg):
+    """重现缺陷:input 为 list(旧会话残留/登记放行)视同缺键 → need_params,
+    不得过门混入 subprocess 命令裸抛 TypeError"""
+    cfg()
+    r = advance(RUN, step_params={"data_peek": {"input": ["data/a.csv", "data/b.csv"]}},
+                dispatch_approved=True, required_params={"data_peek": ["input"]})
+    assert r["state"] == "need_params" and r["missing_params"] == ["input"]
+    assert r["executed"] == []
+    assert not Path("errors", RUN, f"{RUN}_data_peek.json").exists()
+    assert not Path("artifacts", RUN, f"{RUN}_data_peek.json").exists()
+
+
 def test_advance_single_step_stops_after_success(sandbox, cfg):
     """单步语义:放行后仅执行数据窥探(data_peek)一步即停,
     返回下一步列角色推断(column_role_infer)的 await_dispatch,其信封不得生成"""

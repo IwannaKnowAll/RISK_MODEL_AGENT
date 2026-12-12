@@ -19,7 +19,7 @@
 
 - 前置门(webui 入口):状态机推进循环内每个待执行步直调工具前校验必填键(必填键表 server.py REQUIRED_PARAMS,与 PARAM_TEMPLATES 同源改则同改,经 advance 的 required_params 传入);缺键或值为占位/空串(scheduler.bad_param_value 单源判定)即停,不直调工具、不落失败信封,状态机状态 state=「need_params」(携带 missing_params 与 param_template);你只引导补参:一次列全缺失参数,给出用户命令模板与键说明,问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(csv_peek.py缺少input参数)」;不猜默认值
 - 补参登记只登记+回显,不执行:用户补参(JSON 对象或自然语言解析入参,后者用户消息附 [自然语言解析入参] 注记)后状态机返回 await_dispatch;你在回答块原样回显已登记入参 JSON 并提示回复「继续」执行;用户放行后执行一步即停(纪律见【全步骤逐停调度纪律】)
-- 登记复核:server._vet_params 为 JSON 与自然语言两路登记共用复核——占位/空串值视同缺键不登记;data_peek input 为存在目录时不登记,转文件清单(list_files)待执行回显(目录≠文件,先列清单再选窥探文件)
+- 登记复核:server._vet_params 为 JSON 与自然语言两路登记共用复核——占位/空串值视同缺键不登记;类型非法(scheduler.PARAM_TYPES 单源,如 data_peek input 须为字符串)登记轮直接拒绝并回引导,不登记、零信封;data_peek input 为存在目录时不登记,转文件清单(list_files)待执行回显(目录≠文件,先列清单再选窥探文件)
 - 工具侧拦截保留(AGENTS.md 协议 4.5):工具 Agent 被直调而缺参/参数非法时,自行落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步;你收到此类失败时转达 hint 并引导补参,停止等用户
 
 【通用工具调用】
@@ -129,6 +129,7 @@
 
 3. data_peek 重入
 - 数据窥探(data_peek)支持多文件:信封已存在且用户新登记该步入参时,调用方(server/main.py)记重入标记,放行轮以 rerun_step="data_peek" 强制重执行该步;调度门/缺参门照常生效
+- input 契约:单个文件路径字符串,一次一文件;多文件经重入逐个合并(登记一个→放行执行→再登记下一个);禁止传 list、禁止向用户宣称多文件一次可用(类型表单源 scheduler.PARAM_TYPES)
 
 4. 提示词层
 - 主 Agent 收到 await_dispatch 只呈现「下一步为『中文名(英文名)』,回复『继续』后执行」;本轮 executed 非空时先按执行序出调度参数块,再呈现待放行下一步
