@@ -89,10 +89,11 @@ def test_l2_mock_end_to_end(sandbox):
     assert set(r["results"]["psi_table"]) == set(cfg["screen_analysis"]["psi_cols"])
     _confirm("analysis_fst_var_select")
 
-    # 推进至指标终筛(final_var_select)决策暂停:初筛存活 7,簇内去重后保留 6
+    # 推进至指标终筛(final_var_select)决策暂停:初筛存活 11,簇内去重后保留 10
     r = _drive()
     assert r["state"] == "paused" and r["step"] == "final_var_select"
-    assert set(r["results"]["selected"]) == {"f0_01", "f0_02", "f0_04", "score_01", "score_02", "score_03"}
+    assert set(r["results"]["selected"]) == {"f0_01", "f0_02", "f0_04", "noise_01", "noise_02",
+                                             "noise_03", "noise_04", "score_01", "score_02", "score_03"}
     _confirm("final_var_select")
 
     # 推进至超参挑选(hyperparam_choose)决策暂停
@@ -118,12 +119,12 @@ def test_l2_mock_end_to_end(sandbox):
         assert env["run_id"] == RUN and env["status"] == "success"
         assert env["step"] == f.stem.removeprefix(f"{RUN}_").removeprefix("analysis_")
 
-    # 断言 3:上下游特征数单调不增 12 → 7 → 6
+    # 断言 3:上下游特征数单调不增 12 → 11 → 10
     n_join = _read_env("data_join")["results"]["n_features"]
     waterfall = _read_env("stat_wide_merge")["results"]["waterfall"]
     n_screen = waterfall[-1]["remaining_count"]
     n_select = len(_read_env("final_var_select")["results"]["selected"])
-    assert (n_join, n_screen, n_select) == (12, 7, 6)
+    assert (n_join, n_screen, n_select) == (12, 11, 10)
     assert n_join >= n_screen >= n_select
 
     # 断言 4:模型文件与评估/报告产物

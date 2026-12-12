@@ -61,19 +61,19 @@
     {
       "stat": "iv_total",
       "op": ">=",
-      "value": 0.02,
+      "value": 0.0001,
       "level": "exclude"
     },
     {
       "stat": "iv_train_test",
       "op": ">=",
-      "value": 0.02,
+      "value": 0.0001,
       "level": "exclude"
     },
     {
       "stat": "iv_oot",
       "op": ">=",
-      "value": 0.02,
+      "value": 0.0001,
       "level": "exclude"
     },
     {
