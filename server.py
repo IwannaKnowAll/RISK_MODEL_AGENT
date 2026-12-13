@@ -214,7 +214,8 @@ def _save_session(sess):
     payload = {
         "messages": sess.messages, "display": sess.display, "msg_marks": sess.msg_marks,
         "notes": sess.notes, "step_params": sess.step_params,
-        "rerun_peek": sess.rerun_peek, "pending_list_files": sess.pending_list_files,
+        "rerun_peek": sess.rerun_peek, "peek_queue": sess.peek_queue,
+        "pending_list_files": sess.pending_list_files,
         "events": sess.events.events,
     }
     path = _session_path(sess.run_id)
@@ -264,6 +265,7 @@ class RunSession:
         self.msg_marks = []      # 与 display 1:1 对齐:该展示条目录入时 messages 长度(回退截断锚)
         self.notes = []          # [(messages 下标, 步骤注册表序)] confirm 系统注记登记(回退联删)
         self.rerun_peek = False  # data_peek 重入标记:信封已存在又新登记该步入参,放行轮强制重执行数据窥探(data_peek)
+        self.peek_queue = []     # peek 拆分队列:input 为路径 list 时的余值,每轮窥探成功后自动登记下一个
         self.pending_list_files = None  # 自然语言文件清单待执行动作:回显后等「继续」才直调(与 JSON 登记同纪律)
         self._restore()
 
@@ -279,6 +281,7 @@ class RunSession:
         self.notes = data["notes"]
         self.step_params = data["step_params"]
         self.rerun_peek = data["rerun_peek"]
+        self.peek_queue = data.get("peek_queue", [])  # 新增字段,存量会话文件无此键
         self.pending_list_files = data["pending_list_files"]
         self.events.events = data["events"]
 
@@ -385,10 +388,12 @@ def _pending_list_files_echo(sess, run_id, query, params, q):
 
 def _vet_params(p):
     """入参登记复核(JSON 与自然语言两路共用):占位/空串值视同缺键不登记;
-    类型非法(scheduler.bad_param_type 单源,如 input 为 list)直接拒绝,交调用方回引导;
+    data_peek input 为文件路径 list → 拆分:首文件可登记,余值入 peek 队列(逐轮一文件);
+    list 元素含占位/非字符串/存在目录 → 整组拒绝带原值;
+    其余类型非法(scheduler.bad_param_type 单源)直接拒绝,交调用方回引导;
     data_peek input 为存在目录 → 返回该目录交调用方转文件清单引导(目录≠文件,先列清单再选文件)。
-    返回 (可登记 params, 转路由目录 or None, 非法类型键列表 [(step, k, v)])"""
-    clean, reroute, rejects = {}, None, []
+    返回 (可登记 params, 转路由目录 or None, 非法键列表 [(step, k, v)], peek 队列余值 list)"""
+    clean, reroute, rejects, queue = {}, None, [], []
     for step, kv in p.items():
         if not isinstance(kv, dict):
             clean[step] = kv
@@ -396,6 +401,14 @@ def _vet_params(p):
         kept = {}
         for k, v in kv.items():
             if bad_param_value(v):
+                continue
+            if step == "data_peek" and k == "input" and isinstance(v, list):
+                if v and all(isinstance(x, str) and not bad_param_value(x) and not Path(x).is_dir()
+                             for x in v):
+                    kept[k] = v[0]
+                    queue = v[1:]
+                else:
+                    rejects.append((step, k, v))
                 continue
             if bad_param_type(step, k, v):
                 rejects.append((step, k, v))
@@ -406,19 +419,35 @@ def _vet_params(p):
             kept[k] = v
         if kept:
             clean[step] = kept
-    return clean, reroute, rejects
+    return clean, reroute, rejects, queue
 
 
 def _type_reject_echo(sess, run_id, query, rejects, q):
     """入参类型非法登记拒绝引导:确定性文字直回(与占位不登记同纪律),
     零信封、不走 LLM、不推进流程;注记带原值入对话历史,
     防 LLM 下轮误宣称 list 可用或丢失用户给过的值让用户重发"""
-    lines = ["入参类型非法,未登记:"]
+    lines = ["入参非法,未登记:"]
     for step, k, v in rejects:
-        lines.append(f"- {step_label(step)} {k}:应为字符串(一次一文件),"
-                     f"实际 {type(v).__name__}:{json.dumps(v, ensure_ascii=False)}")
-    lines.append('多文件请逐个登记,如 {"data_peek": {"input": "<文件路径>"}};登记后回复「继续」执行。')
+        lines.append(f"- {step_label(step)} {k}:实际 {type(v).__name__}:{json.dumps(v, ensure_ascii=False)}")
+    lines.append("数据窥探(data_peek) input 接受单个文件路径或文件路径列表(自动拆分,逐轮一文件);"
+                 "列表元素须全为非占位文件路径字符串且非目录。登记后回复「继续」执行。")
     _echo_turn(sess, run_id, query, "\n".join(lines), q)
+
+
+def _consume_peek_queue(sess, run_id, state):
+    """peek 拆分队列消费:本轮数据窥探(data_peek)成功且队列非空 → 登记下一个文件并置重入标记,
+    状态覆写为数据窥探(data_peek)待放行(executed 保留本轮执行行);返回 (新状态, 队列注记 or 空串)"""
+    if not sess.peek_queue or not any(e["step"] == "data_peek" and e.get("status") == "success"
+                                      for e in state.get("executed", [])):
+        return state, ""
+    nxt = sess.peek_queue.pop(0)
+    sess.step_params["data_peek"] = {"input": nxt}
+    sess.rerun_peek = True
+    agent = next(s["agent"] for s in WORKFLOW if s["step"] == "data_peek")
+    state = {"state": "await_dispatch", "step": "data_peek", "agent": agent,
+             "summary": state.get("summary", {}), "executed": state.get("executed", [])}
+    note = f"[peek拆分队列] 已登记下一个文件:{nxt},队列剩余 {len(sess.peek_queue)} 个,回复「继续」执行"
+    return state, note
 
 
 def _chat_turn(sess, run_id, query, q):
@@ -438,7 +467,7 @@ def _chat_turn(sess, run_id, query, q):
             if "list_files" in p:
                 _generic_list_files(sess, run_id, query, p["list_files"], q)
                 return
-            p, reroute_dir, rejects = _vet_params(p)
+            p, reroute_dir, rejects, peek_queue = _vet_params(p)
             if rejects:
                 _type_reject_echo(sess, run_id, query, rejects, q)
                 return
@@ -446,13 +475,15 @@ def _chat_turn(sess, run_id, query, q):
                 _pending_list_files_echo(sess, run_id, query, {"input": reroute_dir}, q)
                 return
             sess.step_params.update(p)
-            if "data_peek" in p and _read_envelope(run_id, "data_peek") is not None:
-                sess.rerun_peek = True  # 信封已存在又新登记窥探文件:放行轮强制重执行数据窥探(data_peek)
+            if "data_peek" in p:
+                sess.peek_queue = peek_queue  # 新登记替换旧队列;单文件登记(queue=[])清空队列
+                if _read_envelope(run_id, "data_peek") is not None:
+                    sess.rerun_peek = True  # 信封已存在又新登记窥探文件:放行轮强制重执行数据窥探(data_peek)
         elif not release:
             parsed = parse_query(query, locate_next(run_id), PARAM_TEMPLATES, REQUIRED_PARAMS,
                                  [d["content"] for d in sess.display[-6:]])
             if parsed["intent"] == "params":
-                p, reroute_dir, rejects = _vet_params(parsed["params"])
+                p, reroute_dir, rejects, peek_queue = _vet_params(parsed["params"])
                 if rejects:
                     _type_reject_echo(sess, run_id, query, rejects, q)
                     return
@@ -460,8 +491,10 @@ def _chat_turn(sess, run_id, query, q):
                     _pending_list_files_echo(sess, run_id, query, {"input": reroute_dir}, q)
                     return
                 sess.step_params.update(p)
-                if "data_peek" in p and _read_envelope(run_id, "data_peek") is not None:
-                    sess.rerun_peek = True
+                if "data_peek" in p:
+                    sess.peek_queue = peek_queue  # 新登记替换旧队列;单文件登记清空队列
+                    if _read_envelope(run_id, "data_peek") is not None:
+                        sess.rerun_peek = True
                 parsed_note = f"\n[自然语言解析入参] {json.dumps(p, ensure_ascii=False)}"
             elif parsed["intent"] == "list_files":
                 _pending_list_files_echo(sess, run_id, query, parsed["params"], q)
@@ -483,15 +516,17 @@ def _chat_turn(sess, run_id, query, q):
                         on_event=lambda e: _emit_step_event(sess, e),
                         required_params=REQUIRED_PARAMS,
                         dispatch_approved=release, rerun_step=rerun)
+        state, queue_note = _consume_peek_queue(sess, run_id, state)
         if state["state"] == "need_params":
             state["param_template"] = PARAM_TEMPLATES.get(state["step"])
         sess.events.emit({"type": "state_read_end"})
         _emit_state(sess, state)
         q.put({"type": "state", "state": state})
         anchor = _turn_anchor(state)
+        queue_suffix = f"\n{queue_note}" if queue_note else ""
         sess.msg_marks.append(len(sess.messages))
         sess.messages.append({"role": "user",
-                              "content": f"[run_id={run_id}] {query}{parsed_note}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
+                              "content": f"[run_id={run_id}] {query}{parsed_note}{queue_suffix}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
         sess.display.append({"role": "user", "content": query, "step_idx": anchor})
         prev = ""
         response = []
@@ -763,6 +798,10 @@ def _advance_bg(sess, run_id, dispatch_approved=True):
                         on_event=lambda e: _emit_step_event(sess, e),
                         required_params=REQUIRED_PARAMS,
                         dispatch_approved=dispatch_approved)
+        state, queue_note = _consume_peek_queue(sess, run_id, state)
+        if queue_note:
+            sess.messages.append({"role": "user", "content": f"[系统注记] {queue_note}"})
+            sess.notes.append((len(sess.messages) - 1, _STEP_ORDER.index("data_peek")))
         if state["state"] == "need_params":
             state["param_template"] = PARAM_TEMPLATES.get(state["step"])
         sess.events.emit({"type": "state_read_end"})

@@ -501,21 +501,94 @@ def test_chat_peek_rerun_wiring(client, tmp_path, stub_advance, monkeypatch):
     assert stub_advance.reruns[-1] is None
 
 
-#============== 入参类型守卫(缺陷复现:多文件 list 裸抛 TypeError) ===============
+#============== peek 拆分队列(B1:多文件 list 拆分登记,逐轮一文件) ===============
 
-def test_chat_json_list_input_rejected(client, tmp_path, stub_advance, monkeypatch):
-    """重现缺陷1a:input 为 list → 登记轮明确拒绝并引导(一次一文件),
-    不裸抛 TypeError、不登记、不推进、零信封"""
+def test_chat_json_list_input_split(client, tmp_path, stub_advance, monkeypatch):
+    """B1:input 为合法路径 list → 拆分登记:首文件入 step_params,余值入 peek_queue;
+    登记轮不执行(调度门未放行)、零信封;队列随会话记忆持久化"""
     _stub_bot(monkeypatch)
     rid = client.post("/api/runs").json()["run_id"]
-    q = json.dumps({"data_peek": {"input": ["data/a.csv", "data/b.csv"]}})
+    q = json.dumps({"data_peek": {"input": ["data/a.csv", "data/b.csv", "data/c.csv"]}})
     body = _chat_sse(client, rid, q)
     assert '"type": "error"' not in body
-    assert "一次一文件" in body
-    assert not stub_advance
+    assert stub_advance.flags[-1] is False  # 登记轮不执行
     sess = server._get_session(rid)
-    assert "data_peek" not in sess.step_params
+    assert sess.step_params["data_peek"] == {"input": "data/a.csv"}
+    assert sess.peek_queue == ["data/b.csv", "data/c.csv"]
     assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+    server._sessions.clear()  # 重启恢复队列不丢
+    assert server._get_session(rid).peek_queue == ["data/b.csv", "data/c.csv"]
+
+
+def test_chat_nl_list_input_split(client, tmp_path, stub_advance, monkeypatch):
+    """B1:自然语言解析出路径 list 与 JSON 直发同拆分口径"""
+    _stub_bot(monkeypatch)
+    monkeypatch.setattr(server, "parse_query",
+                        lambda *a, **k: {"intent": "params",
+                                         "params": {"data_peek": {"input": ["data/a.csv", "data/b.csv"]}}})
+    rid = client.post("/api/runs").json()["run_id"]
+    _chat_sse(client, rid, "窥探 data/a.csv 和 data/b.csv")
+    sess = server._get_session(rid)
+    assert sess.step_params["data_peek"] == {"input": "data/a.csv"}
+    assert sess.peek_queue == ["data/b.csv"]
+
+
+def test_chat_json_bad_list_rejected_with_value(client, tmp_path, stub_advance, monkeypatch):
+    """B1:list 含占位/目录/非字符串/空 list → 整组拒绝带原值,不登记、不推进、零信封"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    sess = server._get_session(rid)
+    for bad in (["data/a.csv", "<文件路径>"], ["data/a.csv", str(tmp_path)], ["data/a.csv", 3], []):
+        body = _chat_sse(client, rid, json.dumps({"data_peek": {"input": bad}}))
+        assert "未登记" in body
+        # 原值断言取 display 原文(SSE JSON 序列化会转义内层引号)
+        assert json.dumps(bad, ensure_ascii=False) in sess.display[-1]["content"]
+    assert "data_peek" not in sess.step_params and sess.peek_queue == []
+    assert not stub_advance
+    assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+
+
+def test_peek_single_register_clears_queue(client, tmp_path, stub_advance, monkeypatch):
+    """B1:已有拆分队列时单文件新登记 → 替换登记并清空旧队列"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    _chat_sse(client, rid, json.dumps({"data_peek": {"input": ["data/a.csv", "data/b.csv"]}}))
+    _chat_sse(client, rid, json.dumps({"data_peek": {"input": "data/d.csv"}}))
+    sess = server._get_session(rid)
+    assert sess.step_params["data_peek"] == {"input": "data/d.csv"}
+    assert sess.peek_queue == []
+
+
+def test_peek_queue_consumed_after_success(client, tmp_path, monkeypatch):
+    """B1:放行轮 data_peek 成功且队列非空 → 自动登记下一文件、rerun_peek=True、
+    状态覆写 data_peek await_dispatch(executed 保留),用户消息附队列注记;
+    下一放行轮 rerun_step=data_peek 执行队列文件"""
+    _stub_bot(monkeypatch)
+    calls = []
+
+    def fake(run_id, config=None, step_params=None, on_event=None, required_params=None,
+             dispatch_approved=False, rerun_step=None):
+        calls.append({"approved": dispatch_approved, "rerun": rerun_step,
+                      "input": (step_params or {}).get("data_peek", {}).get("input")})
+        if dispatch_approved and len([c for c in calls if c["approved"]]) == 1:
+            return {"state": "await_dispatch", "step": "column_role_infer", "agent": "preprocess_agent",
+                    "summary": {}, "executed": [{"step": "data_peek", "status": "success", "summary": {}}]}
+        return {"state": "await_dispatch", "step": "data_peek", "agent": "preprocess_agent",
+                "summary": {}, "executed": []}
+
+    monkeypatch.setattr(server, "advance", fake)
+    rid = client.post("/api/runs").json()["run_id"]
+    _chat_sse(client, rid, json.dumps({"data_peek": {"input": ["data/a.csv", "data/b.csv", "data/c.csv"]}}))
+    sess = server._get_session(rid)
+    body = _chat_sse(client, rid, "继续")
+    assert calls[1]["approved"] is True and calls[1]["input"] == "data/a.csv"
+    assert sess.step_params["data_peek"] == {"input": "data/b.csv"}
+    assert sess.peek_queue == ["data/c.csv"] and sess.rerun_peek is True
+    assert '"await_dispatch"' in body and '"step": "data_peek"' in body
+    assert "[peek拆分队列]" in sess.messages[-2]["content"]
+    _chat_sse(client, rid, "继续")
+    assert calls[2]["rerun"] == "data_peek" and calls[2]["input"] == "data/b.csv"
+    assert sess.rerun_peek is False
 
 
 def test_early_exit_echo_keeps_user_query(client, tmp_path, stub_advance, monkeypatch):
@@ -523,12 +596,12 @@ def test_early_exit_echo_keeps_user_query(client, tmp_path, stub_advance, monkey
     拒绝注记带原值;msg_marks 与 display 1:1 对齐(回退截断锚不漂移)"""
     _stub_bot(monkeypatch)
     rid = client.post("/api/runs").json()["run_id"]
-    # 分支1:类型拒绝——原话与原始 list 值都在 messages
-    q = json.dumps({"data_peek": {"input": ["data/a.csv", "data/b.csv"]}})
+    # 分支1:非法 list 拒绝——原话与原始 list 值都在 messages
+    q = json.dumps({"data_peek": {"input": ["data/a.csv", "<文件路径>"]}})
     _chat_sse(client, rid, q)
     sess = server._get_session(rid)
     assert sess.messages[0]["content"] == f"[run_id={rid}] {q}"
-    assert '"data/a.csv"' in sess.messages[1]["content"] and '"data/b.csv"' in sess.messages[1]["content"]
+    assert '"data/a.csv"' in sess.messages[1]["content"] and '"<文件路径>"' in sess.messages[1]["content"]
     assert sess.msg_marks == [0, 1] and len(sess.display) == 2
     # 分支2:目录转文件清单待执行——原话入 messages
     monkeypatch.setattr(server, "parse_query",
