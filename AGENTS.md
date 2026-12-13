@@ -146,3 +146,5 @@
 
 ---
 远程仓库地址:「https://github.com/IwannaKnowAll/RISK_MODEL_AGENT.git」
+
+启动命令:「python server.py」(Web 服务,固定 127.0.0.1:8003;对话需环境变量 DEEPSEEK_API_KEY)
