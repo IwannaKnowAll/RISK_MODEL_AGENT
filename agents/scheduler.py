@@ -104,7 +104,7 @@ def bad_param_value(v):
     return isinstance(v, str) and (not v.strip() or bool(re.fullmatch(r"<[^<>]+>", v.strip())))
 
 
-# 步骤入参类型表(类型校验唯一事实源,与 server.REQUIRED_PARAMS 同层):
+# 步骤入参类型表(类型校验唯一事实源,与 REQUIRED_PARAMS 同层):
 # 路径/文件键值必须是 str;未列入的键(布尔开关、data_x 列表等)不受类型门约束
 PARAM_TYPES = {
     "data_peek": {"input": str},
@@ -118,6 +118,68 @@ def bad_param_type(step, k, v):
     防 list 等混入 subprocess 命令裸抛 TypeError"""
     t = PARAM_TYPES.get(step, {}).get(k)
     return t is not None and not isinstance(v, t)
+
+
+#============== 步骤命名与入参模板(AGENTS.md 2.4 注册表镜像,同源改则同改) ===============
+
+STEP_CN = {
+    "data_peek": "数据窥探",
+    "column_role_infer": "列角色推断",
+    "pre_join_clean": "拼表前清洗",
+    "data_join": "宽表连接",
+    "missing_single_stats": "缺失单一值统计",
+    "iv_decay_stats": "IV衰减率统计",
+    "psi_stats": "PSI统计",
+    "stat_wide_merge": "统计量宽表合并",
+    "fst_var_select": "规则初筛",
+    "correlation_cluster": "相关性聚簇",
+    "pre_model_importance": "预模型重要度",
+    "stat_wide_complete": "统计量宽表补齐",
+    "final_var_select": "指标终筛",
+    "bayes_search": "贝叶斯寻参",
+    "shap_contrib_analysis": "SHAP贡献分析",
+    "hyperparam_choose": "超参挑选",
+    "model_train_eval": "正式建模评估",
+    "model_save": "模型保存",
+    "final_report": "最终报告",
+    "analysis_fst_var_select": "初筛前置分析",  # 不入 WORKFLOW,初筛决策门控分析文件
+}
+
+
+def step_label(step):
+    """步骤指代统一「中文名(英文名)」(AGENTS 2.2),禁止编号指代"""
+    return f"{STEP_CN.get(step, step)}({step})"
+
+
+# 用户命令模板注册表:仅收需要入参的步骤,键结构与 agents/preprocess_agent.py parameters 同源,改则同改
+# <占位符> 由用户填写;其余步骤无入参模板(None)
+PARAM_TEMPLATES = {
+    "data_peek": {"data_peek": {"input": "<待窥探文件路径>"}},
+    "column_role_infer": {"column_role_infer": {"data_y": "<标签文件 file_key>"}},
+    "data_join": {"data_join": {"precheck": False, "force": False}},
+}
+
+# 缺参前置门必填键表(PARAM_TEMPLATES 子集,同源改则同改),经 advance(required_params=...)
+# 在推进循环内逐执行步校验:缺键或占位/空串值即停(state=need_params),不直调工具、不落失败信封,
+# 只引导补参(AGENT/main_agent.md「缺参引导」);data_join 各键有默认值,不设门
+REQUIRED_PARAMS = {
+    "data_peek": ["input"],
+    "column_role_infer": ["data_y"],
+}
+
+
+def opening_text(run_id):
+    """新 run 开场引导文本(单源,server.create_run 注入会话历史、main.py 起 run 打印共用)。
+    确定性直回:引导用户提供 WORKFLOW 第一步入参,不经 LLM、不推进流程、不落信封"""
+    step = WORKFLOW[0]["step"]
+    tmpl = json.dumps(PARAM_TEMPLATES[step], ensure_ascii=False, indent=2)
+    return (f"新 run 已启动,run_id:{run_id}。\n"
+            f"全流程第一步为 {step_label(step)},请提供入参 input:待窥探文件的实际路径,"
+            "一次一文件;多文件请逐个登记。\n"
+            "两种提交方式:\n"
+            "1. 自然语言直接说明,例如:窥探 data/x.csv\n"
+            f"2. 将入参填入下方 JSON 模板后发送(JSON 对象视为入参登记):\n{tmpl}\n"
+            "登记后回复「继续」执行。")
 
 
 def advance(run_id, config=None, step_params=None, on_event=None, required_params=None,

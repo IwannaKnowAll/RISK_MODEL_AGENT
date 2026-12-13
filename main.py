@@ -17,7 +17,7 @@ from qwen_agent.tools.base import TOOL_REGISTRY
 
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent, FUNCTION_LIST
-from agents.scheduler import WORKFLOW, advance, is_dispatch_release, _read_envelope
+from agents.scheduler import WORKFLOW, advance, is_dispatch_release, _read_envelope, opening_text
 from tools.common.io_utils import new_run_id
 
 #============== 框架自检 ===============
@@ -64,6 +64,10 @@ def chat(resume_run_id=None):
         shutil.copyfile(ROOT / "config" / "default_config.json", run_cfg)  # run 级 config 起 run 时复制
         print(f"本次运行 run_id:{run_id}(run 级 config 已复制:{run_cfg})")
     messages = []  # 对话历史,逐轮累积用户与 AGENT 消息
+    if not resume_run_id:
+        opening = opening_text(run_id)  # 开场引导单源(scheduler),与 server.create_run 同文
+        print(opening)
+        messages.append({"role": "assistant", "content": opening})  # 入历史,下轮 LLM 可见
     step_params = {}  # {步骤英文名: 额外入参},透传给 scheduler.advance
     rerun_peek = False  # data_peek 重入标记:信封已存在又新登记该步入参,放行轮强制重执行
     while True:
