@@ -518,6 +518,34 @@ def test_chat_json_list_input_rejected(client, tmp_path, stub_advance, monkeypat
     assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
 
 
+def test_early_exit_echo_keeps_user_query(client, tmp_path, stub_advance, monkeypatch):
+    """T1:三个确定性早退分支用户原话均入 messages(下轮 LLM 可见,防失忆让用户重发),
+    拒绝注记带原值;msg_marks 与 display 1:1 对齐(回退截断锚不漂移)"""
+    _stub_bot(monkeypatch)
+    rid = client.post("/api/runs").json()["run_id"]
+    # 分支1:类型拒绝——原话与原始 list 值都在 messages
+    q = json.dumps({"data_peek": {"input": ["data/a.csv", "data/b.csv"]}})
+    _chat_sse(client, rid, q)
+    sess = server._get_session(rid)
+    assert sess.messages[0]["content"] == f"[run_id={rid}] {q}"
+    assert '"data/a.csv"' in sess.messages[1]["content"] and '"data/b.csv"' in sess.messages[1]["content"]
+    assert sess.msg_marks == [0, 1] and len(sess.display) == 2
+    # 分支2:目录转文件清单待执行——原话入 messages
+    monkeypatch.setattr(server, "parse_query",
+                        lambda *a, **k: {"intent": "params", "params": {"data_peek": {"input": str(tmp_path)}}})
+    q2 = f"我的数据是 {tmp_path}"
+    _chat_sse(client, rid, q2)
+    assert sess.messages[2]["content"] == f"[run_id={rid}] {q2}"
+    assert "文件清单" in sess.messages[3]["content"]
+    assert sess.msg_marks == [0, 1, 2, 3] and len(sess.display) == 4
+    # 分支3:JSON 直发文件清单——原话入 messages,结果注记保留专用前缀
+    q3 = json.dumps({"list_files": {"input": str(tmp_path)}})
+    _chat_sse(client, rid, q3)
+    assert sess.messages[4]["content"] == f"[run_id={rid}] {q3}"
+    assert "[系统注记] 通用工具 文件清单(list_files)" in sess.messages[5]["content"]
+    assert sess.msg_marks == [0, 1, 2, 3, 4, 5] and len(sess.display) == 6
+
+
 def test_chat_legacy_session_list_need_params(client, tmp_path, monkeypatch):
     """重现缺陷1b:旧 server 已把 list 登记进 session.json,重启后「继续」→
     advance 类型门视同缺键 need_params 引导,不裸抛异常、不落失败信封"""

@@ -336,12 +336,25 @@ def _emit_state(sess, state):
                       "label": step_label(state["step"]) if state.get("step") else None})
 
 
+def _echo_turn(sess, run_id, query, text, q, note=None):
+    """确定性早退分支单入口:用户原话先入 messages(下轮 LLM 可见,防失忆让用户重发),
+    再入系统注记;display 双条、msg_marks 两次,与主路径 _chat_turn 对齐。
+    note:注记文本,缺省与展示文本相同"""
+    anchor = _turn_anchor(locate_next(run_id))
+    sess.msg_marks.append(len(sess.messages))
+    sess.messages.append({"role": "user", "content": f"[run_id={run_id}] {query}"})
+    sess.display.append({"role": "user", "content": query, "step_idx": anchor})
+    sess.msg_marks.append(len(sess.messages))
+    sess.messages.append({"role": "user",
+                          "content": f"[系统注记] {note if note is not None else text}"})
+    sess.display.append({"role": "assistant", "content": text, "step_idx": anchor})
+    q.put({"type": "token", "delta": text})
+    q.put({"type": "done"})
+
+
 def _generic_list_files(sess, run_id, query, params, q):
     """通用工具 文件清单(list_files)分支:run_tool 直调脚本,清单 Markdown 原文直回 CHAT;
     不走 advance/LLM,流程状态不变;成功失败均不落库(AGENTS 2.5);结果注记入对话历史供下轮 LLM 可见"""
-    anchor = _turn_anchor(locate_next(run_id))
-    sess.msg_marks.append(len(sess.messages))
-    sess.display.append({"role": "user", "content": query, "step_idx": anchor})
     if not isinstance(params, dict) or not isinstance(params.get("input"), str) or not params["input"]:
         text = '文件清单(list_files)缺参:请发送 {"list_files": {"input": "<目录路径>"}}'
     else:
@@ -353,20 +366,13 @@ def _generic_list_files(sess, run_id, query, params, q):
         else:
             err = st.get("error") or {}
             text = f"文件清单(list_files)失败:{err.get('message')}(提示:{err.get('hint')})"
-    sess.messages.append({"role": "user",
-                          "content": f"[系统注记] 通用工具 文件清单(list_files)已执行,结果:\n{text}"})
-    sess.msg_marks.append(len(sess.messages))
-    sess.display.append({"role": "assistant", "content": text, "step_idx": anchor})
-    q.put({"type": "token", "delta": text})
-    q.put({"type": "done"})
+    _echo_turn(sess, run_id, query, text, q,
+               note=f"通用工具 文件清单(list_files)已执行,结果:\n{text}")
 
 
 def _pending_list_files_echo(sess, run_id, query, params, q):
     """自然语言文件清单(list_files)请求:登记待执行动作并回显,用户回复「继续」才直调;
     缺目录路径不登记 pending,引导补参;不推进流程、不走 LLM"""
-    anchor = _turn_anchor(locate_next(run_id))
-    sess.msg_marks.append(len(sess.messages))
-    sess.display.append({"role": "user", "content": query, "step_idx": anchor})
     inp = params.get("input")
     if isinstance(inp, str) and inp:
         sess.pending_list_files = params
@@ -374,11 +380,7 @@ def _pending_list_files_echo(sess, run_id, query, params, q):
     else:
         text = ("文件清单(list_files)缺少入参:请说明目录路径,"
                 '或发送 {"list_files": {"input": "<目录路径>"}}')
-    sess.messages.append({"role": "user", "content": f"[系统注记] {text}"})
-    sess.msg_marks.append(len(sess.messages))
-    sess.display.append({"role": "assistant", "content": text, "step_idx": anchor})
-    q.put({"type": "token", "delta": text})
-    q.put({"type": "done"})
+    _echo_turn(sess, run_id, query, text, q)
 
 
 def _vet_params(p):
@@ -409,20 +411,14 @@ def _vet_params(p):
 
 def _type_reject_echo(sess, run_id, query, rejects, q):
     """入参类型非法登记拒绝引导:确定性文字直回(与占位不登记同纪律),
-    零信封、不走 LLM、不推进流程;注记入对话历史,防 LLM 下轮误宣称 list 可用"""
-    anchor = _turn_anchor(locate_next(run_id))
-    sess.msg_marks.append(len(sess.messages))
-    sess.display.append({"role": "user", "content": query, "step_idx": anchor})
+    零信封、不走 LLM、不推进流程;注记带原值入对话历史,
+    防 LLM 下轮误宣称 list 可用或丢失用户给过的值让用户重发"""
     lines = ["入参类型非法,未登记:"]
     for step, k, v in rejects:
-        lines.append(f"- {step_label(step)} {k}:应为字符串(一次一文件),实际为 {type(v).__name__}")
+        lines.append(f"- {step_label(step)} {k}:应为字符串(一次一文件),"
+                     f"实际 {type(v).__name__}:{json.dumps(v, ensure_ascii=False)}")
     lines.append('多文件请逐个登记,如 {"data_peek": {"input": "<文件路径>"}};登记后回复「继续」执行。')
-    text = "\n".join(lines)
-    sess.messages.append({"role": "user", "content": f"[系统注记] {text}"})
-    sess.msg_marks.append(len(sess.messages))
-    sess.display.append({"role": "assistant", "content": text, "step_idx": anchor})
-    q.put({"type": "token", "delta": text})
-    q.put({"type": "done"})
+    _echo_turn(sess, run_id, query, "\n".join(lines), q)
 
 
 def _chat_turn(sess, run_id, query, q):
