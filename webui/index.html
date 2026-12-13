@@ -793,7 +793,7 @@ function setChatEnabled(enabled) {
 }
 
 /* ============ 决策确认卡/失败卡(T5,契约 AGENT/main_agent.md「决策点结构化确认契约」) ============ */
-/* 步骤中文名映射:server STEP_CN 镜像(AGENTS.md 2.4 注册表),同源改则同改 */
+/* 步骤中文名映射:scheduler STEP_CN 镜像(AGENTS.md 2.4 注册表),同源改则同改 */
 const STEP_CN = {
   data_peek: "数据窥探", column_role_infer: "列角色推断", pre_join_clean: "拼表前清洗",
   data_join: "宽表连接", missing_single_stats: "缺失单一值统计", iv_decay_stats: "IV衰减率统计",
@@ -805,7 +805,7 @@ const STEP_CN = {
   analysis_fst_var_select: "初筛前置分析",
 };
 const stepLabel = (s) => (STEP_CN[s] || s) + "(" + s + ")";
-/* 用户命令模板入参引导:固定句+逐键说明;键与 server PARAM_TEMPLATES 同源,改则同改 */
+/* 用户命令模板入参引导:固定句+逐键说明;键与 scheduler PARAM_TEMPLATES 同源,改则同改 */
 const PARAM_GUIDE_INTRO = "将入参填入模板后发送至对话框(JSON 对象视为入参登记);各键说明:";
 const PARAM_GUIDE = {
   data_peek: ["input:必填。待窥探文件实际路径,一次一文件;多文件分别发送"],

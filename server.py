@@ -22,7 +22,9 @@ import pandas as pd
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from agents.scheduler import WORKFLOW, advance, locate_next, is_dispatch_release, bad_param_value, bad_param_type, _read_envelope, _step_done
+from agents.scheduler import (WORKFLOW, advance, locate_next, is_dispatch_release, bad_param_value,
+                              bad_param_type, _read_envelope, _step_done, step_label,
+                              PARAM_TEMPLATES, REQUIRED_PARAMS, opening_text)
 from agents.tool_runner import run_tool
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent
@@ -31,54 +33,9 @@ from tools.common.io_utils import new_run_id
 from tools.common.artifact import write_artifact
 from tools.role_precheck import derive_column_mapping, derive_join_keys, precheck as role_precheck_calc
 
-#============== 步骤中文名映射(AGENTS.md 2.4 注册表镜像,同源改则同改) ===============
-
-STEP_CN = {
-    "data_peek": "数据窥探",
-    "column_role_infer": "列角色推断",
-    "pre_join_clean": "拼表前清洗",
-    "data_join": "宽表连接",
-    "missing_single_stats": "缺失单一值统计",
-    "iv_decay_stats": "IV衰减率统计",
-    "psi_stats": "PSI统计",
-    "stat_wide_merge": "统计量宽表合并",
-    "fst_var_select": "规则初筛",
-    "correlation_cluster": "相关性聚簇",
-    "pre_model_importance": "预模型重要度",
-    "stat_wide_complete": "统计量宽表补齐",
-    "final_var_select": "指标终筛",
-    "bayes_search": "贝叶斯寻参",
-    "shap_contrib_analysis": "SHAP贡献分析",
-    "hyperparam_choose": "超参挑选",
-    "model_train_eval": "正式建模评估",
-    "model_save": "模型保存",
-    "final_report": "最终报告",
-    "analysis_fst_var_select": "初筛前置分析",  # 不入 WORKFLOW,初筛决策门控分析文件
-}
-
-
-def step_label(step):
-    """步骤指代统一「中文名(英文名)」(AGENTS 2.2),禁止编号指代"""
-    return f"{STEP_CN.get(step, step)}({step})"
-
+# 步骤命名/入参模板/必填键表/开场引导单源已下沉 agents/scheduler.py(经顶部 import 引入)
 
 _STEP_ORDER = [s["step"] for s in WORKFLOW]  # 注册表序(回退锚/作废范围推导用)
-
-# 用户命令模板注册表:仅收需要入参的步骤,键结构与 agents/preprocess_agent.py parameters 同源,改则同改
-# <占位符> 由用户填写;其余步骤无入参模板(None)
-PARAM_TEMPLATES = {
-    "data_peek": {"data_peek": {"input": "<待窥探文件路径>"}},
-    "column_role_infer": {"column_role_infer": {"data_y": "<标签文件 file_key>"}},
-    "data_join": {"data_join": {"precheck": False, "force": False}},
-}
-
-# 缺参前置门必填键表(PARAM_TEMPLATES 子集,同源改则同改),经 advance(required_params=...)
-# 在推进循环内逐执行步校验:缺键或占位/空串值即停(state=need_params),不直调工具、不落失败信封,
-# 只引导补参(AGENT/main_agent.md「缺参引导」);data_join 各键有默认值,不设门
-REQUIRED_PARAMS = {
-    "data_peek": ["input"],
-    "column_role_infer": ["data_y"],
-}
 
 
 def _turn_anchor(state):
@@ -299,11 +256,20 @@ def _get_session(run_id):
 
 @app.post("/api/runs")
 def create_run():
-    """起新 run:生成 run_id,复制 default_config.json 为 run 级 config(与 main.py 同机制)"""
+    """起新 run:生成 run_id,复制 default_config.json 为 run 级 config(与 main.py 同机制);
+    开场引导(scheduler.opening_text 单源)注入会话历史:确定性直回不经 LLM、不推进流程、零信封,
+    注入纪律与 _echo_turn 对齐(msg_marks 先记锚再入 messages);step_idx=None 不锚步骤,回退不截开场白"""
     run_id = new_run_id()
     run_cfg = ROOT / "config" / "runs" / f"{run_id}.json"
     run_cfg.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT / "config" / "default_config.json", run_cfg)
+    sess = _get_session(run_id)
+    text = opening_text(run_id)
+    sess.msg_marks.append(len(sess.messages))
+    sess.messages.append({"role": "user",
+                          "content": f"[系统注记] 新 run 已启动,开场引导已呈现给用户:\n{text}"})
+    sess.display.append({"role": "assistant", "content": text, "step_idx": None})
+    _save_session(sess)
     return {"run_id": run_id, "config": str(run_cfg.relative_to(ROOT))}
 
 

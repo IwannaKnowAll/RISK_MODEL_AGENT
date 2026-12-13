@@ -596,27 +596,31 @@ def test_early_exit_echo_keeps_user_query(client, tmp_path, stub_advance, monkey
     拒绝注记带原值;msg_marks 与 display 1:1 对齐(回退截断锚不漂移)"""
     _stub_bot(monkeypatch)
     rid = client.post("/api/runs").json()["run_id"]
+    sess = server._get_session(rid)
+    # 开场引导:create_run 注入系统注记+display 条目(step_idx=None),后续下标整体偏移 1
+    assert sess.messages[0]["content"].startswith("[系统注记] 新 run 已启动")
+    assert sess.display[0]["role"] == "assistant" and sess.display[0]["step_idx"] is None
+    assert sess.msg_marks == [0] and len(sess.display) == 1
     # 分支1:非法 list 拒绝——原话与原始 list 值都在 messages
     q = json.dumps({"data_peek": {"input": ["data/a.csv", "<文件路径>"]}})
     _chat_sse(client, rid, q)
-    sess = server._get_session(rid)
-    assert sess.messages[0]["content"] == f"[run_id={rid}] {q}"
-    assert '"data/a.csv"' in sess.messages[1]["content"] and '"<文件路径>"' in sess.messages[1]["content"]
-    assert sess.msg_marks == [0, 1] and len(sess.display) == 2
+    assert sess.messages[1]["content"] == f"[run_id={rid}] {q}"
+    assert '"data/a.csv"' in sess.messages[2]["content"] and '"<文件路径>"' in sess.messages[2]["content"]
+    assert sess.msg_marks == [0, 1, 2] and len(sess.display) == 3
     # 分支2:目录转文件清单待执行——原话入 messages
     monkeypatch.setattr(server, "parse_query",
                         lambda *a, **k: {"intent": "params", "params": {"data_peek": {"input": str(tmp_path)}}})
     q2 = f"我的数据是 {tmp_path}"
     _chat_sse(client, rid, q2)
-    assert sess.messages[2]["content"] == f"[run_id={rid}] {q2}"
-    assert "文件清单" in sess.messages[3]["content"]
-    assert sess.msg_marks == [0, 1, 2, 3] and len(sess.display) == 4
+    assert sess.messages[3]["content"] == f"[run_id={rid}] {q2}"
+    assert "文件清单" in sess.messages[4]["content"]
+    assert sess.msg_marks == [0, 1, 2, 3, 4] and len(sess.display) == 5
     # 分支3:JSON 直发文件清单——原话入 messages,结果注记保留专用前缀
     q3 = json.dumps({"list_files": {"input": str(tmp_path)}})
     _chat_sse(client, rid, q3)
-    assert sess.messages[4]["content"] == f"[run_id={rid}] {q3}"
-    assert "[系统注记] 通用工具 文件清单(list_files)" in sess.messages[5]["content"]
-    assert sess.msg_marks == [0, 1, 2, 3, 4, 5] and len(sess.display) == 6
+    assert sess.messages[5]["content"] == f"[run_id={rid}] {q3}"
+    assert "[系统注记] 通用工具 文件清单(list_files)" in sess.messages[6]["content"]
+    assert sess.msg_marks == [0, 1, 2, 3, 4, 5, 6] and len(sess.display) == 7
 
 
 def test_chat_legacy_session_list_need_params(client, tmp_path, monkeypatch):
@@ -852,9 +856,10 @@ def _mk_run_files(tmp_path, rid):
 
 
 def test_delete_plan_matches_exec(client, tmp_path):
-    """GET 预清单=POST 实删 deleted;五目录+config 零残留"""
+    """GET 预清单=POST 实删 deleted;五目录+config+会话记忆零残留
+    (create_run 即落 workspace/{rid}/session.json 开场引导,删除清单既有口径含该文件)"""
     rid = client.post("/api/runs").json()["run_id"]
-    rels = _mk_run_files(tmp_path, rid)
+    rels = _mk_run_files(tmp_path, rid) | {f"workspace/{rid}/session.json"}
     plan = client.get(f"/api/runs/{rid}/delete")
     assert plan.status_code == 200
     assert set(plan.json()["will_delete"]) == rels
