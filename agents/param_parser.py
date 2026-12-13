@@ -20,7 +20,7 @@ intent 判定:
 - 模板中 < > 包裹的是占位说明不是值,禁止当作入参抽出
 - 指代(「第一个文件」「那个目录」)仅当近期对话或文件清单中有明确所指时才解析,解析不出则留缺该键
 - 必填值抽不出就留缺,WORKFLOW 会引导补参,禁止代填
-- data_peek 的 input 须为文件路径;用户给目录时判 list_files(params.input=该目录),禁止把目录填进 input
+- data_peek 的 input 须为文件路径:单个路径字符串或文件路径 list(多文件 server 自动拆分,逐轮一文件);用户给目录时判 list_files(params.input=该目录),禁止把目录填进 input
 - intent 非 params/list_files 时 params 必须为 {}"""
 
 
