@@ -54,6 +54,7 @@ def clean(cfg, run_id):
                 raise InvalidDataError(f"月份派生源列 {src} 存在空值", "补齐日期列空值后重跑拼表前清洗(pre_join_clean)")
             df["month"] = pd.to_datetime(df[src], format="%Y%m%d").dt.strftime("%Y%m").astype(int)
             month_derived = {"from": src, "n_rows": len(df)}
+        # 单次写入:全部内存处理(改名/转 nan/ds 格式化/month 派生)完成后最终只写一次,禁止先写后派生再写
         out = out_dir / (f"{run_id}_X_Cleaned{fk}.csv" if kind == "X" else f"{run_id}_Y_Cleaned.csv")
         df.to_csv(out, index=False)
         file_summary[fk] = {"kind": kind, "rows": len(df), "out": str(out),
