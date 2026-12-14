@@ -15,7 +15,8 @@ from common.metrics import auc, ks, psi
 def rank_trials(trials, sort_rules, top_n):
     """超参评价(hyperparam_choose,口径见 AGENT/modeling_agent.md「超参评价规则」):
     每行加 status 列(overfit=true→Fail 否则 Success,无硬淘汰);
-    综合分 = Σ weight × metric 列值,降序,并列按 trial_id 升序;取前 top_n 行。
+    排序第一键 status:Success 组在前、Fail 组后置;组内综合分 = Σ weight × metric 列值降序,
+    并列按 trial_id 升序;取前 top_n 行(截断在排序后)。
     排序 metric 列缺失或任一行该列值为 null → BusinessError(退出码 2),不猜默认值。
     返回候选行 = trials 全列纯抽取 + status,不改入参"""
     for rule in sort_rules:
@@ -32,7 +33,8 @@ def rank_trials(trials, sort_rules, top_n):
         r["status"] = "Fail" if row.get("overfit") else "Success"
         composite = sum(rule["weight"] * row[rule["metric"]] for rule in sort_rules)
         rows.append((composite, r))
-    rows.sort(key=lambda t: (-t[0], t[1]["trial_id"]))  # 综合分降序,并列 trial_id 升序
+    # status 前置:Success 组在前 Fail 组后置;组内综合分降序,并列 trial_id 升序
+    rows.sort(key=lambda t: (0 if t[1]["status"] == "Success" else 1, -t[0], t[1]["trial_id"]))
     return [r for _, r in rows[:top_n]]
 
 
