@@ -2075,6 +2075,7 @@ let qrDragId = null; // 拖拽排序:当前被拖行 id
 async function loadQuickReplies() {
   const resp = await fetch("/api/quick_replies");
   qrReplies = (await resp.json()).replies;
+  renderChipRow();
   if (!$("qr-overlay").hidden) renderQrList();
 }
 async function saveQuickReplies() {
@@ -2087,6 +2088,7 @@ async function saveQuickReplies() {
     alert("快速回复保存失败:" + (err.detail || resp.status));
     return false;
   }
+  renderChipRow();
   return true;
 }
 /* 左列表:复选框固定左列(sticky 横滚不动)+文本单行;双击文本编辑 */
@@ -2126,6 +2128,23 @@ function renderQrList() {
     inner.appendChild(row);
   }
   box.appendChild(inner);
+}
+/* chip 行:按钮宽度随文本自适应;单击写入输入框直发,发送禁用(无 run/流式)时 no-op */
+function renderChipRow() {
+  const box = $("qr-chips");
+  box.innerHTML = "";
+  for (const r of qrReplies) {
+    const b = document.createElement("button");
+    b.className = "qr-chip";
+    b.textContent = r.text;
+    b.title = r.text;
+    b.addEventListener("click", () => {
+      if ($("chat-send").disabled) return;
+      setChatInput(r.text);
+      sendChat();
+    });
+    box.appendChild(b);
+  }
 }
 function openQrManage() { renderQrList(); $("qr-overlay").hidden = false; }
 /* 新建/编辑对话框:chip 实时预览;确定写存储刷新列表 */
