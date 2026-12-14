@@ -51,10 +51,12 @@ def _mk_env(tmp_path, run_id, step, results=None, status="success"):
 
 def _prefix(tmp_path, run_id, last_step):
     """落 last_step 之前(不含)全部步骤 success 信封;决策步 user_confirmed=true;
-    仅 last_step 在初筛之后时 stat_wide_merge 带 waterfall(初筛完成判定)并补 analysis 确认信封"""
+    仅 last_step 在初筛之后时 stat_wide_merge 带 waterfall(初筛完成判定)并补初筛 analysis 确认信封;
+    在终筛之后时补终筛 analysis 确认信封"""
     steps = [s["step"] for s in server.WORKFLOW]
     idx = steps.index(last_step)
     fst_idx = steps.index("fst_var_select")
+    final_idx = steps.index("final_var_select")
     for s in server.WORKFLOW[:idx]:
         res = {}
         if s["decision"] and s["step"] != "fst_var_select":
@@ -66,6 +68,8 @@ def _prefix(tmp_path, run_id, last_step):
         _mk_env(tmp_path, run_id, s["step"], res)
     if idx > fst_idx:
         _mk_env(tmp_path, run_id, "analysis_fst_var_select", {"user_confirmed": True})
+    if idx > final_idx:
+        _mk_env(tmp_path, run_id, "analysis_final_var_select", {"user_confirmed": True})
 
 
 @pytest.fixture
@@ -358,31 +362,49 @@ def test_fst_confirm_invalid_op_400(client, tmp_path, stub_advance):
 
 def _pause_final(tmp_path, rid):
     _prefix(tmp_path, rid, "final_var_select")
-    _mk_env(tmp_path, rid, "final_var_select",
-            {"selected": ["a"], "dropped": [{"feature": "b", "reason": "低IV"}], "user_confirmed": False})
+    _mk_env(tmp_path, rid, "analysis_final_var_select",
+            {"feature_stats": [{"feature": "a"}, {"feature": "b"}],
+             "llm_advice": None, "user_confirmed": False})
 
 
 def test_final_confirm_writeback(client, tmp_path, stub_advance):
-    """终筛写回:保留勾选翻转→selected/dropped 更新,user_confirmed=true"""
+    """终筛门前置特例:写回 analysis_final_var_select 信封 user_confirmed=true,
+    config screen_options.manual_drop 整体替换"""
     rid = client.post("/api/runs").json()["run_id"]
     _pause_final(tmp_path, rid)
-    dec = {"selected": ["b"], "dropped": [{"feature": "a", "reason": "用户剔除"}]}
-    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "final_var_select", "decisions": dec})
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "final_var_select", "decisions": {"manual_drop": ["b"]}})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_final_var_select.json").read_text(encoding="utf-8"))
-    assert env["results"]["selected"] == ["b"]
-    assert env["results"]["dropped"] == [{"feature": "a", "reason": "用户剔除"}]
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is True
+    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    assert cfg["screen_options"]["manual_drop"] == ["b"]
+    assert stub_advance == [rid]
 
 
-def test_final_confirm_coverage_mismatch_400(client, tmp_path, stub_advance):
-    """selected∪dropped 不等于信封全指标 → 400"""
+def test_final_confirm_empty_drop_ok(client, tmp_path, stub_advance):
+    """manual_drop 空列表=全保留,合法确认"""
     rid = client.post("/api/runs").json()["run_id"]
     _pause_final(tmp_path, rid)
-    dec = {"selected": ["a"], "dropped": []}  # 丢失指标 b
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "final_var_select", "decisions": {"manual_drop": []}})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    assert cfg["screen_options"]["manual_drop"] == []
+
+
+@pytest.mark.parametrize("dec", [{"manual_drop": ["c"]}, {"manual_drop": ["a", "a"]},
+                                 {"manual_drop": "b"}, {}])
+def test_final_confirm_invalid_manual_drop_400(client, tmp_path, stub_advance, dec):
+    """manual_drop 非列表/含非存活指标/重复 → 400,信封不写回"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _pause_final(tmp_path, rid)
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "final_var_select", "decisions": dec})
     assert resp.status_code == 400
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").read_text(encoding="utf-8"))
+    assert env["results"]["user_confirmed"] is False
 
 
 def _pause_hyper(tmp_path, rid):
@@ -433,12 +455,13 @@ def test_retry_gate(client, tmp_path, stub_advance):
     assert client.post(f"/api/runs/{rid2}/retry").status_code == 409
 
 
-def test_retry_analysis_route_envelope_name(client, tmp_path, stub_advance):
-    """初筛前置分析路由:失败信封名 analysis_fst_var_select(非 fst_var_select)"""
+@pytest.mark.parametrize("step", ["fst_var_select", "final_var_select"])
+def test_retry_analysis_route_envelope_name(client, tmp_path, stub_advance, step):
+    """初筛/终筛前置分析路由:失败信封名 analysis_{step}(非步骤本名)"""
     rid = client.post("/api/runs").json()["run_id"]
-    _prefix(tmp_path, rid, "fst_var_select")  # 无 analysis 信封 → pending 路由 analysis_agent
+    _prefix(tmp_path, rid, step)  # 无 analysis 信封 → pending 路由 analysis_agent
     assert client.post(f"/api/runs/{rid}/retry").status_code == 409
-    _mk_env(tmp_path, rid, "analysis_fst_var_select", status="error")
+    _mk_env(tmp_path, rid, f"analysis_{step}", status="error")
     resp = client.post(f"/api/runs/{rid}/retry")
     assert resp.status_code == 200
     _wait_bg(rid)
@@ -754,6 +777,21 @@ def test_rollback_fst_special(client, tmp_path):
     assert not (tmp_path / "artifacts" / rid / f"{rid}_correlation_cluster.json").exists()
     loc = server.locate_next(rid)
     assert loc["state"] == "pending" and loc["step"] == "fst_var_select"
+    assert loc["agent"] == "analysis_agent"
+
+
+def test_rollback_final_special(client, tmp_path):
+    """终筛回退:final 自身信封与 analysis_final 联删、上游保留;
+    locate 路由 analysis_agent(前置分析门)"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _prefix(tmp_path, rid, "bayes_search")  # 含 final success + analysis_final 确认
+    resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "final_var_select"})
+    assert resp.status_code == 200
+    assert not (tmp_path / "artifacts" / rid / f"{rid}_final_var_select.json").exists()
+    assert not (tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").exists()
+    assert (tmp_path / "artifacts" / rid / f"{rid}_stat_wide_complete.json").exists()
+    loc = server.locate_next(rid)
+    assert loc["state"] == "pending" and loc["step"] == "final_var_select"
     assert loc["agent"] == "analysis_agent"
 
 

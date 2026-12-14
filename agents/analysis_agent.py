@@ -6,6 +6,7 @@ from pathlib import Path
 
 from qwen_agent.tools.base import BaseTool, register_tool
 
+from agents import llm_client
 from agents.tool_runner import run_tool
 from tools.common.artifact import write_artifact
 
@@ -13,11 +14,11 @@ from tools.common.artifact import write_artifact
 
 @register_tool("analysis_agent")
 class AnalysisAgent(BaseTool):
-    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;初筛前置分析(step=fst_var_select):调 tools/fst_var_select.py --analyze 产 IV/PSI 分位分箱分析文件供用户定阈值参考;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与报告 artifact"
+    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;初筛前置分析(step=fst_var_select):调 tools/fst_var_select.py --analyze 产 IV/PSI 分位分箱分析文件供用户定阈值参考;终筛前置分析(step=final_var_select):调 tools/final_var_select.py --analyze 产存活指标统计量分析文件并调 LLM 产删除建议,协助用户终筛决策;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与报告 artifact"
     parameters = {
         "type": "object",
         "properties": {
-            "step": {"type": "string", "description": "待分析的步骤英文名,如 iv_decay_stats、model_train_eval;fst_var_select 执行初筛前置分析;final_report 执行最终报告"},
+            "step": {"type": "string", "description": "待分析的步骤英文名,如 iv_decay_stats、model_train_eval;fst_var_select 执行初筛前置分析;final_var_select 执行终筛前置分析;final_report 执行最终报告"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
         },
         "required": ["step", "run_id"],
@@ -43,11 +44,14 @@ class AnalysisAgent(BaseTool):
     def analyze(self, p):
         """读取指定步骤 artifact 与宽表,输出分析建议并落库
         {run_id}_analysis_<步骤英文名>.json,供最终报告引用;
-        step=fst_var_select 走初筛前置分析分支;step=final_report 走最终报告分支。其余待实现"""
+        step=fst_var_select 走初筛前置分析分支;step=final_var_select 走终筛前置分析分支;
+        step=final_report 走最终报告分支。其余待实现"""
         if p["step"] == "final_report":
             return self.final_report(p)
         if p["step"] == "fst_var_select":
             return self.fst_pre_analysis(p)
+        if p["step"] == "final_var_select":
+            return self.final_pre_analysis(p)
         return self._stub_return(p, "分析建议待实现", "补齐分析建议实现后再继续")
 
     def fst_pre_analysis(self, p):
@@ -57,6 +61,65 @@ class AnalysisAgent(BaseTool):
         cfg_path = p.get("config") or f"config/runs/{p['run_id']}.json"
         return run_tool("tools/fst_var_select.py", p["run_id"], "fst_var_select", cfg_path,
                         extra_args=["--analyze"])
+
+    def final_pre_analysis(self, p):
+        """终筛前置分析(口径见 AGENT/analysis_agent.md「步骤详细口径」):
+        调 tools/final_var_select.py --analyze 产 {run_id}_analysis_final_var_select.json
+        (存活指标统计量 feature_stats),再调 LLM 产删除建议写回 llm_advice
+        (AGENTS.md 3.1 例外三:数值只出自 tools/,LLM 仅产文本建议与 suggested_drop,固定标注不构成决策);
+        用户确认写回 user_confirmed=true 后,筛选 Agent 才执行终筛"""
+        run_id = p["run_id"]
+        cfg_path = p.get("config") or f"config/runs/{run_id}.json"
+        line = run_tool("tools/final_var_select.py", run_id, "final_var_select", cfg_path,
+                        extra_args=["--analyze"])
+        r = json.loads(line)
+        if r["status"] != "success":
+            return line
+        cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        if cfg.get("mock_mode"):
+            return line  # MOCK 通路:mock 已产确定性 llm_advice,不调 LLM
+        env_path = Path("artifacts") / run_id / f"{run_id}_analysis_final_var_select.json"
+        env = json.loads(env_path.read_text(encoding="utf-8"))
+        res = env["results"]
+        feats = [row["feature"] for row in res["feature_stats"]]
+        if not feats:
+            return line  # 无存活指标:llm_advice 保持 null,交决策点裁决
+        prompt = (
+            "你是风控建模指标终筛分析助手。以下统计量均由 tools/ 计算产出,"
+            "禁止你自行计算或编造任何新数值;仅基于给定统计量产出中文文本删除建议,简洁分条。\n"
+            f"初筛存活指标统计量:{json.dumps(res['feature_stats'], ensure_ascii=False)}\n"
+            '只输出 JSON 对象,含 text(中文建议文本)与 suggested_drop(建议删除的指标名数组,'
+            f"元素必须属于存活指标:{json.dumps(feats, ensure_ascii=False)})两键。不要输出任何其他文本。")
+        max_retries = int(cfg.get("max_retries", 2))
+        advice = None
+        for _ in range(max_retries + 1):
+            text = llm_client.call_llm([{"role": "user", "content": prompt}])
+            try:
+                # 容忍代码围栏等包裹:截取首个 { 到末个 } 的 JSON 对象
+                obj = json.loads(text[text.find("{"):text.rfind("}") + 1])
+                if (not isinstance(obj, dict) or not isinstance(obj.get("text"), str)
+                        or not isinstance(obj.get("suggested_drop"), list)
+                        or not set(obj["suggested_drop"]) <= set(feats)):
+                    raise ValueError("LLM 输出不符合 {text, suggested_drop⊆存活指标} 约定")
+                advice = obj
+                break
+            except (ValueError, TypeError):
+                continue
+        if advice is None:
+            # 协议 4.5:LLM 建议重试耗尽先落失败信封到 errors/ 再返回统一状态行
+            out = write_artifact(
+                run_id, "final_var_select", "agents/analysis_agent.py", params=p, status="error",
+                error={"code": "business_error",
+                       "message": "终筛前置分析 LLM 建议输出非法(重试耗尽)",
+                       "hint": "回复「重试」重新执行终筛前置分析"},
+                out_dir="errors")
+            return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
+        res["llm_advice"] = {"text": advice["text"], "suggested_drop": advice["suggested_drop"],
+                             "note": "仅参考建议，不构成决策"}
+        write_artifact(run_id, "final_var_select", env["tool"], params=env["params"],
+                       status="success", results=res, summary=env["summary"],
+                       name=f"{run_id}_analysis_final_var_select.json")
+        return line
 
     def final_report(self, p):
         """最终报告(final_report,WORKFLOW 步骤,口径见 AGENT/analysis_agent.md「步骤详细口径」):

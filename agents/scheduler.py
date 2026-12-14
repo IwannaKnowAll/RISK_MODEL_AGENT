@@ -63,20 +63,22 @@ def locate_next(run_id):
     - 全部完成 → {"state": "done"}
     - 决策步信封 success 但 results.user_confirmed=false → {"state": "paused", ...}(等用户确认写回)
     - 否则首个无 success 信封的步骤 → {"state": "pending", ...}
-    特判:规则初筛(fst_var_select)决策门在执行前——分析信封缺失 → 路由分析 Agent 产前置分析;
-    分析信封 user_confirmed=false → paused 等阈值确认;确认后才路由筛选 Agent 执行初筛"""
+    特判:规则初筛(fst_var_select)与指标终筛(final_var_select)决策门在执行前——
+    分析信封缺失 → 路由分析 Agent 产前置分析;分析信封 user_confirmed=false → paused
+    等用户确认(初筛定阈值/终筛标记删除);确认后才路由筛选 Agent 执行筛选"""
     for s in WORKFLOW:
         step = s["step"]
         if _step_done(run_id, step):
-            if s["decision"] and step != "fst_var_select":  # 初筛确认在执行前,完成后不再判暂停
+            # 初筛/终筛确认在执行前(门控在分析信封),完成后不再判暂停
+            if s["decision"] and step not in ("fst_var_select", "final_var_select"):
                 env = _read_envelope(run_id, step)
                 if not (env.get("results") or {}).get("user_confirmed", False):
                     return {"state": "paused", "step": step, "agent": s["agent"],
                             "summary": env.get("summary", {}), "results": env.get("results", {})}
             continue
-        if step == "fst_var_select":
+        if step in ("fst_var_select", "final_var_select"):
             # 前置门:分析信封仅作决策门控,不作任何步骤的数据输入依赖(AGENTS 2.4)
-            aenv = _read_envelope(run_id, "analysis_fst_var_select")
+            aenv = _read_envelope(run_id, f"analysis_{step}")
             if aenv is None:
                 return {"state": "pending", "step": step, "agent": "analysis_agent", "decision": True}
             if not (aenv.get("results") or {}).get("user_confirmed", False):
@@ -143,6 +145,7 @@ STEP_CN = {
     "model_save": "模型保存",
     "final_report": "最终报告",
     "analysis_fst_var_select": "初筛前置分析",  # 不入 WORKFLOW,初筛决策门控分析文件
+    "analysis_final_var_select": "终筛前置分析",  # 不入 WORKFLOW,终筛决策门控分析文件
 }
 
 
@@ -196,7 +199,7 @@ def advance(run_id, config=None, step_params=None, on_event=None, required_param
     缺键、值为占位/空串(bad_param_value)或类型非法(bad_param_type)即返回 state=need_params(携带 missing_params),
     不直调工具、不落失败信封(AGENT/main_agent.md「缺参引导」)
     dispatch_approved:执行前调度确认门放行标记(全步骤逐停纪律,AGENT/main_agent.md);
-    False 时待执行步一律返回 state=await_dispatch 不直调,含 fst_var_select 前置分析路由
+    False 时待执行步一律返回 state=await_dispatch 不直调,含 fst_var_select/final_var_select 前置分析路由
     rerun_step:可重入步骤英文名(如 data_peek 本轮新登记文件):即使信封已存在也强制定位该步重执行,
     调度门/缺参门照常生效;由调用方(server)在本轮新登记入参时传入"""
     # 重入定位:指定步骤强制 pending,绕过「信封存在即完成」;未指定走 locate_next

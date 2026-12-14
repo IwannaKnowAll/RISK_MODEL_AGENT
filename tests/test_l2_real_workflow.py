@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # tests/test_l2_real_workflow.py — L2 真实全链路集成测试(mock_mode=false,AGENTS.md 8.1)
 # 1000 行合成数据(固定 seed,6 个月份),真实工具执行 WORKFLOW 全部 19 步;
-# LLM 节点(列角色推断的 cust_no 语义推断、SHAP贡献分析的 LLM 调整建议)以测试桩替换,零真实网络。
-# 断言取结构性(18 步骤信封 + 1 初筛前置分析文件、信封 schema、特征数单调不增、模型/报告产物),
+# LLM 节点(列角色推断的 cust_no 语义推断、终筛前置分析的删除建议、SHAP贡献分析的 LLM 调整建议)以测试桩替换,零真实网络。
+# 断言取结构性(18 步骤信封 + 2 前置分析文件、信封 schema、特征数单调不增、模型/报告产物),
 # 不断言具体特征集合与统计数值(真实统计结果随数据分布,与 mock 版不同)。
 import json
 from pathlib import Path
@@ -51,11 +51,18 @@ def _drive(**kw):
 
 
 def test_l2_real_end_to_end(sandbox, monkeypatch):
-    """真实全链路:data_peek 逐文件 → 四决策点确认(含初筛前置分析门控) → done,18 步骤信封 + 1 分析文件 + 模型/报告文件"""
-    # LLM 测试桩:cust_no 非规范名走 pending→LLM,桩返回 test_id 角色,零真实网络
+    """真实全链路:data_peek 逐文件 → 四决策点确认(含初筛/终筛前置分析门控) → done,18 步骤信封 + 2 分析文件 + 模型/报告文件"""
+    # LLM 测试桩:cust_no 非规范名走 pending→LLM,桩返回 test_id 角色;
+    # 终筛前置分析 prompt 分流返回 {text, suggested_drop} 建议桩,零真实网络
     stub_rows = [{"file_key": fk, "column": "cust_no", "role": "test_id", "basis": "测试桩"}
                  for fk in ("synth_X1", "synth_X2", "synth_Y")]
-    monkeypatch.setattr("agents.llm_client.call_llm", lambda messages: json.dumps(stub_rows, ensure_ascii=False))
+
+    def _llm_stub(messages):
+        if "指标终筛分析助手" in messages[-1]["content"]:
+            return json.dumps({"text": "测试桩:终筛删除建议", "suggested_drop": []}, ensure_ascii=False)
+        return json.dumps(stub_rows, ensure_ascii=False)
+
+    monkeypatch.setattr("agents.llm_client.call_llm", _llm_stub)
 
     # 起 run:default_config 全量复制,mock_mode=false 真实计算;字典列名配置使 12 特征走确定性覆盖
     from tools.mocks.gen_synth_data import generate
@@ -115,16 +122,21 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     assert set(r["results"]["psi_table"]) == set(cfg["screen_analysis"]["psi_cols"])
     _confirm("analysis_fst_var_select")
 
-    # 推进至指标终筛(final_var_select)决策暂停:真实统计筛选,只断言结构性
+    # 推进至指标终筛(final_var_select)前置分析决策暂停:存活指标统计量 + 桩 LLM 建议,只断言结构性
     r = _drive()
     assert r["state"] == "paused" and r["step"] == "final_var_select"
-    selected = r["results"]["selected"]
-    assert selected and set(selected) <= FEATURES
-    _confirm("final_var_select")
+    assert r["results"]["user_confirmed"] is False
+    feats = {row["feature"] for row in r["results"]["feature_stats"]}
+    assert feats and feats <= FEATURES
+    assert r["results"]["llm_advice"] == {"text": "测试桩:终筛删除建议", "suggested_drop": [],
+                                          "note": "仅参考建议，不构成决策"}
+    _confirm("analysis_final_var_select")
 
-    # 推进至超参挑选(hyperparam_choose)决策暂停:真实寻参 6 trial,纯确定性排序
+    # 推进至超参挑选(hyperparam_choose)决策暂停:真实寻参 6 trial,纯确定性排序;终筛已执行
     r = _drive()
     assert r["state"] == "paused" and r["step"] == "hyperparam_choose"
+    selected = _read_env("final_var_select")["results"]["selected"]
+    assert selected and set(selected) <= feats
     assert r["results"]["chosen_params"] and isinstance(r["results"]["trial_id"], int)
     # SHAP贡献分析(shap_contrib_analysis):6 trials 全分析(shap_top_n 默认 20),llm_advice 由 Agent 写回固定标注
     shap = _read_env("shap_contrib_analysis")
@@ -139,11 +151,12 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     r = _drive()
     assert r["state"] == "done"
 
-    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛前置分析文件 = 19)
+    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛/终筛前置分析文件 = 20)
     files = sorted(Path("artifacts", RUN).glob(f"{RUN}_*.json"))
-    assert len(files) == 19
+    assert len(files) == 20
     assert {f.stem.removeprefix(f"{RUN}_") for f in files} == (
-        {s["step"] for s in WORKFLOW} - {"fst_var_select"} | {"analysis_fst_var_select"})
+        {s["step"] for s in WORKFLOW} - {"fst_var_select"}
+        | {"analysis_fst_var_select", "analysis_final_var_select"})
 
     # 断言 2:信封 schema 合法(协议 5.2 字段齐全,run_id/step 与文件名一致,全 success;分析文件名带 analysis_ 前缀,step 仍为步骤英文名)
     for f in files:

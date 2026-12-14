@@ -198,3 +198,176 @@ def test_cli_invalid_data(sandbox, envelope, cfg):
     assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}/{RUN}_final_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "invalid_data" and env["results"] == {}
+
+
+#============== 用户手工剔除(manual_drop,前置分析确认卡写回 config) ===============
+
+def test_manual_drop(sandbox, envelope):
+    """manual_drop=["f9"]:f9 移出 selected,reason=用户手工剔除"""
+    _setup(sandbox, envelope)
+    cfg = dict(CFG, screen_options={"drop_low_importance": False, "manual_drop": ["f9"]})
+    results, summary = final_var_select(cfg, RUN)
+    assert results["selected"] == ["f1", "f5"]
+    d = {r["feature"]: r["reason"] for r in results["dropped"]}
+    assert d["f9"] == "用户手工剔除"
+    assert summary == {"selected": 2, "dropped": 5}
+
+
+def test_manual_drop_already_dropped_noop(sandbox, envelope):
+    """manual_drop 指向已被簇内去重剔除的 f2:不重复落 dropped,清单不变"""
+    _setup(sandbox, envelope)
+    cfg = dict(CFG, screen_options={"drop_low_importance": False, "manual_drop": ["f2"]})
+    results, _ = final_var_select(cfg, RUN)
+    base, _ = final_var_select(CFG, RUN)
+    assert results == base
+
+
+def test_manual_drop_invalid(sandbox, envelope):
+    """manual_drop 非字符串列表 → invalid_param"""
+    _setup(sandbox, envelope)
+    cfg = dict(CFG, screen_options={"drop_low_importance": False, "manual_drop": "f1"})
+    with pytest.raises(BusinessError) as ei:
+        final_var_select(cfg, RUN)
+    assert ei.value.code == "invalid_param"
+
+
+#============== 终筛前置分析(--analyze) ===============
+
+FINAL_COLS = ["feature", "cluster_id", "iv_total", "gain", "gain_ratio", "rank"]
+ACFG = dict(CFG, screen_analysis={"final_cols": FINAL_COLS})
+
+
+def test_analyze_golden(sandbox, envelope):
+    """金样本前置分析:仅初筛存活 6 指标逐行抽列;llm_advice=null 待分析 Agent 写回;不执行筛选"""
+    _setup(sandbox, envelope)
+    from final_var_select import final_analysis
+    results, summary = final_analysis(ACFG, RUN)
+    assert [r["feature"] for r in results["feature_stats"]] == ["f1", "f2", "f3", "f9", "f5", "f6"]
+    assert results["feature_stats"][0] == {"feature": "f1", "cluster_id": 1.0, "iv_total": 0.5,
+                                           "gain": 100.0, "gain_ratio": 0.5, "rank": 1.0}
+    assert results["llm_advice"] is None and results["user_confirmed"] is False
+    assert summary == {"n_features": 6, "n_cols": 6}
+    env = json.loads((sandbox / "artifacts" / RUN / f"{RUN}_analysis_final_var_select.json").read_text(encoding="utf-8"))
+    assert env["step"] == "final_var_select" and env["status"] == "success"
+    assert env["params"] == {"mode": "analyze", "screen_analysis.final_cols": FINAL_COLS}
+    # 不执行筛选:宽表 kept/reason 不变,不产本步默认信封
+    wide = pd.read_csv(sandbox / STAT_PATH)
+    assert wide["kept"].tolist() == GOLDEN["kept"].tolist()
+    assert not (sandbox / "artifacts" / RUN / f"{RUN}_final_var_select.json").exists()
+
+
+def test_analyze_null_to_none(sandbox, envelope):
+    """存活指标统计量 NaN → 信封 null(JSON 合法)"""
+    wide = GOLDEN.copy()
+    wide.loc[wide["feature"] == "f5", "gain_ratio"] = np.nan
+    _setup(sandbox, envelope, wide=wide)
+    from final_var_select import final_analysis
+    results, _ = final_analysis(ACFG, RUN)
+    row = next(r for r in results["feature_stats"] if r["feature"] == "f5")
+    assert row["gain_ratio"] is None
+
+
+def test_analyze_missing_final_cols(sandbox, envelope):
+    """config 缺 screen_analysis.final_cols → missing_param"""
+    _setup(sandbox, envelope)
+    from final_var_select import final_analysis
+    with pytest.raises(BusinessError) as ei:
+        final_analysis(CFG, RUN)
+    assert ei.value.code == "missing_param"
+
+
+def test_analyze_invalid_final_cols(sandbox, envelope):
+    """final_cols 非列表 → invalid_param"""
+    _setup(sandbox, envelope)
+    from final_var_select import final_analysis
+    cfg = dict(CFG, screen_analysis={"final_cols": "feature"})
+    with pytest.raises(BusinessError) as ei:
+        final_analysis(cfg, RUN)
+    assert ei.value.code == "invalid_param"
+
+
+def test_analyze_column_missing(sandbox, envelope):
+    """final_cols 含宽表不存在列 → invalid_data"""
+    _setup(sandbox, envelope)
+    from final_var_select import final_analysis
+    cfg = dict(CFG, screen_analysis={"final_cols": ["feature", "no_such_col"]})
+    with pytest.raises(InvalidDataError, match="no_such_col"):
+        final_analysis(cfg, RUN)
+
+
+def test_analyze_complete_columns_missing(sandbox, envelope):
+    """缺补齐列(补齐未跑)→ invalid_data"""
+    _setup(sandbox, envelope, wide=GOLDEN.drop(columns=["cluster_id"]))
+    from final_var_select import final_analysis
+    with pytest.raises(InvalidDataError, match="补齐"):
+        final_analysis(ACFG, RUN)
+
+
+def _cli_analyze(cfg_path, sandbox):
+    return subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "final_var_select.py"), "--config", cfg_path,
+         "--run-id", RUN, "--analyze"],
+        cwd=sandbox, capture_output=True, text=True, timeout=30)
+
+
+def test_cli_analyze_success(sandbox, envelope, cfg):
+    """CLI --analyze:exit 0,状态行 out 指向分析文件,不产本步默认信封"""
+    _setup(sandbox, envelope)
+    r = _cli_analyze(cfg(**ACFG), sandbox)
+    assert r.returncode == 0
+    s = json.loads(r.stdout.strip())
+    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_analysis_final_var_select.json"
+    assert s["summary"] == {"n_features": 6, "n_cols": 6}
+    assert not (sandbox / "artifacts" / RUN / f"{RUN}_final_var_select.json").exists()
+
+
+def test_cli_analyze_missing_param(sandbox, envelope, cfg):
+    """CLI --analyze 缺 final_cols:exit 2,失败信封落 errors/,code=missing_param"""
+    _setup(sandbox, envelope)
+    r = _cli_analyze(cfg(**CFG), sandbox)
+    assert r.returncode == 2
+    s = json.loads(r.stdout.strip())
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_final_var_select.json"
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["error"]["code"] == "missing_param"
+
+
+#============== MOCK 镜像与分析 Agent mock 通路 ===============
+
+def test_mock_analyze_golden(sandbox, envelope):
+    """MOCK 前置分析:抽列口径与真实一致;llm_advice 确定性占位(建议剔除宽表末位存活指标 f6)"""
+    _setup(sandbox, envelope)
+    from mocks.final_var_select import final_analysis as mock_analysis
+    results, summary = mock_analysis(ACFG, RUN)
+    assert [r["feature"] for r in results["feature_stats"]] == ["f1", "f2", "f3", "f9", "f5", "f6"]
+    assert results["llm_advice"]["suggested_drop"] == ["f6"]
+    assert results["llm_advice"]["note"] == "仅参考建议，不构成决策"
+    assert results["user_confirmed"] is False
+    assert summary == {"n_features": 6, "n_cols": 6}
+    env = json.loads((sandbox / "artifacts" / RUN / f"{RUN}_analysis_final_var_select.json").read_text(encoding="utf-8"))
+    assert env["tool"] == "tools/mocks/final_var_select.py"
+
+
+def test_mock_manual_drop(sandbox, envelope):
+    """MOCK 终筛 manual_drop:f9 移出 selected,reason=用户手工剔除"""
+    _setup(sandbox, envelope)
+    from mocks.final_var_select import final_var_select as mock_select
+    cfg = dict(CFG, screen_options={"drop_low_importance": False, "manual_drop": ["f9"]})
+    results, _ = mock_select(cfg, RUN)
+    assert results["selected"] == ["f1", "f5"]
+    d = {r["feature"]: r["reason"] for r in results["dropped"]}
+    assert d["f9"] == "用户手工剔除"
+
+
+def test_agent_final_pre_analysis_mock(sandbox, envelope, cfg):
+    """分析 Agent step=final_var_select mock 通路:run_tool 路由 mock,不调 LLM,状态行 out 指向分析文件"""
+    _setup(sandbox, envelope)
+    cfg(mock_mode=True, **ACFG)
+    from agents.analysis_agent import AnalysisAgent
+    line = AnalysisAgent().call(json.dumps({"step": "final_var_select", "run_id": RUN}))
+    r = json.loads(line)
+    assert r["status"] == "success" and r["exit_code"] == 0
+    assert r["out"] == f"artifacts/{RUN}/{RUN}_analysis_final_var_select.json"
+    env = json.loads((sandbox / r["out"]).read_text(encoding="utf-8"))
+    assert env["results"]["llm_advice"]["suggested_drop"] == ["f6"]
+    assert env["results"]["user_confirmed"] is False

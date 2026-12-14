@@ -2,7 +2,7 @@
 # tests/test_l2_workflow.py — L2 流程集成测试(AGENTS.md 8.1):全链路 Mock 闭环端到端
 # 1000 行合成数据(固定 seed,6 个月份,split_col 可切 base_data/test_data),
 # 执行 WORKFLOW 全部步骤:断言 artifact 全生成(命名注册表)、信封 schema 合法、特征数单调不增、
-# 四决策点(含初筛前置分析门控)paused→模拟确认→推进,最终 done。测试只用合成数据(8.2),全落 pytest 临时沙箱
+# 四决策点(含初筛/终筛前置分析门控)paused→模拟确认→推进,最终 done。测试只用合成数据(8.2),全落 pytest 临时沙箱
 import json
 from pathlib import Path
 
@@ -48,7 +48,7 @@ def _drive(**kw):
 
 
 def test_l2_mock_end_to_end(sandbox):
-    """全链路 Mock 闭环:data_peek 逐文件 → 四决策点确认 → done,18 步骤信封 + 1 分析文件 + 模型文件"""
+    """全链路 Mock 闭环:data_peek 逐文件 → 四决策点确认 → done,18 步骤信封 + 2 分析文件 + 模型文件"""
     # 起 run:default_config 全量复制 + mock_mode 开关 + 合成数据登记
     from tools.mocks.gen_synth_data import generate
     paths = generate()
@@ -89,16 +89,23 @@ def test_l2_mock_end_to_end(sandbox):
     assert set(r["results"]["psi_table"]) == set(cfg["screen_analysis"]["psi_cols"])
     _confirm("analysis_fst_var_select")
 
-    # 推进至指标终筛(final_var_select)决策暂停:初筛存活 11,簇内去重后保留 10
+    # 推进至指标终筛(final_var_select)前置分析决策暂停:初筛存活 11 指标统计量 + mock 确定性 LLM 建议
     r = _drive()
     assert r["state"] == "paused" and r["step"] == "final_var_select"
-    assert set(r["results"]["selected"]) == {"f0_01", "f0_02", "f0_04", "noise_01", "noise_02",
-                                             "noise_03", "noise_04", "score_01", "score_02", "score_03"}
-    _confirm("final_var_select")
+    assert r["results"]["user_confirmed"] is False
+    feats = {row["feature"] for row in r["results"]["feature_stats"]}
+    assert len(feats) == 11  # 初筛存活 11(簇内去重前)
+    advice = r["results"]["llm_advice"]
+    assert advice["note"] == "仅参考建议，不构成决策" and set(advice["suggested_drop"]) <= feats
+    _confirm("analysis_final_var_select")
 
-    # 推进至超参挑选(hyperparam_choose)决策暂停
+    # 推进至超参挑选(hyperparam_choose)决策暂停:终筛已执行,簇内去重后保留 10
     r = _drive()
     assert r["state"] == "paused" and r["step"] == "hyperparam_choose"
+    selected = _read_env("final_var_select")["results"]["selected"]
+    assert set(selected) == {"f0_01", "f0_02", "f0_04", "noise_01", "noise_02",
+                             "noise_03", "noise_04", "score_01", "score_02", "score_03"}
+    assert set(selected) <= feats
     assert r["results"]["chosen_params"] and isinstance(r["results"]["trial_id"], int)
     _confirm("hyperparam_choose")
 
@@ -106,11 +113,12 @@ def test_l2_mock_end_to_end(sandbox):
     r = _drive()
     assert r["state"] == "done"
 
-    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛前置分析文件 = 19)
+    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛/终筛前置分析文件 = 20)
     files = sorted(Path("artifacts", RUN).glob(f"{RUN}_*.json"))
-    assert len(files) == 19
+    assert len(files) == 20
     assert {f.stem.removeprefix(f"{RUN}_") for f in files} == (
-        {s["step"] for s in WORKFLOW} - {"fst_var_select"} | {"analysis_fst_var_select"})
+        {s["step"] for s in WORKFLOW} - {"fst_var_select"}
+        | {"analysis_fst_var_select", "analysis_final_var_select"})
 
     # 断言 2:信封 schema 合法(协议 5.2 字段齐全,run_id/step 与文件名一致,全 success;分析文件名带 analysis_ 前缀,step 仍为步骤英文名)
     for f in files:

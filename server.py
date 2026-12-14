@@ -83,15 +83,24 @@ def _read_error_envelope(run_id, step):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _err_step(loc):
+    """失败信封步名单源:初筛/终筛前置分析路由(agent=analysis_agent 且步为两筛选步)
+    用 analysis_{step},其余用步骤本名(final_report 虽属分析 Agent 仍用本名)"""
+    cur = loc.get("step")
+    if loc.get("agent") == "analysis_agent" and cur in ("fst_var_select", "final_var_select"):
+        return f"analysis_{cur}"
+    return cur
+
+
 def _run_status(run_id):
     """run 状态判定(与 locate_next 四态对齐,优先序:done→paused→失败→进行中)。
-    失败判定:pending 且当前步骤失败信封存在;初筛前置分析路由时信封名用 analysis_fst_var_select"""
+    失败判定:pending 且当前步骤失败信封存在;前置分析路由时信封名用 analysis_{step}(_err_step)"""
     loc = locate_next(run_id)
     state = loc["state"]
     if state == "done":
         return {"state": state, "status": "完成", "current_step": "final_report"}
     cur = loc["step"]
-    err_step = "analysis_fst_var_select" if loc.get("agent") == "analysis_agent" else cur
+    err_step = _err_step(loc)
     if state == "paused":
         status = "待确认"
     elif _read_error_envelope(run_id, err_step) is not None:
@@ -125,8 +134,9 @@ def list_runs():
 @app.get("/api/runs/{run_id}/steps")
 def run_steps(run_id: str):
     """单 run 步骤级信封浏览:注册表序 19 步,信封全字段透传;
-    规则初筛(fst_var_select)特例:完成判定=stat_wide_merge 信封 results.waterfall,
-    决策门=analysis_fst_var_select 信封 user_confirmed(与 locate_next 同口径)"""
+    规则初筛(fst_var_select)特例:完成判定=stat_wide_merge 信封 results.waterfall;
+    初筛/终筛决策门=analysis_{step} 信封 user_confirmed(与 locate_next 同口径),
+    终筛自身信封(final_var_select)保留透传"""
     _check_run_id(run_id)
     steps = []
     for s in WORKFLOW:
@@ -141,11 +151,11 @@ def run_steps(run_id: str):
             "error_envelope": _read_error_envelope(run_id, step),
             "param_template": PARAM_TEMPLATES.get(step),
         }
-        if step == "fst_var_select":
-            # 无自身信封:waterfall 在统计量宽表合并(stat_wide_merge)信封,门控在分析信封
-            aenv = _read_envelope(run_id, "analysis_fst_var_select")
+        if step in ("fst_var_select", "final_var_select"):
+            # 门控在分析信封(初筛无自身信封,waterfall 在 stat_wide_merge;终筛自身信封保留)
+            aenv = _read_envelope(run_id, f"analysis_{step}")
             item["analysis_envelope"] = aenv
-            item["error_envelope"] = _read_error_envelope(run_id, "analysis_fst_var_select")
+            item["error_envelope"] = _read_error_envelope(run_id, f"analysis_{step}")
             item["user_confirmed"] = bool(aenv and (aenv.get("results") or {}).get("user_confirmed", False))
         elif s["decision"]:
             env = item["envelope"]
@@ -520,8 +530,7 @@ def _chat_turn(sess, run_id, query, q):
         # 协议 4.5/5.3:未知异常先落失败信封 errors/ 再回 error 事件;
         # 信封步名与 _run_status 同口径(初筛路由用分析信封名);run 已完成无当前步时锚定末步
         loc = locate_next(run_id)
-        err_step = ("analysis_fst_var_select" if loc.get("agent") == "analysis_agent"
-                    else loc.get("step")) or _STEP_ORDER[-1]
+        err_step = _err_step(loc) or _STEP_ORDER[-1]
         out = write_artifact(run_id, err_step, "server.py", params={"query": query}, status="error",
                              error={"code": "unknown_error", "message": str(e),
                                     "hint": f"检查入参与环境后重试{step_label(err_step)}"},
@@ -721,24 +730,20 @@ def _confirm_fst_var_select(run_id, decisions, cfg):
 
 
 def _confirm_final_var_select(run_id, decisions, cfg):
-    """指标终筛(final_var_select):selected∪dropped 须等于信封全指标且不重复"""
-    env = _read_envelope(run_id, "final_var_select")
-    res = env["results"]
-    universe = set(res["selected"]) | {d["feature"] for d in res["dropped"]}
-    selected = decisions.get("selected")
-    dropped = decisions.get("dropped")
-    if not isinstance(selected, list) or not isinstance(dropped, list):
-        _bad_param("selected/dropped 须为列表")
-    for d in dropped:
-        if not isinstance(d, dict) or "feature" not in d or "reason" not in d:
-            _bad_param("dropped 行须含 feature/reason")
-        if not isinstance(d["reason"], str) or not d["reason"]:
-            _bad_param("dropped.reason 须为非空字符串")
-    feats = list(selected) + [d["feature"] for d in dropped]
-    if len(feats) != len(set(feats)) or set(feats) != universe:
-        _bad_param("selected∪dropped 须等于信封全指标且不重复")
-    res.update(selected=selected, dropped=dropped, user_confirmed=True)
-    _write_envelope(run_id, "final_var_select", env)
+    """指标终筛(final_var_select)门前置特例:decisions.manual_drop 为字符串列表、
+    不重复且⊆分析信封 feature_stats 指标集(允许空列表=全保留);
+    写回 analysis_final_var_select 信封 user_confirmed=true,
+    config screen_options.manual_drop 整体替换"""
+    drops = decisions.get("manual_drop")
+    if not isinstance(drops, list) or any(not isinstance(f, str) or not f for f in drops):
+        _bad_param("manual_drop 须为字符串列表")
+    env = _read_envelope(run_id, "analysis_final_var_select")
+    feats = {row["feature"] for row in env["results"]["feature_stats"]}
+    if len(drops) != len(set(drops)) or not set(drops) <= feats:
+        _bad_param("manual_drop 须不重复且属于分析信封存活指标")
+    env["results"]["user_confirmed"] = True
+    cfg["screen_options"]["manual_drop"] = drops
+    _write_envelope(run_id, "analysis_final_var_select", env)
 
 
 def _confirm_hyperparam_choose(run_id, decisions, cfg):
@@ -840,13 +845,13 @@ def role_precheck(run_id: str, decisions: dict = Body(..., embed=True)):
 @app.post("/api/runs/{run_id}/retry")
 def retry(run_id: str):
     """失败重试(用户触发):门控 locate_next=pending 且当前步失败信封存在,否则 409;
-    初筛前置分析路由时信封名用 analysis_fst_var_select;tool_missing/invalid_data 不自动重试"""
+    前置分析路由时信封名用 analysis_{step}(_err_step);tool_missing/invalid_data 不自动重试"""
     _check_run_id(run_id)
     _load_run_config(run_id)
     loc = locate_next(run_id)
     if loc["state"] != "pending":
         raise HTTPException(status_code=409, detail=f"当前定位 {loc['state']},仅 pending 且失败可重试")
-    err_step = "analysis_fst_var_select" if loc.get("agent") == "analysis_agent" else loc["step"]
+    err_step = _err_step(loc)
     if _read_error_envelope(run_id, err_step) is None:
         raise HTTPException(status_code=409, detail=f"当前步骤无失败信封:{step_label(err_step)},无需重试")
     sess = _get_session(run_id)
@@ -860,13 +865,15 @@ def retry(run_id: str):
 #============== 对话回退(T6,步骤断点级;信封即事实源,scheduler 凭 locate_next 自然重定位) ===============
 
 def _rollback_plan(run_id, step):
-    """作废范围:目标步及下游 artifacts+errors 信封;目标≤初筛时 analysis 信封联删;
+    """作废范围:目标步及下游 artifacts+errors 信封;目标≤初筛/终筛时对应 analysis 信封联删;
     目标=初筛时 stat_wide_merge 信封本体保留、仅删 results.waterfall 键(完成判定键)。
     csv 派生列与数据文件不清理(重跑时工具覆写)"""
     i = _STEP_ORDER.index(step)
     fst_i = _STEP_ORDER.index("fst_var_select")
+    final_i = _STEP_ORDER.index("final_var_select")
     will_delete, will_modify = [], []
-    targets = _STEP_ORDER[i:] + (["analysis_fst_var_select"] if i <= fst_i else [])
+    targets = (_STEP_ORDER[i:] + (["analysis_fst_var_select"] if i <= fst_i else [])
+               + (["analysis_final_var_select"] if i <= final_i else []))
     for s in targets:
         for d in ("artifacts", "errors"):
             p = ROOT / d / run_id / f"{run_id}_{s}.json"

@@ -58,6 +58,38 @@ def test_fst_var_select_special_case(envelope):
     assert loc["state"] == "pending" and loc["step"] == "correlation_cluster"
 
 
+def _fill_to_final(envelope):
+    """预置信封至统计量宽表补齐(stat_wide_complete)完成,终筛待执行"""
+    for step in ("data_peek", "column_role_infer", "pre_join_clean", "data_join",
+                 "missing_single_stats", "iv_decay_stats", "psi_stats"):
+        res = {"user_confirmed": True}
+        if step == "data_join":
+            res["phase"] = "joined"
+        envelope(step, res)
+    envelope("stat_wide_merge", {"waterfall": []})  # waterfall 存在 → 初筛已完成
+    envelope("correlation_cluster")
+    envelope("pre_model_importance")
+    envelope("stat_wide_complete")
+
+
+def test_final_var_select_pre_gate(envelope):
+    """指标终筛(final_var_select)前置门:分析信封缺失 → 路由分析 Agent;
+    user_confirmed=false → paused;true → 路由筛选 Agent;
+    执行后工具信封 user_confirmed 恒 False 也不再判暂停(门控在分析信封)"""
+    _fill_to_final(envelope)
+    loc = locate_next(RUN)
+    assert loc["state"] == "pending" and loc["step"] == "final_var_select" and loc["agent"] == "analysis_agent"
+    envelope("analysis_final_var_select", {"user_confirmed": False})
+    loc = locate_next(RUN)
+    assert loc["state"] == "paused" and loc["step"] == "final_var_select"
+    envelope("analysis_final_var_select", {"user_confirmed": True})
+    loc = locate_next(RUN)
+    assert loc["state"] == "pending" and loc["step"] == "final_var_select" and loc["agent"] == "screen_agent"
+    envelope("final_var_select", {"user_confirmed": False})
+    loc = locate_next(RUN)
+    assert loc["state"] == "pending" and loc["step"] == "bayes_search"
+
+
 def test_data_join_precheck_pending_not_done(envelope):
     """data_join 特判:precheck_pending 信封不算完成(仍定位 data_join),joined 才算完成"""
     envelope("data_peek")
@@ -152,6 +184,18 @@ def test_dispatch_gate_fst_route(envelope, cfg):
     assert r["state"] == "await_dispatch" and r["step"] == "fst_var_select" and r["executed"] == []
     r = advance(RUN, dispatch_approved=True)
     assert r["state"] == "stopped" and r["step"] == "fst_var_select"
+
+
+def test_dispatch_gate_final_route(envelope, cfg):
+    """final_var_select 前置分析路由同受全步骤调度门:未放行 → await_dispatch;
+    放行后执行终筛(无真实数据业务失败,证明门已放行)"""
+    cfg()
+    _fill_to_final(envelope)
+    envelope("analysis_final_var_select", {"user_confirmed": True})
+    r = advance(RUN)
+    assert r["state"] == "await_dispatch" and r["step"] == "final_var_select" and r["executed"] == []
+    r = advance(RUN, dispatch_approved=True)
+    assert r["state"] == "stopped" and r["step"] == "final_var_select"
 
 
 def _write_csv(sandbox, name, text="a,b\n1,2\n3,4\n"):

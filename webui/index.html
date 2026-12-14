@@ -1270,37 +1270,59 @@ async function renderFstCard(results) {
   });
 }
 
-/* 指标终筛:selected∪dropped 全指标保留勾选 + 剔除原因编辑 */
+/* 指标终筛前置分析确认卡(镜像初筛):feature_stats 统计量表 + 勾选标记删除(manual_drop)
+   + LLM 建议块(【复制】一键勾选 suggested_drop);确认后写回分析信封与 config,再执行终筛 */
 function renderFinalCard(results) {
-  const card = cardShell("final_var_select", "决策确认 " + stepLabel("final_var_select"));
-  const items = [
-    ...(results.selected || []).map((f) => ({ feature: f, kept: true, reason: "" })),
-    ...(results.dropped || []).map((d) => ({ feature: d.feature, kept: false, reason: d.reason })),
-  ];
-  const tbody = ccTable(card, ["保留", "指标", "剔除原因"]);
+  const card = cardShell("final_var_select", "删除确认 " + stepLabel("final_var_select"));
+  const rows = results.feature_stats || [];
+  const cols = rows.length ? Object.keys(rows[0]) : ["feature"];
+  const tbody = ccTable(card, ["标记删除", ...cols]);
   const trs = [];
-  for (const it of items) {
+  for (const r of rows) {
     const tr = document.createElement("tr");
     const chk = document.createElement("input");
     chk.type = "checkbox";
-    chk.checked = it.kept;
-    const reasonInp = inp("text", it.reason);
-    const sync = () => { reasonInp.disabled = chk.checked; };
-    chk.addEventListener("change", sync);
-    sync();
-    const tdF = document.createElement("td");
-    tdF.textContent = it.feature;
-    tr.append(tdOf(chk), tdF, tdOf(reasonInp));
+    tr.appendChild(tdOf(chk));
+    for (const c of cols) {
+      const td = document.createElement("td");
+      td.textContent = r[c] === null || r[c] === undefined ? "" : String(r[c]);
+      tr.appendChild(td);
+    }
     tbody.appendChild(tr);
-    trs.push({ it, chk, reasonInp });
+    trs.push({ feature: r.feature, chk });
+  }
+  if (!rows.length) {
+    const d = document.createElement("div");
+    d.className = "cc-hint";
+    d.textContent = "无存活指标:确认将写回空删除清单";
+    card.appendChild(d);
+  }
+  const advice = results.llm_advice;
+  if (advice && advice.text) {
+    const det = document.createElement("details");
+    det.className = "cc-ref";
+    det.open = true;
+    const sum = document.createElement("summary");
+    sum.textContent = "LLM 删除建议(" + (advice.note || "仅参考建议，不构成决策") + ")";
+    det.appendChild(sum);
+    const txt = document.createElement("div");
+    txt.className = "cc-hint";
+    txt.style.whiteSpace = "pre-wrap";
+    txt.textContent = advice.text;
+    det.appendChild(txt);
+    const copyBtn = document.createElement("button");
+    copyBtn.textContent = "复制";
+    copyBtn.title = "一键勾选 LLM 建议删除的指标";
+    copyBtn.addEventListener("click", () => {
+      const sug = new Set(advice.suggested_drop || []);
+      for (const t of trs) t.chk.checked = sug.has(t.feature);
+    });
+    det.appendChild(copyBtn);
+    card.appendChild(det);
   }
   ccSubmit(card, "确认终筛", () => {
-    const selected = [], dropped = [];
-    for (const t of trs) {
-      if (t.chk.checked) selected.push(t.it.feature);
-      else dropped.push({ feature: t.it.feature, reason: t.reasonInp.value });
-    }
-    submitConfirm("final_var_select", { selected, dropped }, card);
+    const manual_drop = trs.filter((t) => t.chk.checked).map((t) => t.feature);
+    submitConfirm("final_var_select", { manual_drop }, card);
   });
 }
 
@@ -1720,7 +1742,7 @@ async function switchRun(runId) {
   const st = await (await fetch("/api/runs/" + runId + "/steps")).json();
   if (st.locate.state === "paused") {
     const s = st.steps.find((x) => x.step === st.locate.step);
-    const results = st.locate.step === "fst_var_select"
+    const results = (st.locate.step === "fst_var_select" || st.locate.step === "final_var_select")
       ? ((s || {}).analysis_envelope || {}).results : ((s || {}).envelope || {}).results;
     renderConfirmCard(st.locate.step, results || {});
   } else if (st.locate.state === "pending") {
@@ -1862,10 +1884,11 @@ const STATE_META = {
   todo:           { label: "未执行",     fill: "#f5f5f5", stroke: "#bbbbbb" },
 };
 /* 节点状态仅由信封字段推导,与 locate_next 同口径。优先序:已完成/待确认→失败→断点→未执行;
-   规则初筛(fst_var_select)特例:完成=统计量宽表合并(stat_wide_merge)信封 results.waterfall(s.done),
-   分析信封缺失→待分析,分析信封 user_confirmed=false→待确认 */
+   两筛选步(fst_var_select/final_var_select)特例:决策门在执行前,
+   分析信封缺失→待分析,分析信封 user_confirmed=false→待确认;
+   初筛完成=统计量宽表合并(stat_wide_merge)信封 results.waterfall(s.done) */
 function stepState(s, locate) {
-  if (s.step === "fst_var_select") {
+  if (s.step === "fst_var_select" || s.step === "final_var_select") {
     if (s.done) return "done";
     if (!s.analysis_envelope) return "await_analysis";
     if (!s.user_confirmed) return "paused";
@@ -1991,10 +2014,10 @@ function stepArtifacts(rid, s, files) {
   const out = [];
   const add = (p) => { if (files.has(p) && !out.includes(p)) out.push(p); };
   if (s.envelope) add("artifacts/" + rid + "/" + rid + "_" + s.step + ".json");
-  const errStep = s.step === "fst_var_select" ? "analysis_fst_var_select" : s.step;
-  if (s.error_envelope) add("errors/" + rid + "/" + rid + "_" + errStep + ".json");
-  if (s.step === "fst_var_select" && s.analysis_envelope)
-    add("artifacts/" + rid + "/" + rid + "_analysis_fst_var_select.json");
+  const preStep = (s.step === "fst_var_select" || s.step === "final_var_select") ? "analysis_" + s.step : s.step;
+  if (s.error_envelope) add("errors/" + rid + "/" + rid + "_" + preStep + ".json");
+  if (preStep !== s.step && s.analysis_envelope)
+    add("artifacts/" + rid + "/" + rid + "_" + preStep + ".json");
   const fixed = {
     pre_join_clean: ["data/" + rid + "_Y_Cleaned.csv"],
     data_join: ["data/" + rid + "_joined.csv"],
@@ -2033,13 +2056,20 @@ function stepDetailItem(rid, s, locate, files) {
     d.textContent = text;
     return d;
   };
-  if (s.step === "fst_var_select") {
-    det.appendChild(note("无自身信封:完成判定=统计量宽表合并(stat_wide_merge)信封 results.waterfall;决策门=初筛前置分析(analysis_fst_var_select)信封 user_confirmed"));
+  if (s.step === "fst_var_select" || s.step === "final_var_select") {
+    const isFst = s.step === "fst_var_select";
+    det.appendChild(note(isFst
+      ? "无自身信封:完成判定=统计量宽表合并(stat_wide_merge)信封 results.waterfall;决策门=初筛前置分析(analysis_fst_var_select)信封 user_confirmed"
+      : "决策门=终筛前置分析(analysis_final_var_select)信封 user_confirmed;自身信封(final_var_select)保留透传"));
     if (s.analysis_envelope) {
-      det.appendChild(sub("初筛前置分析(analysis_fst_var_select)信封 · user_confirmed: " + s.user_confirmed));
+      det.appendChild(sub((isFst ? "初筛" : "终筛") + "前置分析(analysis_" + s.step + ")信封 · user_confirmed: " + s.user_confirmed));
       det.appendChild(envFields(s.analysis_envelope));
     } else {
       det.appendChild(note("分析信封缺失(待分析)"));
+    }
+    if (!isFst && s.envelope) {
+      det.appendChild(sub("自身信封(final_var_select)"));
+      det.appendChild(envFields(s.envelope));
     }
   } else if (s.envelope) {
     det.appendChild(envFields(s.envelope));

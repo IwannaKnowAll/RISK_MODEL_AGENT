@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # tests/stress_run.py — 链路压测独立脚本(pytest 不收集,文件名非 test_ 前缀)
 # 用法:python tests/stress_run.py [--rows 200000] [--seed 42] [--n-trials 20]
-# 真实全 18 步(mock_mode=false),逐步计时 + 峰值内存,结果打印 Markdown 表供登记 确定性节点list.md;
+# 真实全 19 步(mock_mode=false),逐步计时 + 峰值内存,结果打印 Markdown 表供登记 确定性节点list.md;
 # 全程落临时沙箱目录,成功即清理,不留 .log。LLM 节点以桩替换,零真实网络。
 import argparse
 import json
@@ -57,10 +57,16 @@ def main():
     os.chdir(workdir)
     (Path("config") / "runs").mkdir(parents=True)
 
-    # LLM 桩:cust_no → test_id,零真实网络
+    # LLM 桩:cust_no → test_id;终筛前置分析 prompt 分流返回 {text, suggested_drop} 建议桩,零真实网络
     stub = json.dumps([{"file_key": fk, "column": "cust_no", "role": "test_id", "basis": "压测桩"}
                        for fk in ("synth_X1", "synth_X2", "synth_Y")], ensure_ascii=False)
-    llm_client.call_llm = lambda messages: stub
+
+    def _llm_stub(messages):
+        if "指标终筛分析助手" in messages[-1]["content"]:
+            return json.dumps({"text": "压测桩:终筛删除建议", "suggested_drop": []}, ensure_ascii=False)
+        return stub
+
+    llm_client.call_llm = _llm_stub
 
     from tools.mocks.gen_synth_data import generate
     t0 = time.perf_counter()
@@ -102,9 +108,9 @@ def main():
                     column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
                     x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
                 Path(cfg_rel).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-            elif step == "fst_var_select":
-                # 初筛决策门在执行前:确认写回前置分析信封(口径同 tests/test_l2_real_workflow.py)
-                _confirm(run_id, "analysis_fst_var_select")
+            elif step in ("fst_var_select", "final_var_select"):
+                # 初筛/终筛决策门在执行前:确认写回前置分析信封(口径同 tests/test_l2_real_workflow.py)
+                _confirm(run_id, f"analysis_{step}")
             else:
                 _confirm(run_id, step)
             continue
@@ -118,15 +124,16 @@ def main():
         if st["status"] != "success":
             print(json.dumps({"failed_step": step, "status": st, "workdir": workdir}, ensure_ascii=False))
             sys.exit(1)
-        label = ("analysis_fst_var_select"
-                 if loc["agent"] == "analysis_agent" and step == "fst_var_select" else step)
+        label = (f"analysis_{step}"
+                 if loc["agent"] == "analysis_agent" and step in ("fst_var_select", "final_var_select") else step)
         timings.append((label, sec, _peak_mb()))
 
-    # 验收断言:17 步骤信封 + 1 初筛前置分析文件全 success、模型/报告产物存在
+    # 验收断言:18 步骤信封 + 2 前置分析文件全 success、模型/报告产物存在
     files = sorted(Path("artifacts", run_id).glob(f"{run_id}_*.json"))
-    assert len(files) == 18, f"artifact 数 {len(files)} != 18"
+    assert len(files) == 20, f"artifact 数 {len(files)} != 20"
     assert {f.stem.removeprefix(f"{run_id}_") for f in files} == (
-        {s["step"] for s in WORKFLOW} - {"fst_var_select"} | {"analysis_fst_var_select"})
+        {s["step"] for s in WORKFLOW} - {"fst_var_select"}
+        | {"analysis_fst_var_select", "analysis_final_var_select"})
     for f in files:
         assert json.loads(f.read_text(encoding="utf-8"))["status"] == "success"
     assert (Path("models") / f"{run_id}_model.txt").exists()
