@@ -973,6 +973,19 @@ def _display_end(sess, index):
                  if sess.display[k]["role"] == "user"), len(sess.display))
 
 
+@app.get("/api/runs/{run_id}/messages/{index}/delete_preview")
+def delete_preview(run_id: str, index: int):
+    """删除预清单(只读):成对范围条数+逐条角色/内容摘要;范围口径与 DELETE 同源(_display_end)"""
+    _check_run_id(run_id)
+    sess = _get_session(run_id)
+    _check_user_index(sess, index)
+    end = _display_end(sess, index)
+    items = [{"role": d["role"],
+              "summary": d["content"][:60] + ("…" if len(d["content"]) > 60 else "")}
+             for d in sess.display[index:end]]
+    return {"run_id": run_id, "index": index, "removed": end - index, "items": items}
+
+
 @app.delete("/api/runs/{run_id}/messages/{index}")
 def delete_message(run_id: str, index: int):
     """删除用户消息(成对):该 user 条目起至下一 user 条目前,含助手回复与系统注记;

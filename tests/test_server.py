@@ -842,6 +842,46 @@ def test_turn_anchor():
     assert server._turn_anchor({"state": "pending", "step": "data_peek", "executed": []}) == 0
 
 
+#============== 消息删除预清单(成对范围,与 DELETE 同源) ===============
+
+def test_msg_delete_preview_and_delete_consistent(client, tmp_path):
+    """预清单:成对范围条数+角色摘要,只读零变动;与实际 DELETE 删除数一致;长文摘要 60 字截断"""
+    rid = client.post("/api/runs").json()["run_id"]
+    sess = server._get_session(rid)
+    long_a = "答" * 70
+    sess.messages = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": long_a},
+                     {"role": "user", "content": "q2"}, {"role": "assistant", "content": "a2"}]
+    sess.display = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": long_a},
+                    {"role": "user", "content": "q2"}, {"role": "assistant", "content": "a2"}]
+    sess.msg_marks = [0, 1, 2, 3]
+    sess.notes = []
+    resp = client.get(f"/api/runs/{rid}/messages/0/delete_preview")
+    assert resp.status_code == 200
+    plan = resp.json()
+    assert plan["removed"] == 2
+    assert [it["role"] for it in plan["items"]] == ["user", "assistant"]
+    assert plan["items"][0]["summary"] == "q1"
+    assert plan["items"][1]["summary"] == "答" * 60 + "…"
+    assert len(sess.display) == 4  # 只读零变动
+    r = client.delete(f"/api/runs/{rid}/messages/0")
+    assert r.status_code == 200 and r.json()["removed"] == plan["removed"]
+    assert [d["content"] for d in sess.display] == ["q2", "a2"]
+
+
+def test_msg_delete_preview_gates(client, tmp_path):
+    """门控:非 user 条目/越界 index 400;末条 user 范围至 display 末尾"""
+    rid = client.post("/api/runs").json()["run_id"]
+    sess = server._get_session(rid)
+    sess.messages = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1"}]
+    sess.display = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1"}]
+    sess.msg_marks = [0, 1]
+    sess.notes = []
+    assert client.get(f"/api/runs/{rid}/messages/1/delete_preview").status_code == 400
+    assert client.get(f"/api/runs/{rid}/messages/9/delete_preview").status_code == 400
+    plan = client.get(f"/api/runs/{rid}/messages/0/delete_preview").json()
+    assert plan["removed"] == 2  # 无下一 user:至末尾
+
+
 #============== T7:文件预览扩展(xlsx 前5行 + 其余 utf-8 全文 text) ===============
 
 def test_preview_text_full(client, tmp_path):
