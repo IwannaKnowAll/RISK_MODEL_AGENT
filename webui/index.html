@@ -2071,6 +2071,7 @@ document.addEventListener("click", ev => {
 /* ============ 快速回复管理(全局共享;模态:列表/新建/编辑/批量删除/预览) ============ */
 let qrReplies = [];
 let qrEditId = null; // null=新建,否则编辑对应 id
+let qrDragId = null; // 拖拽排序:当前被拖行 id
 async function loadQuickReplies() {
   const resp = await fetch("/api/quick_replies");
   qrReplies = (await resp.json()).replies;
@@ -2098,6 +2099,19 @@ function renderQrList() {
     const row = document.createElement("div");
     row.className = "qr-row";
     row.dataset.id = r.id;
+    /* 手动拖拽排序:拖起记 id,落点行重排后持久化刷新 */
+    row.draggable = true;
+    row.addEventListener("dragstart", () => { qrDragId = r.id; });
+    row.addEventListener("dragover", ev => ev.preventDefault());
+    row.addEventListener("drop", ev => {
+      ev.preventDefault();
+      if (!qrDragId || qrDragId === r.id) return;
+      const from = qrReplies.findIndex(x => x.id === qrDragId);
+      const to = qrReplies.findIndex(x => x.id === r.id);
+      qrReplies.splice(to, 0, qrReplies.splice(from, 1)[0]);
+      qrDragId = null;
+      saveQuickReplies().then(ok => { if (ok) renderQrList(); });
+    });
     const check = document.createElement("label");
     check.className = "qr-check";
     const cb = document.createElement("input");
