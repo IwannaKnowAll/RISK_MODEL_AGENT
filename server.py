@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -305,6 +306,11 @@ def _emit_state(sess, state):
                       "label": step_label(state["step"]) if state.get("step") else None})
 
 
+def _now_ts():
+    """服务端录入时间(东八区,ISO 秒级):用户消息气泡悬停时间显示用"""
+    return datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds")
+
+
 def _echo_turn(sess, run_id, query, text, q, note=None):
     """确定性早退分支单入口:用户原话先入 messages(下轮 LLM 可见,防失忆让用户重发),
     再入系统注记;display 双条、msg_marks 两次,与主路径 _chat_turn 对齐。
@@ -312,7 +318,8 @@ def _echo_turn(sess, run_id, query, text, q, note=None):
     anchor = _turn_anchor(locate_next(run_id))
     sess.msg_marks.append(len(sess.messages))
     sess.messages.append({"role": "user", "content": f"[run_id={run_id}] {query}"})
-    sess.display.append({"role": "user", "content": query, "step_idx": anchor})
+    sess.display.append({"role": "user", "content": query, "step_idx": anchor,
+                         "ts": _now_ts(), "executed": []})  # 早退分支不执行 WORKFLOW 步
     sess.msg_marks.append(len(sess.messages))
     sess.messages.append({"role": "user",
                           "content": f"[系统注记] {note if note is not None else text}"})
@@ -493,7 +500,10 @@ def _chat_turn(sess, run_id, query, q):
         sess.msg_marks.append(len(sess.messages))
         sess.messages.append({"role": "user",
                               "content": f"[run_id={run_id}] {query}{parsed_note}{queue_suffix}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
-        sess.display.append({"role": "user", "content": query, "step_idx": anchor})
+        sess.display.append({"role": "user", "content": query, "step_idx": anchor,
+                             "ts": _now_ts(),
+                             "executed": [e["step"] for e in state.get("executed", [])
+                                          if e["step"] in _STEP_ORDER]})
         prev = ""
         response = []
         for response in sess.bot.run(sess.messages):
@@ -889,22 +899,37 @@ def rollback_preview(run_id: str, step: str):
             "will_delete": will_delete, "will_modify": will_modify}
 
 
+def _cut_display(sess, cut):
+    """展示层截断:display/msg_marks 自 cut 起删,messages 按锚截断,notes 联删(轮级/步骤级回退共用)"""
+    msg_cut = sess.msg_marks[cut]
+    del sess.display[cut:]
+    del sess.msg_marks[cut:]
+    del sess.messages[msg_cut:]
+    sess.notes = [(idx, s) for idx, s in sess.notes if idx < msg_cut]
+
+
 def _truncate_session(sess, i):
     """对话展示层回撤:首个锚≥目标序的展示条目起截断 display/messages;
     无锚达标时仅联删步序≥目标的 confirm 注记(后台推进不产生展示条目)"""
     cut = next((k for k, d in enumerate(sess.display)
                 if d.get("step_idx") is not None and d["step_idx"] >= i), None)
     if cut is not None:
-        msg_cut = sess.msg_marks[cut]
-        del sess.display[cut:]
-        del sess.msg_marks[cut:]
-        del sess.messages[msg_cut:]
-        sess.notes = [(idx, s) for idx, s in sess.notes if idx < msg_cut]
+        _cut_display(sess, cut)
     else:
         for idx, s in sorted(sess.notes, reverse=True):
             if s >= i:
                 del sess.messages[idx]
         sess.notes = [(idx, s) for idx, s in sess.notes if s < i]
+
+
+def _apply_rollback_plan(will_delete, will_modify):
+    """执行作废清单:删信封文件 + 删 stat_wide_merge 信封 results.waterfall 键(步骤级/轮级回退共用)"""
+    for rel in will_delete:
+        (ROOT / rel).unlink()
+    for m in will_modify:
+        env = json.loads((ROOT / m["path"]).read_text(encoding="utf-8"))
+        del env["results"]["waterfall"]
+        (ROOT / m["path"]).write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 @app.post("/api/runs/{run_id}/rollback")
@@ -917,18 +942,100 @@ def rollback(run_id: str, step: str = Body(..., embed=True)):
         raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")
     try:
         will_delete, will_modify = _rollback_plan(run_id, step)
-        for rel in will_delete:
-            (ROOT / rel).unlink()
-        for m in will_modify:
-            env = json.loads((ROOT / m["path"]).read_text(encoding="utf-8"))
-            del env["results"]["waterfall"]
-            (ROOT / m["path"]).write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
+        _apply_rollback_plan(will_delete, will_modify)
         _truncate_session(sess, _STEP_ORDER.index(step))
         _save_session(sess)  # 回撤后立即落盘,重启不复活已截断历史
     finally:
         sess.lock.release()
     sess.events.emit({"type": "rollback", "step": step, "label": step_label(step)})
     return {"run_id": run_id, "step": step, "status": "rolled_back",
+            "deleted": will_delete, "modified": will_modify, "locate": locate_next(run_id)}
+
+
+#============== 用户消息删除与轮级回退(气泡悬停工具栏;信封即事实源,与工作流级回退并存) ===============
+
+def _check_user_index(sess, index):
+    """消息级操作入口校验:index 合法且为 user 展示条目(400)"""
+    if not (0 <= index < len(sess.display)) or sess.display[index]["role"] != "user":
+        raise HTTPException(status_code=400, detail=f"index 非法或非用户消息条目:{index}")
+
+
+def _display_end(sess, index):
+    """成对范围终点:下一 user 条目下标,无则 display 末尾"""
+    return next((k for k in range(index + 1, len(sess.display))
+                 if sess.display[k]["role"] == "user"), len(sess.display))
+
+
+@app.delete("/api/runs/{run_id}/messages/{index}")
+def delete_message(run_id: str, index: int):
+    """删除用户消息(成对):该 user 条目起至下一 user 条目前,含助手回复与系统注记;
+    display/msg_marks/messages 同步删,后续锚平移,notes 区间内删、区间后平移;不动信封"""
+    _check_run_id(run_id)
+    sess = _get_session(run_id)
+    if not sess.lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")
+    try:
+        _check_user_index(sess, index)
+        end = _display_end(sess, index)
+        msg_start = sess.msg_marks[index]
+        msg_end = sess.msg_marks[end] if end < len(sess.display) else len(sess.messages)
+        removed_msgs = msg_end - msg_start
+        del sess.display[index:end]
+        del sess.msg_marks[index:end]
+        del sess.messages[msg_start:msg_end]
+        sess.msg_marks = sess.msg_marks[:index] + [m - removed_msgs for m in sess.msg_marks[index:]]
+        sess.notes = [(idx - removed_msgs if idx >= msg_end else idx, s)
+                      for idx, s in sess.notes if not (msg_start <= idx < msg_end)]
+        _save_session(sess)
+    finally:
+        sess.lock.release()
+    return {"run_id": run_id, "index": index, "removed": end - index}
+
+
+def _turn_rollback_target(sess, index):
+    """轮级回退目标:该轮 executed 中注册表序最小步(空则纯对话轮 None);
+    存量条目无 executed 键不支持轮级回退(409)"""
+    _check_user_index(sess, index)
+    m = sess.display[index]
+    if "executed" not in m:
+        raise HTTPException(status_code=409, detail="该消息为存量条目(无执行记录),不支持轮级回退,可用删除")
+    steps = [s for s in m["executed"] if s in _STEP_ORDER]
+    return min(steps, key=_STEP_ORDER.index) if steps else None
+
+
+@app.get("/api/runs/{run_id}/turn_rollback")
+def turn_rollback_preview(run_id: str, index: int):
+    """轮级回退预清单(只读):截断条数+目标步及下游作废信封;
+    无 _step_done 门控——失败轮也可回退(失败信封同在作废范围)"""
+    _check_run_id(run_id)
+    sess = _get_session(run_id)
+    target = _turn_rollback_target(sess, index)
+    will_delete, will_modify = _rollback_plan(run_id, target) if target else ([], [])
+    return {"run_id": run_id, "index": index, "step": target,
+            "label": step_label(target) if target else None,
+            "truncate": _display_end(sess, index) - index,
+            "will_delete": will_delete, "will_modify": will_modify}
+
+
+@app.post("/api/runs/{run_id}/turn_rollback")
+def turn_rollback(run_id: str, index: int = Body(..., embed=True)):
+    """执行轮级回退:目标步及全部下游信封作废(含后续轮产物)+对话截断至本轮发起前;
+    纯对话轮仅截断对话;不自动推进,scheduler 凭 locate_next 自然重定位"""
+    _check_run_id(run_id)
+    sess = _get_session(run_id)
+    target = _turn_rollback_target(sess, index)
+    if not sess.lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")
+    try:
+        will_delete, will_modify = _rollback_plan(run_id, target) if target else ([], [])
+        _apply_rollback_plan(will_delete, will_modify)
+        _cut_display(sess, index)
+        _save_session(sess)
+    finally:
+        sess.lock.release()
+    sess.events.emit({"type": "rollback", "scope": "turn", "step": target,
+                      "label": step_label(target) if target else None})
+    return {"run_id": run_id, "index": index, "step": target, "status": "rolled_back",
             "deleted": will_delete, "modified": will_modify, "locate": locate_next(run_id)}
 
 

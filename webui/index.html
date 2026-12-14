@@ -69,6 +69,11 @@ select { font: inherit; max-width: 100%; }
 .msg-body.md table.md-table th { background: var(--bg-head); }
 .msg-body.md a { color: var(--accent); }
 .msg-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+/* 用户气泡悬停工具栏:时间(HH:mm)+删除+轮级回退;默认隐藏,悬停整条气泡显示 */
+.msg-toolbar { display: none; align-items: center; gap: 6px; margin-top: 2px; }
+.msg-user:hover .msg-toolbar { display: flex; }
+.msg-toolbar .msg-time { font-size: 11px; color: var(--muted); }
+.msg-toolbar button { font-size: 11px; padding: 0 6px; }
 /* 调度参数气泡:头部可点击收缩/展开,默认展开;收缩后内容区隐藏仅剩头部一行 */
 .dispatch-head { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .dispatch-toggle { font-size: 11px; padding: 0 6px; flex: none; }
@@ -1444,6 +1449,104 @@ async function renderRollbackCard() {
 }
 $("run-rollback").addEventListener("click", renderRollbackCard);
 
+/* ============ 用户气泡工具栏:时间/成对删除/轮级回退(存量无 executed 键隐藏回退按钮) ============ */
+function attachUserToolbar(wrap, m, idx) {
+  const old = wrap.querySelector(".msg-toolbar");
+  if (old) old.remove();
+  const bar = document.createElement("div");
+  bar.className = "msg-toolbar";
+  if (m.ts) {
+    const t = document.createElement("span");
+    t.className = "msg-time";
+    t.textContent = m.ts.slice(11, 16); /* ISO 东八区时间取 HH:mm;存量无 ts 不显示 */
+    bar.appendChild(t);
+  }
+  const del = document.createElement("button");
+  del.textContent = "删除";
+  del.title = "从对话框与持久化上下文删除该条消息及其回复";
+  del.addEventListener("click", async () => {
+    const resp = await fetch("/api/runs/" + store.runId + "/messages/" + idx, { method: "DELETE" });
+    if (!resp.ok) {
+      const e = await resp.json();
+      addLine("删除失败:" + (e.detail || resp.status), "msg-error");
+      return;
+    }
+    await switchRun(store.runId);
+    addLine("已删除该条消息及其回复", "msg-system");
+  });
+  bar.appendChild(del);
+  if (Array.isArray(m.executed)) {
+    const rb = document.createElement("button");
+    rb.textContent = "回退到本轮对话发起前";
+    rb.addEventListener("click", () => renderTurnRollbackCard(idx));
+    bar.appendChild(rb);
+  }
+  wrap.appendChild(bar);
+}
+/* 轮级回退确认卡:预清单→执行/取消,入预览列【确认卡】视图;回撤由 rollback 事件重渲染承载 */
+async function renderTurnRollbackCard(idx) {
+  const old = activeCard("turn-rollback");
+  if (old) old.remove(); /* 换目标轮重开:旧卡撤下 */
+  const card = cardShell("turn-rollback", "回退到本轮对话发起前");
+  const list = document.createElement("div");
+  list.className = "fail-detail";
+  list.style.whiteSpace = "pre-wrap";
+  list.textContent = "正在获取回退预清单…";
+  card.appendChild(list);
+  const row = document.createElement("div");
+  row.className = "cc-actions";
+  const ok = document.createElement("button");
+  ok.textContent = "执行回退";
+  ok.disabled = true;
+  const cancel = document.createElement("button");
+  cancel.textContent = "取消";
+  cancel.addEventListener("click", () => {
+    disableCard(card);
+    addLine("已取消回退,零变动", "msg-system");
+  });
+  const hint = document.createElement("span");
+  hint.className = "cc-hint";
+  hint.textContent = "该轮及后续产物作废,对话截断至本轮发起前;不自动推进";
+  row.append(ok, cancel, hint);
+  card.appendChild(row);
+  const resp = await fetch("/api/runs/" + store.runId + "/turn_rollback?index=" + idx);
+  if (!resp.ok) {
+    const e = await resp.json();
+    list.textContent = "预清单获取失败:" + (e.detail || resp.status);
+    return;
+  }
+  const plan = await resp.json();
+  const lines = ["将截断对话:" + plan.truncate + " 条(本轮用户输入及其后回复)"];
+  if (plan.step) {
+    lines.push("目标步骤:" + plan.label + "(该步及下游信封作废,含后续轮产物)");
+    lines.push("将删除信封:");
+    lines.push(...(plan.will_delete.length ? plan.will_delete : ["(无)"]));
+    if (plan.will_modify.length) {
+      lines.push("将修改(仅删键,信封本体保留):");
+      for (const m of plan.will_modify) lines.push(m.path + " → 删 " + m.key);
+    }
+  } else {
+    lines.push("纯对话轮:仅截断对话,无信封作废");
+  }
+  list.textContent = lines.join("\n");
+  ok.disabled = false;
+  ok.addEventListener("click", async () => {
+    const r = await fetch("/api/runs/" + store.runId + "/turn_rollback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ index: idx }),
+    });
+    if (!r.ok) {
+      const e = await r.json();
+      addLine("回退失败:" + (e.detail || r.status), "msg-error");
+      return;
+    }
+    disableCard(card); // rollback 事件随后重渲染消息流
+    refreshRuns();
+    refreshTree();
+  });
+}
+
 /* ============ run 删除:预清单确认卡→执行;成功回空态,取消零变动 ============ */
 async function renderDeleteCard() {
   if (!store.runId || activeCard("delete")) return;
@@ -1565,9 +1668,15 @@ function handleProcessEvent(e) {
     addLine("推进异常:" + e.message, "msg-error");
     setChatEnabled(!store.streaming && !!store.runId);
   } else if (e.type === "rollback") {
-    /* 展示历史已服务端按步骤锚截断:重渲染同步回撤(信封即事实源) */
+    /* 展示历史已服务端截断:重渲染同步回撤(信封即事实源);scope=turn 为轮级回退 */
     switchRun(store.runId).then(() => {
-      addStepLine("已回退至 ", e.label, ",目标步及下游信封已作废,发送消息继续推进");
+      if (e.scope === "turn") {
+        addLine(e.step
+          ? "已回退至本轮对话发起前," + e.label + " 及下游信封已作废,发送消息继续推进"
+          : "已回退至本轮对话发起前(纯对话轮,仅截断对话)", "msg-system");
+      } else {
+        addStepLine("已回退至 ", e.label, ",目标步及下游信封已作废,发送消息继续推进");
+      }
     });
     refreshTree();
   }
@@ -1599,10 +1708,13 @@ async function switchRun(runId) {
     return;
   }
   const data = await (await fetch("/api/runs/" + runId + "/chat")).json();
-  for (const m of data.messages) {
+  data.messages.forEach((m, idx) => {
     if (m.role === "assistant") addAssistantBlocks(m.content); /* 历史恢复同走双 chunk 拆块 */
-    else addMsg(m.role, m.content);
-  }
+    else {
+      const body = addMsg(m.role, m.content);
+      if (m.role === "user") attachUserToolbar(body.parentElement, m, idx);
+    }
+  });
   if (!data.messages.length) box.innerHTML = '<div class="placeholder">暂无对话,输入消息开始</div>';
   // run 切换/刷新按 locate 补渲染确认卡/失败卡(信封即事实源;与事件渲染经 activeCard 去重)
   const st = await (await fetch("/api/runs/" + runId + "/steps")).json();
@@ -1696,6 +1808,17 @@ async function sendChat() {
     setChatEnabled(true);
     refreshRuns();
     refreshTree(); // 新产物落库后目录树可见
+    /* 流式期间气泡无工具栏:完成后取服务端录入的 ts/executed 补挂;
+       内容比对防错挂——本轮未被服务端录入(如 409)时不挂 */
+    const hist = await (await fetch("/api/runs/" + store.runId + "/chat")).json();
+    let idx = -1;
+    for (let k = hist.messages.length - 1; k >= 0; k--) {
+      if (hist.messages[k].role === "user") { idx = k; break; }
+    }
+    const users = document.querySelectorAll("#chat-messages .msg-user");
+    if (idx >= 0 && users.length && hist.messages[idx].content === query) {
+      attachUserToolbar(users[users.length - 1], hist.messages[idx], idx);
+    }
   }
 }
 $("chat-send").addEventListener("click", sendChat);
