@@ -370,7 +370,7 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 
 - 步骤名:SHAP贡献分析(shap_contrib_analysis);建模 Agent;tools/shap_contrib.py
 - 输入:bayes_search 信封 trials;建模宽表 data/{run_id}_joined.csv;config params_sort_rules/shap_top_n(默认 20),重训与指标口径同 bayes_search(search/data.model_split/score/binning)
-- 处理:复用 rank_trials 排序取 TOP shap_top_n;逐 trial 按 bayes_search 同口径重训(random_state=trial 值、test 早停、best_iteration);booster.predict(pred_contrib=True) 精确 TreeSHAP 算 test/oot 两群体贡献漂移:share=群体内 mean_abs_shap 占比,share_delta=|share_oot−share_test|∈[0,1];逐 trial drift_table+摘要 3 列(shap_max_drift_ratio/shap_max_drift_feature/shap_mean_share_delta),cross_trial 逐特征汇总按 mean_share_delta 降序;LLM 读漂移表产文本调整建议落 llm_advice(AGENTS.md 3.1 例外二,固定标注「仅参考建议，不构成决策」);口径见 AGENT/modeling_agent.md「SHAP贡献分析」
+- 处理:复用 rank_trials(status 前置同超参挑选)排序取 TOP shap_top_n;逐 trial 按 bayes_search 同口径重训(random_state=trial 值、test 早停、best_iteration);booster.predict(pred_contrib=True) 精确 TreeSHAP 算 test/oot 两群体贡献漂移:share=群体内 mean_abs_shap 占比,share_delta=|share_oot−share_test|∈[0,1];逐 trial drift_table+摘要 3 列(shap_max_drift_ratio/shap_max_drift_feature/shap_mean_share_delta),cross_trial 逐特征汇总按 mean_share_delta 降序;LLM 读漂移表产文本调整建议落 llm_advice(AGENTS.md 3.1 例外二,固定标注「仅参考建议，不构成决策」);口径见 AGENT/modeling_agent.md「SHAP贡献分析」
 - 输出:{run_id}_shap_contrib_analysis.json,results={shap_top_n, sort_rules, trials, cross_trial, llm_advice, warning?};summary={n_trials_analyzed, top_drift_feature, max_share_delta}
 - 失败:通用协议;排序 metric 缺失/null → business_error;oot 空集/单类 → 漂移字段与 llm_advice 置 null+warning 正常落库
 - 真实样例:未执行,无真实样例
@@ -380,7 +380,7 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 
 - 步骤名:超参挑选(hyperparam_choose);建模 Agent(用户确认);无计算,纯抽取呈现
 - 输入:bayes_search 信封 trials + shap_contrib_analysis 信封(webui 确认卡读此两信封,非自身)
-- 处理:rank_trials(params_sort_rules 加权,overfit→Fail 否则 Success)排序取 TOP top_n_trials;candidates=trials 全列+status+SHAP 漂移摘要 3 列(按 trial_id 纯抽取 shap 信封,TOP shap_top_n 之外置 null);呈现多张结构化对比表(核心指标表:参数组×三群体 AUC/KS×train-test gap×分布形态/排序性 6 判断列×objective_value/overfit;LIFT 表 18 列;PSI 表 3 列),零计算不出推荐理由;决策点用户挑选(默认 chosen=排序第 1 名)
+- 处理:rank_trials(status 前置 Success 组前/Fail 组后,组内 params_sort_rules 加权,overfit→Fail 否则 Success)排序取 TOP top_n_trials;candidates=trials 全列+status+SHAP 漂移摘要 3 列(按 trial_id 纯抽取 shap 信封,TOP shap_top_n 之外置 null);呈现多张结构化对比表(核心指标表:参数组×三群体 AUC/KS×train-test gap×分布形态/排序性 6 判断列×objective_value/overfit;LIFT 表 18 列;PSI 表 3 列),零计算不出推荐理由;决策点用户挑选(默认 chosen=排序第 1 名)
 - 输出:{run_id}_hyperparam_choose.json,{candidates, sort_rules, chosen_params, chosen_by:"user", trial_id, user_confirmed};decisions 形状 {trial_id, chosen_params}
 - 失败:通用协议;user_confirmed=false 停止等确认
 - 真实样例:未执行,无真实样例
