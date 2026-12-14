@@ -194,6 +194,21 @@ def test_rank_trials_weighted_tie_golden():
     assert all("status" not in r for r in trials)  # 入参未被污染
 
 
+def test_rank_trials_fail_higher_score_still_last():
+    """交叉用例:Fail 行综合分(0.90+0.475=1.375)严格高于全部 Success 行(0.75/0.60),
+    仍后置——status 第一键优先于综合分;top_n=1 只取 Success 组头名,Fail 高分不抢位"""
+    trials = [
+        {"trial_id": 1, "oot_ks": 0.90, "test_auc": 0.95, "overfit": True},
+        {"trial_id": 2, "oot_ks": 0.30, "test_auc": 0.60, "overfit": False},
+        {"trial_id": 3, "oot_ks": 0.40, "test_auc": 0.70, "overfit": False},
+    ]
+    rules = [{"metric": "oot_ks", "weight": 1.0}, {"metric": "test_auc", "weight": 0.5}]
+    full = rank_trials(trials, rules, 50)
+    assert [r["trial_id"] for r in full] == [3, 2, 1]
+    assert [r["status"] for r in full] == ["Success", "Success", "Fail"]
+    assert [r["trial_id"] for r in rank_trials(trials, rules, 1)] == [3]
+
+
 def test_rank_trials_default_single_metric():
     """默认单规则 oot_ks×1 降序:3(0.40) > 2(0.35) > 1(0.30,Fail 后置与分数序一致);top_n 大于行数取全量"""
     got = rank_trials(_trials(), [{"metric": "oot_ks", "weight": 1.0}], 50)
