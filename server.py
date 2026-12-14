@@ -1064,14 +1064,25 @@ def turn_rollback(run_id: str, index: int = Body(..., embed=True)):
 DELETE_DIRS = ("artifacts", "errors", "data", "models", "reports")
 
 
+def _run_exists(run_id):
+    """run 存在性单源(与 _scan_run_ids 同口径):config 或 artifacts/errors run 子目录任一存在;
+    删除门控用它而非 config 必需,消除「列表可见但 config 缺失致删除 404」死锁"""
+    return ((ROOT / "config" / "runs" / f"{run_id}.json").exists()
+            or (ROOT / "artifacts" / run_id).exists()
+            or (ROOT / "errors" / run_id).exists())
+
+
 def _delete_plan(run_id):
-    """删除范围:artifacts/errors 的 run 子目录内 {run_id}_* 文件,data/models/reports 平铺 {run_id}_* 文件
+    """删除范围:artifacts/errors 的 run 子目录内全部文件(子目录专属该 run,协议 5.1;
+    含 .DS_Store 类杂物,否则残留阻塞 rmdir),data/models/reports 平铺 {run_id}_* 文件
     + run 级 config,返回相对路径清单"""
     files = []
     for d in DELETE_DIRS:
-        p = ROOT / d / run_id if d in ("artifacts", "errors") else ROOT / d
+        sub = d in ("artifacts", "errors")
+        p = ROOT / d / run_id if sub else ROOT / d
         if p.exists():
-            files.extend(str(f.relative_to(ROOT)) for f in sorted(p.glob(f"{run_id}_*")) if f.is_file())
+            pat = "*" if sub else f"{run_id}_*"
+            files.extend(str(f.relative_to(ROOT)) for f in sorted(p.glob(pat)) if f.is_file())
     cfg = ROOT / "config" / "runs" / f"{run_id}.json"
     if cfg.exists():
         files.append(str(cfg.relative_to(ROOT)))
@@ -1085,7 +1096,8 @@ def _delete_plan(run_id):
 def delete_preview(run_id: str):
     """删除预清单(只读):将删文件路径列表,交用户确认后 POST 执行"""
     _check_run_id(run_id)
-    _load_run_config(run_id)
+    if not _run_exists(run_id):
+        raise HTTPException(status_code=404, detail=f"run 不存在:{run_id}")
     return {"run_id": run_id, "will_delete": _delete_plan(run_id)}
 
 
@@ -1093,7 +1105,8 @@ def delete_preview(run_id: str):
 def delete_run(run_id: str):
     """执行删除:删该 run 全部产物与 run 级 config,会话内存(workspace)一并清除;不可恢复"""
     _check_run_id(run_id)
-    _load_run_config(run_id)
+    if not _run_exists(run_id):
+        raise HTTPException(status_code=404, detail=f"run 不存在:{run_id}")
     sess = _get_session(run_id)
     if not sess.lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")

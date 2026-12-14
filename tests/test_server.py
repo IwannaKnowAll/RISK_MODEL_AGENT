@@ -981,11 +981,30 @@ def test_delete_busy_409(client, tmp_path):
 
 
 def test_delete_gates(client):
-    """门控:非法 run_id 400;config 缺失 404(GET/POST 同口径)"""
+    """门控:非法 run_id 400;run 不存在(config 与产物目录皆无)404(GET/POST 同口径)"""
     assert client.get("/api/runs/bad_id/delete").status_code == 400
     assert client.post("/api/runs/bad_id/delete").status_code == 400
     assert client.get("/api/runs/20990101_000000/delete").status_code == 404
     assert client.post("/api/runs/20990101_000000/delete").status_code == 404
+
+
+def test_delete_config_missing_dirs_only(client, tmp_path):
+    """config 缺失但 artifacts/errors 子目录残留(含 .DS_Store 杂物):
+    列表可见即可删——预清单/删除 200,杂物入清单,目录移除,列表消失"""
+    rid = "20990101_000002"
+    for d in ("artifacts", "errors"):
+        sub = tmp_path / d / rid
+        sub.mkdir(parents=True)
+        (sub / ".DS_Store").write_bytes(b"x")
+    assert rid in {r["run_id"] for r in client.get("/api/runs").json()["runs"]}
+    plan = client.get(f"/api/runs/{rid}/delete")
+    assert plan.status_code == 200
+    assert set(plan.json()["will_delete"]) == {f"artifacts/{rid}/.DS_Store", f"errors/{rid}/.DS_Store"}
+    resp = client.post(f"/api/runs/{rid}/delete")
+    assert resp.status_code == 200
+    assert not (tmp_path / "artifacts" / rid).exists()
+    assert not (tmp_path / "errors" / rid).exists()
+    assert rid not in {r["run_id"] for r in client.get("/api/runs").json()["runs"]}
 
 
 #============== T9:详情用户命令模板(param_template) ===============
