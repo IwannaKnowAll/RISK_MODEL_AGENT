@@ -170,15 +170,18 @@ REQUIRED_PARAMS = {
 
 def opening_text(run_id):
     """新 run 开场引导文本(单源,server.create_run 注入会话历史、main.py 起 run 打印共用)。
-    确定性直回:引导用户提供 WORKFLOW 第一步入参,不经 LLM、不推进流程、不落信封"""
+    确定性直回:引导用户提供 WORKFLOW 第一步入参,不经 LLM、不推进流程、不落信封;
+    两种提交方式各独立围栏块(围栏硬规则见 AGENT/main_agent.md【缺参引导】,同源同改)"""
     step = WORKFLOW[0]["step"]
     tmpl = json.dumps(PARAM_TEMPLATES[step], ensure_ascii=False, indent=2)
     return (f"新 run 已启动,run_id:{run_id}。\n"
             f"全流程第一步为 {step_label(step)},请提供入参 input:待窥探文件的实际路径,"
             "一次一文件;多文件请逐个登记。\n"
-            "两种提交方式:\n"
-            "1. 自然语言直接说明,例如:窥探 data/x.csv\n"
-            f"2. 将入参填入下方 JSON 模板后发送(JSON 对象视为入参登记):\n{tmpl}\n"
+            "两种提交方式(各一块,点块上方复制按钮填入对话框):\n"
+            "方式一 自然语言:\n"
+            "```text\n窥探 data/x.csv\n```\n"
+            "方式二 JSON 命令模板(填入入参后发送,JSON 对象视为入参登记):\n"
+            f"```json\n{tmpl}\n```\n"
             "登记后回复「继续」执行。")
 
 

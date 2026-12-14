@@ -54,8 +54,10 @@ select { font: inherit; max-width: 100%; }
 .msg-body.md hr { border: none; border-top: 1px solid var(--border); margin: 6px 0; }
 .msg-body.md code { font-family: Menlo, Consolas, monospace; font-size: 12px;
   background: #eef1f4; padding: 0 3px; border-radius: 2px; }
-/* 代码块独立容器:与文字 md 块物理隔开 8px */
+/* 代码块独立容器:与文字 md 块物理隔开 8px;头部行右置复制按钮 */
 .msg-body.md .md-code-wrap { margin: 8px 0; }
+.msg-body.md .md-code-head { display: flex; justify-content: flex-end; margin-bottom: 2px; }
+.md-copy-btn { font-size: 11px; padding: 0 6px; }
 /* 代码块不做滚动容器:长行换行,消除 WebKit 横滚裁剪/滚动条盒外绘制缺陷的触发场景 */
 .msg-body.md pre.md-code { background: #f6f8fa; border: 1px solid var(--border); border-radius: 4px;
   padding: 6px 8px; margin: 0; }
@@ -574,7 +576,10 @@ function renderMd(text) {
   /* 围栏代码块先抽出(内容单独转义)占位;其余逐行转义后做块级转换 */
   const blocks = [];
   const raw = text.replace(/```[^\n]*\n?([\s\S]*?)(?:```|$)/g, (_, code) => {
-    blocks.push('<pre class="md-code"><code>' + mdEsc(code.replace(/\n$/, "")) + "</code></pre>");
+    const body = code.replace(/\n$/, "");
+    // 复制按钮存块原文(encodeURIComponent 保证属性安全),点击经委托覆盖写入输入框
+    blocks.push('<div class="md-code-head"><button class="md-copy-btn" data-copy="' +
+      encodeURIComponent(body) + '">复制</button></div><pre class="md-code"><code>' + mdEsc(body) + "</code></pre>");
     return MD_NUL + "C" + (blocks.length - 1) + MD_NUL;
   });
   const lines = raw.split("\n").map(mdEsc);
@@ -838,6 +843,13 @@ const ROLES = ["test_id", "id_number", "ds", "mobile", "target", "month", "featu
 const JOIN_KEYS = ["not_key", "x_join_x", "y_join_x", "x_join_x+y_join_x"];
 
 /* 用户命令模板框:占位符高亮+复制入对话框+逐键说明;详情页与缺参引导卡共用 */
+/* 对话框写入单一入口:覆盖不追加、不自动发送(md 复制按钮/模板复制共用) */
+function setChatInput(text) {
+  const inp = $("chat-input");
+  inp.value = text;
+  inp.focus();
+}
+
 function paramTplBox(step, template) {
   const box = document.createElement("div");
   box.className = "param-tpl";
@@ -851,11 +863,7 @@ function paramTplBox(step, template) {
   copy.textContent = "复制";
   copy.title = "将模板填入对话框,替换入参后发送";
   const tplText = JSON.stringify(template, null, 2);
-  copy.addEventListener("click", () => {
-    const inp = $("chat-input");
-    inp.value = tplText; // 覆盖写入对话框,不自动发送
-    inp.focus();
-  });
+  copy.addEventListener("click", () => setChatInput(tplText));
   head.append(title, spacer, copy);
   box.appendChild(head);
   const pre = document.createElement("pre");
@@ -1986,6 +1994,12 @@ async function renderCanvasView() {
   body.appendChild(legend);
   body.appendChild(buildCanvasSvg(st));
 }
+
+/* md 围栏块复制:document 级委托覆盖动态渲染块;块原文覆盖写入输入框不自动发送 */
+document.addEventListener("click", ev => {
+  const b = ev.target.closest(".md-copy-btn");
+  if (b) setChatInput(decodeURIComponent(b.dataset.copy));
+});
 
 /* ============ 初始化 ============ */
 initWidths();
