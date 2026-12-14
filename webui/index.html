@@ -79,6 +79,37 @@ select { font: inherit; max-width: 100%; }
   resize: none; min-height: 32px; max-height: 40vh; } /* 原生右下拖拽角取消,改上边拖动调高 */
 .placeholder { color: var(--muted); padding: 16px; }
 
+/* ============ 快速回复:chip 行 + 管理模态 ============ */
+#quick-reply-row { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px 0; }
+#qr-chips { flex: 1; display: flex; gap: 6px; overflow-x: auto; }
+.qr-chip { flex: none; white-space: nowrap; font-size: 12px; padding: 2px 10px; border-radius: 12px;
+  border: 1px solid var(--accent); color: var(--accent); background: #fff; }
+.qr-chip:hover { background: #dce9fb; }
+#qr-manage { flex: none; } /* 行右端,正对【发送】上方 */
+.qr-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex;
+  align-items: center; justify-content: center; z-index: 50; }
+.qr-overlay[hidden] { display: none; }
+.qr-modal { background: #fff; border-radius: 6px; width: 560px; max-width: 90vw;
+  display: flex; flex-direction: column; padding: 10px; }
+.qr-modal-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.qr-modal-body { display: flex; gap: 8px; }
+/* 左列表:文本单行 nowrap 撑宽横滚;复选框 sticky 左列横滚不动 */
+.qr-list { flex: 1; overflow: auto; border: 1px solid var(--border); border-radius: 4px;
+  min-height: 200px; max-height: 50vh; }
+.qr-list-inner { width: max-content; min-width: 100%; } /* 内层撑最宽行宽:全行等宽,复选框 sticky 全横滚程生效 */
+.qr-row { display: flex; align-items: center; width: 100%;
+  padding: 3px 6px; border-bottom: 1px solid var(--bg-head); }
+.qr-check { flex: none; position: sticky; left: 0; background: #fff; padding-right: 6px; z-index: 1; }
+.qr-text { white-space: nowrap; cursor: text; }
+.qr-side { flex: none; display: flex; flex-direction: column; gap: 6px; }
+.qr-side button { font-size: 16px; width: 32px; }
+.qr-edit-modal { background: #fff; border-radius: 6px; width: 420px; max-width: 90vw; padding: 10px; }
+.qr-edit-modal textarea { width: 100%; font: inherit; padding: 4px 6px; border: 1px solid var(--border);
+  border-radius: 3px; resize: vertical; }
+.qr-preview-label { font-size: 11px; color: var(--muted); margin: 6px 0 2px; }
+.qr-preview { margin-bottom: 8px; }
+.qr-del-text { font-size: 12px; margin-bottom: 8px; }
+
 /* ============ 预览框:视图切换 ============ */
 #preview-tabs { display: flex; gap: 4px; }
 #preview-tabs button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -213,6 +244,10 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
     <div id="chat-messages" class="col-body">
       <div class="placeholder">选择或新建 run 开始对话</div>
     </div>
+    <div id="quick-reply-row">
+      <div id="qr-chips"></div>
+      <button id="qr-manage" title="管理快速回复">回复</button>
+    </div>
     <div id="chat-input-row">
       <textarea id="chat-input" rows="2" placeholder="自然语言或 JSON 登记入参,回显后回复「继续」执行;Enter 发送,Shift+Enter 换行" disabled></textarea>
       <button id="chat-send" disabled>发送</button>
@@ -257,6 +292,38 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
       <button id="explorer-hide" title="隐藏资源管理器">隐藏</button>
     </div>
     <div id="fs-tree" class="col-body"></div>
+  </div>
+</div>
+
+<!-- 快速回复管理模态:左列表(复选框+单行文本) 右功能区(+新建/-批量删除) -->
+<div id="qr-overlay" class="qr-overlay" hidden>
+  <div class="qr-modal">
+    <div class="qr-modal-head"><b>快速回复管理</b><span class="spacer"></span><button id="qr-close">关闭</button></div>
+    <div class="qr-modal-body">
+      <div class="qr-list" id="qr-list"></div>
+      <div class="qr-side">
+        <button id="qr-add" title="新建快速回复">+</button>
+        <button id="qr-del" title="删除已勾选快速回复">-</button>
+      </div>
+    </div>
+  </div>
+</div>
+<!-- 新建/编辑对话框:文本输入 + chip 样式实时预览 -->
+<div id="qr-edit-overlay" class="qr-overlay" hidden>
+  <div class="qr-edit-modal">
+    <div class="qr-modal-head"><b id="qr-edit-title">新建快速回复</b></div>
+    <textarea id="qr-edit-text" rows="4"></textarea>
+    <div class="qr-preview-label">预览</div>
+    <div class="qr-preview"><button class="qr-chip" id="qr-edit-preview" tabindex="-1"></button></div>
+    <div class="cc-actions"><button id="qr-edit-ok">确定</button><button id="qr-edit-cancel">取消</button></div>
+  </div>
+</div>
+<!-- 批量删除确认框:取消返回管理界面 -->
+<div id="qr-del-overlay" class="qr-overlay" hidden>
+  <div class="qr-edit-modal">
+    <div class="qr-modal-head"><b>删除快速回复</b></div>
+    <div class="qr-del-text" id="qr-del-text"></div>
+    <div class="cc-actions"><button id="qr-del-ok">确认删除</button><button id="qr-del-cancel">取消</button></div>
   </div>
 </div>
 
@@ -2001,10 +2068,104 @@ document.addEventListener("click", ev => {
   if (b) setChatInput(decodeURIComponent(b.dataset.copy));
 });
 
+/* ============ 快速回复管理(全局共享;模态:列表/新建/编辑/批量删除/预览) ============ */
+let qrReplies = [];
+let qrEditId = null; // null=新建,否则编辑对应 id
+async function loadQuickReplies() {
+  const resp = await fetch("/api/quick_replies");
+  qrReplies = (await resp.json()).replies;
+  if (!$("qr-overlay").hidden) renderQrList();
+}
+async function saveQuickReplies() {
+  const resp = await fetch("/api/quick_replies", {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ replies: qrReplies }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json();
+    alert("快速回复保存失败:" + (err.detail || resp.status));
+    return false;
+  }
+  return true;
+}
+/* 左列表:复选框固定左列(sticky 横滚不动)+文本单行;双击文本编辑 */
+function renderQrList() {
+  const box = $("qr-list");
+  box.innerHTML = "";
+  const inner = document.createElement("div");
+  inner.className = "qr-list-inner";
+  for (const r of qrReplies) {
+    const row = document.createElement("div");
+    row.className = "qr-row";
+    row.dataset.id = r.id;
+    const check = document.createElement("label");
+    check.className = "qr-check";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    check.appendChild(cb);
+    const txt = document.createElement("span");
+    txt.className = "qr-text";
+    txt.textContent = r.text;
+    txt.title = "双击编辑";
+    txt.addEventListener("dblclick", () => openQrEdit(r.id));
+    row.append(check, txt);
+    inner.appendChild(row);
+  }
+  box.appendChild(inner);
+}
+function openQrManage() { renderQrList(); $("qr-overlay").hidden = false; }
+/* 新建/编辑对话框:chip 实时预览;确定写存储刷新列表 */
+function openQrEdit(id) {
+  qrEditId = id;
+  const item = id === null ? null : qrReplies.find(r => r.id === id);
+  $("qr-edit-title").textContent = id === null ? "新建快速回复" : "编辑快速回复";
+  const ta = $("qr-edit-text");
+  ta.value = item ? item.text : "";
+  updateQrPreview();
+  $("qr-edit-overlay").hidden = false;
+  ta.focus();
+  ta.select(); // 编辑默认全选
+}
+function updateQrPreview() { $("qr-edit-preview").textContent = $("qr-edit-text").value || "(空)"; }
+async function confirmQrEdit() {
+  const text = $("qr-edit-text").value.trim();
+  if (!text) { alert("回复文本不能为空"); return; }
+  if (qrEditId === null) qrReplies.push({ id: crypto.randomUUID(), text });
+  else qrReplies.find(r => r.id === qrEditId).text = text;
+  if (await saveQuickReplies()) { $("qr-edit-overlay").hidden = true; renderQrList(); }
+}
+function checkedQrIds() {
+  return Array.from(document.querySelectorAll("#qr-list .qr-row"))
+    .filter(row => row.querySelector("input").checked)
+    .map(row => row.dataset.id);
+}
+/* 批量删除:确认框;取消返回管理界面 */
+function openQrDelete() {
+  const ids = checkedQrIds();
+  if (!ids.length) { alert("请先勾选要删除的快速回复"); return; }
+  $("qr-del-text").textContent = "将删除 " + ids.length + " 条已勾选快速回复,删除后不可恢复。";
+  $("qr-del-overlay").hidden = false;
+}
+async function confirmQrDelete() {
+  const ids = new Set(checkedQrIds());
+  qrReplies = qrReplies.filter(r => !ids.has(r.id));
+  if (await saveQuickReplies()) { $("qr-del-overlay").hidden = true; renderQrList(); }
+}
+$("qr-manage").addEventListener("click", openQrManage);
+$("qr-close").addEventListener("click", () => { $("qr-overlay").hidden = true; });
+$("qr-add").addEventListener("click", () => openQrEdit(null));
+$("qr-del").addEventListener("click", openQrDelete);
+$("qr-edit-text").addEventListener("input", updateQrPreview);
+$("qr-edit-ok").addEventListener("click", confirmQrEdit);
+$("qr-edit-cancel").addEventListener("click", () => { $("qr-edit-overlay").hidden = true; });
+$("qr-del-ok").addEventListener("click", confirmQrDelete);
+$("qr-del-cancel").addEventListener("click", () => { $("qr-del-overlay").hidden = true; });
+
 /* ============ 初始化 ============ */
 initWidths();
 refreshTree();
 refreshRuns();
+loadQuickReplies();
 </script>
 </body>
 </html>
