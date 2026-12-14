@@ -93,6 +93,14 @@ def locate_next(run_id):
 # JSON 入参登记以 { 开头,自然不匹配
 DISPATCH_RELEASE_RE = re.compile(r"^(继续|执行|开始)")
 
+# 调度豁免步骤表(统计 Agent 7 步,单源,AGENT/main_agent.md「全步骤逐停调度纪律」同源改则同改):
+# 纯统计量计算无决策语义,跳调度门且同一次 advance 连续执行,遇非豁免待执行步返 await_dispatch;
+# fst_var_select/final_var_select 前置分析路由不豁免
+DISPATCH_EXEMPT_STEPS = {
+    "missing_single_stats", "iv_decay_stats", "psi_stats", "stat_wide_merge",
+    "correlation_cluster", "pre_model_importance", "stat_wide_complete",
+}
+
 
 def is_dispatch_release(query):
     """判定用户本轮输入是否为显式调度放行(「继续/执行/开始」开头,strip 后匹配)"""
@@ -190,67 +198,70 @@ def opening_text(run_id):
 
 def advance(run_id, config=None, step_params=None, on_event=None, required_params=None,
             dispatch_approved=False, rerun_step=None):
-    """单步推进:定位 → 全步骤调度门 → 缺参前置门 → 组参 {step, run_id}(+config+透传参数)
-    → 同进程直调 FunctionAgent.call → 解析单行 JSON。每次调用至多执行一步,成功即停,
-    返回下一步定位(pending → await_dispatch,放行本轮已消耗);决策暂停/缺参/非 success 同停。
+    """推进:定位 → 调度门(豁免步跳门)→ 缺参前置门 → 组参 {step, run_id}(+config+透传参数)
+    → 同进程直调 FunctionAgent.call → 解析单行 JSON。非豁免步每次调用至多执行一步,成功即停
+    (放行本轮已消耗);DISPATCH_EXEMPT_STEPS 统计步跳调度门且同一次调用连续执行,
+    遇非豁免待执行步返回 await_dispatch;决策暂停/缺参/非 success 同停。
     step_params:{步骤英文名: {额外入参}},如 {"data_peek": {"input": "data/x.csv"}}
     on_event:可选事件回调(默认 None,CLI 行为不变);直调前发 step_start,解析状态行后发 step_end(携带状态行字段)
     required_params:可选 {步骤英文名: [必填键]}(默认 None,CLI 行为不变);待执行步直调前校验,
     缺键、值为占位/空串(bad_param_value)或类型非法(bad_param_type)即返回 state=need_params(携带 missing_params),
     不直调工具、不落失败信封(AGENT/main_agent.md「缺参引导」)
     dispatch_approved:执行前调度确认门放行标记(全步骤逐停纪律,AGENT/main_agent.md);
-    False 时待执行步一律返回 state=await_dispatch 不直调,含 fst_var_select/final_var_select 前置分析路由
+    False 时非豁免待执行步一律返回 state=await_dispatch 不直调,含 fst_var_select/final_var_select
+    前置分析路由;豁免统计步不受此门约束
     rerun_step:可重入步骤英文名(如 data_peek 本轮新登记文件):即使信封已存在也强制定位该步重执行,
     调度门/缺参门照常生效;由调用方(server)在本轮新登记入参时传入"""
-    # 重入定位:指定步骤强制 pending,绕过「信封存在即完成」;未指定走 locate_next
-    if rerun_step:
-        s = next(x for x in WORKFLOW if x["step"] == rerun_step)
-        loc = {"state": "pending", "step": rerun_step, "agent": s["agent"], "decision": s["decision"]}
-    else:
-        loc = locate_next(run_id)
-    if loc["state"] == "done":
-        return {"state": "done", "executed": []}
-    if loc["state"] == "paused":
-        return {**loc, "executed": []}
-    step = loc["step"]
-    # 全步骤调度确认门:待执行步未放行 → 不直调,返回 await_dispatch 交 LLM 呈现待用户放行
-    if not dispatch_approved:
-        return {"state": "await_dispatch", "step": step, "agent": loc["agent"],
-                "summary": {}, "executed": []}
-    sp = (step_params or {}).get(step, {})
-    missing = [k for k in (required_params or {}).get(step, [])
-               if k not in sp or bad_param_value(sp[k]) or bad_param_type(step, k, sp[k])]
-    if missing:
-        return {**loc, "state": "need_params", "missing_params": missing, "executed": []}
-    params = {"step": step, "run_id": run_id}
-    if config:
-        params["config"] = config
-    params.update((step_params or {}).get(step, {}))
-    agent = TOOL_REGISTRY[loc["agent"]]()
-    if on_event:
-        on_event({"event": "step_start", "step": step, "agent": loc["agent"]})
-    status = json.loads(agent.call(json.dumps(params, ensure_ascii=False)))
-    if on_event:
-        on_event({"event": "step_end", "step": step, **status})
-    # 调度参数展示规范:executed 行补 agent/tool/params/out,供 LLM 如实组装六字段(tool 取自 out 信封)
-    out_path = status.get("out")
-    tool_name = None
-    if out_path and Path(out_path).exists():
-        tool_name = json.loads(Path(out_path).read_text(encoding="utf-8")).get("tool")
-    executed = [{"step": step, "agent": loc["agent"], "status": status.get("status"),
-                 "summary": status.get("summary", {}),
-                 "tool": tool_name, "params": params, "out": out_path}]
-    if status.get("status") != "success":
-        # 失败详情在信封(协议 5.3),读 out 路径取 error.hint 供 LLM 解读
-        error = None
+    executed = []
+    approved = dispatch_approved
+    while True:
+        # 重入定位:仅首轮生效,指定步骤强制 pending,绕过「信封存在即完成」;其余走 locate_next
+        if rerun_step and not executed:
+            s = next(x for x in WORKFLOW if x["step"] == rerun_step)
+            loc = {"state": "pending", "step": rerun_step, "agent": s["agent"], "decision": s["decision"]}
+        else:
+            loc = locate_next(run_id)
+        if loc["state"] == "done":
+            return {"state": "done", "executed": executed}
+        if loc["state"] == "paused":
+            return {**loc, "executed": executed}
+        step = loc["step"]
+        exempt = step in DISPATCH_EXEMPT_STEPS
+        # 全步骤调度确认门(豁免统计步跳门):非豁免待执行步未放行 → 不直调,返回 await_dispatch 交 LLM 呈现待用户放行
+        if not exempt and not approved:
+            return {"state": "await_dispatch", "step": step, "agent": loc["agent"],
+                    "summary": executed[-1]["summary"] if executed else {}, "executed": executed}
+        sp = (step_params or {}).get(step, {})
+        missing = [k for k in (required_params or {}).get(step, [])
+                   if k not in sp or bad_param_value(sp[k]) or bad_param_type(step, k, sp[k])]
+        if missing:
+            return {**loc, "state": "need_params", "missing_params": missing, "executed": executed}
+        params = {"step": step, "run_id": run_id}
+        if config:
+            params["config"] = config
+        params.update((step_params or {}).get(step, {}))
+        agent = TOOL_REGISTRY[loc["agent"]]()
+        if on_event:
+            on_event({"event": "step_start", "step": step, "agent": loc["agent"]})
+        status = json.loads(agent.call(json.dumps(params, ensure_ascii=False)))
+        if on_event:
+            on_event({"event": "step_end", "step": step, **status})
+        # 调度参数展示规范:executed 行补 agent/tool/params/out,供 LLM 如实组装六字段(tool 取自 out 信封)
+        out_path = status.get("out")
+        tool_name = None
         if out_path and Path(out_path).exists():
-            error = json.loads(Path(out_path).read_text(encoding="utf-8")).get("error")
-        return {"state": "stopped", "step": step, "status": status.get("status"),
-                "exit_code": status.get("exit_code"), "summary": status.get("summary", {}),
-                "error": error, "executed": executed}
-    # 单步即停:重定位下一步;pending → await_dispatch(本轮放行已消耗,下一步须重新放行)
-    nxt = locate_next(run_id)
-    if nxt["state"] == "pending":
-        return {"state": "await_dispatch", "step": nxt["step"], "agent": nxt["agent"],
-                "summary": executed[0]["summary"], "executed": executed}
-    return {**nxt, "executed": executed}
+            tool_name = json.loads(Path(out_path).read_text(encoding="utf-8")).get("tool")
+        executed.append({"step": step, "agent": loc["agent"], "status": status.get("status"),
+                         "summary": status.get("summary", {}),
+                         "tool": tool_name, "params": params, "out": out_path})
+        if status.get("status") != "success":
+            # 失败详情在信封(协议 5.3),读 out 路径取 error.hint 供 LLM 解读
+            error = None
+            if out_path and Path(out_path).exists():
+                error = json.loads(Path(out_path).read_text(encoding="utf-8")).get("error")
+            return {"state": "stopped", "step": step, "status": status.get("status"),
+                    "exit_code": status.get("exit_code"), "summary": status.get("summary", {}),
+                    "error": error, "executed": executed}
+        if not exempt:
+            approved = False  # 放行已消耗;后续豁免统计步仍连续执行,非豁免步经调度门停
+        # 循环重定位:豁免步连续执行,非豁免待执行步经调度门返回 await_dispatch

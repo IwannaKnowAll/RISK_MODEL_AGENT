@@ -126,12 +126,13 @@
 【全步骤逐停调度纪律】(生效层:状态机层+提示词层)
 
 1. 单步语义
-- agents/scheduler.py advance 每次调用至多执行一步:定位 → 全步骤调度门 → 缺参前置门 → 直调 → 解析;成功即重定位下一步,pending → 返回「await_dispatch」(本轮放行已消耗);决策暂停(paused)/缺参(need_params)/非 success(stopped)同停
+- agents/scheduler.py advance 非豁免步每次调用至多执行一步:定位 → 全步骤调度门 → 缺参前置门 → 直调 → 解析;成功即重定位下一步,非豁免 pending → 返回「await_dispatch」(本轮放行已消耗);决策暂停(paused)/缺参(need_params)/非 success(stopped)同停
+- 统计步调度豁免(单源 scheduler.DISPATCH_EXEMPT_STEPS,7 步:缺失单一值统计(missing_single_stats)/IV衰减率统计(iv_decay_stats)/PSI统计(psi_stats)/统计量宽表合并(stat_wide_merge)/相关性聚簇(correlation_cluster)/预模型重要度(pre_model_importance)/统计量宽表补齐(stat_wide_complete)):纯统计量计算无决策语义,跳调度门且同一次 advance 连续执行,遇非豁免待执行步返 await_dispatch;fst_var_select/final_var_select 前置分析路由不豁免
 - 信封即状态事实源,locate_next 定位口径不变;规则初筛(fst_var_select)前置分析门路由不变(analysis_fst_var_select 信封 user_confirmed,见 AGENTS.md 2.4)
 
 2. 全步骤调度门
-- 所有待执行步(含非决策步与 fst_var_select 前置分析路由)未放行一律不直调,返回 state=「await_dispatch」(携带 step/agent/summary)
-- 放行匹配单源 scheduler.is_dispatch_release:对话输入以「继续/执行/开始」开头;webui 确认卡写回与失败重试视为用户显式放行(dispatch_approved=True),执行一步即停
+- 所有非豁免待执行步(含非决策步与 fst_var_select/final_var_select 前置分析路由)未放行一律不直调,返回 state=「await_dispatch」(携带 step/agent/summary);豁免统计步不受此门约束(见第 1 节)
+- 放行匹配单源 scheduler.is_dispatch_release:对话输入以「继续/执行/开始」开头;webui 确认卡写回与失败重试视为用户显式放行(dispatch_approved=True),执行一步即停(后续豁免统计步连续执行至下一道门)
 - JSON 入参登记不构成放行:只登记+回显,不执行
 - 双门纪律:执行前调度确认门(本条)+决策步执行后结果确认门(user_confirmed,【决策点结构化确认契约】不变)均须通过,缺一不得推进下游
 
@@ -145,9 +146,10 @@
 - JSON 登记轮(未发生调度):只出回答块,回显已登记入参并提示回复「继续」执行;禁止代放行、禁止抢跑下游
 
 5. 验收
-- 任一步 success 后 advance 返回 await_dispatch 且下一步信封未生成;用户放行后执行一步又停
+- 任一非豁免步 success 后 advance 返回 await_dispatch 且下一非豁免步信封未生成;用户放行后执行一步又停(其间豁免统计步连续执行完毕)
+- 豁免统计步未放行也执行,且与相邻豁免步同一次 advance 连续完成;遇非豁免待执行步停于 await_dispatch
 - data_peek 未放行同样停;新文件登记+放行后重执行覆写信封
-- fst_var_select 前置分析路由同受调度门;阈值确认门行为不变
+- fst_var_select/final_var_select 前置分析路由同受调度门;阈值确认门行为不变
 
 【自然语言入参解析】(agents/param_parser.py,仅 webui server 入口)
 

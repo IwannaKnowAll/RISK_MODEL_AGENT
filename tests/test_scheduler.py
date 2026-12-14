@@ -198,6 +198,105 @@ def test_dispatch_gate_final_route(envelope, cfg):
     assert r["state"] == "stopped" and r["step"] == "final_var_select"
 
 
+def _stub_stats(monkeypatch, fail_step=None):
+    """统计 Agent 打桩:写成功信封返状态行(豁免链单测隔离真实计算);
+    fail_step 指定步落失败信封返 error/exit 2"""
+    from agents.stats_agent import StatsAgent
+    from tools.common.artifact import write_artifact
+
+    def fake(self, params, **kw):
+        p = json.loads(params) if isinstance(params, str) else params
+        step = p["step"]
+        if step == fail_step:
+            out = write_artifact(RUN, step, "tests/stub", params={}, status="error",
+                                 error={"code": "business_error", "message": "stub失败", "hint": "重试"},
+                                 out_dir="errors")
+            return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2},
+                              ensure_ascii=False)
+        out = write_artifact(RUN, step, "tests/stub", params={}, status="success",
+                             results={}, summary={"stub": step})
+        return json.dumps({"out": out, "status": "success", "summary": {"stub": step}, "exit_code": 0},
+                          ensure_ascii=False)
+    monkeypatch.setattr(StatsAgent, "call", fake)
+
+
+def _fill_to_join(envelope):
+    """预置信封至宽表连接(data_join)完成,统计步待执行"""
+    envelope("data_peek")
+    envelope("column_role_infer", {"user_confirmed": True})
+    envelope("pre_join_clean")
+    envelope("data_join", {"phase": "joined"})
+
+
+def test_exempt_stats_chain_no_release(envelope, monkeypatch):
+    """统计步调度豁免:未放行也执行,4 统计步同一次 advance 连续完成,
+    停于非豁免的 fst_var_select 前置分析路由(await_dispatch),分析信封不生成"""
+    _stub_stats(monkeypatch)
+    _fill_to_join(envelope)
+    r = advance(RUN)
+    assert [e["step"] for e in r["executed"]] == [
+        "missing_single_stats", "iv_decay_stats", "psi_stats", "stat_wide_merge"]
+    assert r["state"] == "await_dispatch" and r["step"] == "fst_var_select"
+    assert r["agent"] == "analysis_agent"
+    assert r["summary"] == r["executed"][-1]["summary"]
+    for e in r["executed"]:
+        assert Path("artifacts", RUN, f"{RUN}_{e['step']}.json").exists()
+    assert not Path("artifacts", RUN, f"{RUN}_analysis_fst_var_select.json").exists()
+
+
+def test_exempt_chain_after_fst_confirm(envelope, monkeypatch):
+    """初筛确认后:放行执行筛选(非豁免,消耗放行)+3 豁免统计步连续执行,
+    停于终筛前置分析路由;再次未放行调用 executed==[](放行已消耗)"""
+    from agents.screen_agent import ScreenAgent
+    _stub_stats(monkeypatch)
+    _fill_to_join(envelope)
+    envelope("missing_single_stats")
+    envelope("iv_decay_stats")
+    envelope("psi_stats")
+    envelope("stat_wide_merge", {})
+    envelope("analysis_fst_var_select", {"user_confirmed": True})
+
+    def fake_screen(self, params, **kw):
+        # 筛选完成口径:waterfall 写回 stat_wide_merge 信封(AGENTS 2.4 特判)
+        env_path = Path("artifacts", RUN, f"{RUN}_stat_wide_merge.json")
+        env = json.loads(env_path.read_text(encoding="utf-8"))
+        env["results"]["waterfall"] = []
+        env_path.write_text(json.dumps(env, ensure_ascii=False), encoding="utf-8")
+        return json.dumps({"out": str(env_path), "status": "success",
+                           "summary": {"stub": "fst_var_select"}, "exit_code": 0}, ensure_ascii=False)
+    monkeypatch.setattr(ScreenAgent, "call", fake_screen)
+
+    r = advance(RUN, dispatch_approved=True)
+    assert [e["step"] for e in r["executed"]] == [
+        "fst_var_select", "correlation_cluster", "pre_model_importance", "stat_wide_complete"]
+    assert r["state"] == "await_dispatch" and r["step"] == "final_var_select"
+    assert r["agent"] == "analysis_agent"
+    r2 = advance(RUN)
+    assert r2["state"] == "await_dispatch" and r2["step"] == "final_var_select" and r2["executed"] == []
+
+
+def test_exempt_chain_stops_on_failure(envelope, monkeypatch):
+    """豁免链中失败即停:iv_decay_stats 失败 → stopped,executed 含已成功步与失败步,
+    下游 psi_stats 信封不生成"""
+    _stub_stats(monkeypatch, fail_step="iv_decay_stats")
+    _fill_to_join(envelope)
+    r = advance(RUN)
+    assert r["state"] == "stopped" and r["step"] == "iv_decay_stats"
+    assert [e["step"] for e in r["executed"]] == ["missing_single_stats", "iv_decay_stats"]
+    assert r["error"]["code"] == "business_error"
+    assert not Path("artifacts", RUN, f"{RUN}_psi_stats.json").exists()
+
+
+def test_exempt_route_analysis_not_exempt(envelope, monkeypatch):
+    """前置分析路由不豁免:终筛分析信封缺失且未放行 → await_dispatch,零执行"""
+    _stub_stats(monkeypatch)
+    _fill_to_final(envelope)
+    r = advance(RUN)
+    assert r["state"] == "await_dispatch" and r["step"] == "final_var_select"
+    assert r["agent"] == "analysis_agent" and r["executed"] == []
+    assert not Path("artifacts", RUN, f"{RUN}_analysis_final_var_select.json").exists()
+
+
 def _write_csv(sandbox, name, text="a,b\n1,2\n3,4\n"):
     """沙箱合成 csv(AGENTS 8.2),返回相对路径供 data_peek 入参"""
     d = sandbox / "data"
