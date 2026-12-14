@@ -69,11 +69,13 @@ select { font: inherit; max-width: 100%; }
 .msg-body.md table.md-table th { background: var(--bg-head); }
 .msg-body.md a { color: var(--accent); }
 .msg-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
-/* 用户气泡悬停工具栏:时间(HH:mm)+删除+轮级回退;默认隐藏,悬停整条气泡显示 */
-.msg-toolbar { display: none; align-items: center; gap: 6px; margin-top: 2px; }
-.msg-user:hover .msg-toolbar { display: flex; }
+/* 用户气泡工具栏:时间(HH:mm)+删除+轮级回退;常占位 22px 防悬停时气泡跳动,默认不可见,悬停整条气泡显示 */
+.msg-toolbar { display: flex; align-items: center; gap: 6px; margin-top: 2px;
+  height: 22px; visibility: hidden; }
+.msg-user:hover .msg-toolbar { visibility: visible; }
 .msg-toolbar .msg-time { font-size: 11px; color: var(--muted); }
-.msg-toolbar button { font-size: 11px; padding: 0 6px; }
+.msg-toolbar button { font-size: 11px; padding: 0 6px; display: inline-flex; align-items: center; }
+.msg-toolbar button svg { display: block; }
 /* 调度参数气泡:头部可点击收缩/展开,默认展开;收缩后内容区隐藏仅剩头部一行 */
 .dispatch-head { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .dispatch-toggle { font-size: 11px; padding: 0 6px; flex: none; }
@@ -1484,13 +1486,16 @@ function attachUserToolbar(wrap, m, idx) {
     bar.appendChild(t);
   }
   const del = document.createElement("button");
-  del.textContent = "删除";
+  /* 垃圾桶图标:盖线+顶部提手+梯形桶身+两条竖线,16×16 线性 stroke1.5 */
+  del.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11"/><path d="M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5"/><path d="M4.2 4.5l.8 9a1 1 0 0 0 1 .9h4a1 1 0 0 0 1-.9l.8-9"/><path d="M6.7 7v4.5M9.3 7v4.5"/></svg>';
   del.title = "从对话框与持久化上下文删除该条消息及其回复";
   del.addEventListener("click", () => renderMsgDeleteCard(idx));
   bar.appendChild(del);
   if (Array.isArray(m.executed)) {
     const rb = document.createElement("button");
-    rb.textContent = "回退到本轮对话发起前";
+    /* 撤销图标:左箭头+弧形轨迹,16×16 线性 stroke1.5 */
+    rb.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5L2.5 6 6 9.5"/><path d="M2.5 6h7a4 4 0 0 1 0 8H6"/></svg>';
+    rb.title = "回退到本轮对话发起前";
     rb.addEventListener("click", () => renderTurnRollbackCard(idx));
     bar.appendChild(rb);
   }
