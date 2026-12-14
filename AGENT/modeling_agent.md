@@ -30,7 +30,7 @@
 【超参评价规则】
 
 - status 列:overfit=true → 「Fail」,否则「Success」;无硬淘汰,Fail 行保留在对比表供用户参考
-- 排序:config「params_sort_rules」为列表 [{metric, weight}],默认 [{"metric": "oot_ks", "weight": 1.0}];综合分 = Σ weight × 该行 metric 列值,降序;并列按 trial_id 升序稳定排序。规则结构即未来 UI 自定义入口:UI 仅编辑该 config 段,代码不另设排序逻辑
+- 排序:第一键 status(Success 组在前、Fail 组后置,无硬淘汰仅后置);组内按 config「params_sort_rules」(列表 [{metric, weight}],默认 [{"metric": "oot_ks", "weight": 1.0}])综合分 = Σ weight × 该行 metric 列值降序,并列按 trial_id 升序稳定排序;top_n 截断在排序后。规则结构即未来 UI 自定义入口:UI 仅编辑该 config 段,代码不另设排序逻辑
 - 排序 metric 列在 trials 中缺失或任一参与排序行该列值为 null → business_error(退出码 2),失败信封落 errors/,不猜默认值
 - 候选数:「top_n_trials」(默认 50)= 排序后取前 N 行入对比表;筛选为 params_sort_rules 硬规定,不出理由
 - 默认 chosen = 排序第 1 名(参数列),user_confirmed=false 待用户确认
@@ -101,7 +101,7 @@
 - 产物:{run_id}_bayes_search.json,results={features, best_params(=首行参数列), trials, study{n_trials, objective, TPE_seed, best_trial_id, best_value}, warning?}
 
 **SHAP贡献分析(shap_contrib_analysis,tools/shap_contrib.py,建模 Agent)**
-- 候选:读贝叶斯寻参(bayes_search)信封 trials,复用 tools/common/eval_tables.py rank_trials(与超参挑选同 params_sort_rules)排序取 TOP「shap_top_n」(默认 20);排序 metric 缺失/null → business_error,口径同超参挑选
+- 候选:读贝叶斯寻参(bayes_search)信封 trials,复用 tools/common/eval_tables.py rank_trials(与超参挑选同 params_sort_rules,status 前置同口径)排序取 TOP「shap_top_n」(默认 20);排序 metric 缺失/null → business_error,口径同超参挑选
 - 重训:逐 trial 口径与 bayes_search 完全一致(base_data 划分 random_state=trial 值、test 早停、best_iteration、参数别名/固定参数同),复用 bayes_search 训练函数,不重写训练逻辑
 - SHAP:booster.predict(pred_contrib=True)(LightGBM 内置精确 TreeSHAP,零新增依赖),在 raw margin(log-odds)上计算;KS/AUC 为排序性指标,score 单调变换不影响归因结论;test/oot 两群体各算一次
 - 漂移指标(逐特征,drift_table 行按 features 顺序):mean_shap_test/mean_shap_oot(带符号均值,方向)、mean_abs_shap_test/mean_abs_shap_oot;share=mean_abs_shap/Σmean_abs_shap(群体内);share_delta=|share_oot−share_test|∈[0,1];Σmean_abs_shap=0 → share/share_delta 置 null+warning

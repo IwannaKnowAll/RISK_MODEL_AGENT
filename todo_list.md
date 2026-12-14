@@ -13,6 +13,18 @@
 9. 完善功能、tools，补足功能链路，最后再进前端
 10. 用户侧产品功能:工作流编排画布、任务列表、详情页、人工干预入口
 11. 运维体系:埋点、监控、告警、日志检索、版本管理
+12. 完善harness：
+    1. 上下文context怎么管理
+    2. memory怎么保存
+       1. 长短期记忆的策略，分别是什么
+    3. tools call 如何设计（着重优化）、tools和LLM推理的时机
+       1. 权限问题
+       2. 阶段状态问题
+    4. 长任务如何编排（考虑加回退，如：SHAP分析后发现某些指标异常，删除后重跑）
+    5. 出错怎么办？策略是什么？
+       1. 断点续传？
+       2. 从头开始？
+    6. harness的评测
 
 # 裁决记录
 
@@ -56,10 +68,10 @@
 
 ## 2026-12-07 SHAP贡献分析裁决(文档轮已落,实现轮待批)
 
-- 新增 WORKFLOW 步 SHAP贡献分析(shap_contrib_analysis),建模 Agent,位于贝叶斯寻参(bayes_search)与超参挑选(hyperparam_choose)之间,无决策点;注册表 18→19 步
-- 口径:test→oot 衰减归因;复用 rank_trials 取 TOP shap_top_n(默认 20,config 新键),逐 trial 按 bayes_search 同口径重训,LightGBM pred_contrib 精确 TreeSHAP 零新增依赖;share=群体内 mean_abs_shap 占比,share_delta=|share_oot−share_test| 有界 [0,1]
-- LLM 调整建议落库 llm_advice:AGENTS.md 3.1 增例外二,固定标注「仅参考建议，不构成决策」;hyperparam_choose candidates 加 SHAP 漂移摘要 3 列(纯抽取,TOP shap_top_n 之外 trial 置 null),排序逻辑不消费 shap 列
-- 实现轮待做:tools/shap_contrib.py + mocks 镜像 + agents/modeling_agent.py 新步函数与加列 + scheduler 注册 + default_config shap_top_n + L1 金样本/L2 19 步/L3 复现
+- 新增 WORKFLOW 步 SHAP贡献分析(shap\_contrib\_analysis),建模 Agent,位于贝叶斯寻参(bayes\_search)与超参挑选(hyperparam\_choose)之间,无决策点;注册表 18→19 步
+- 口径:test→oot 衰减归因;复用 rank\_trials 取 TOP shap\_top\_n(默认 20,config 新键),逐 trial 按 bayes\_search 同口径重训,LightGBM pred\_contrib 精确 TreeSHAP 零新增依赖;share=群体内 mean\_abs\_shap 占比,share\_delta=|share\_oot−share\_test| 有界 \[0,1]
+- LLM 调整建议落库 llm\_advice:AGENTS.md 3.1 增例外二,固定标注「仅参考建议，不构成决策」;hyperparam\_choose candidates 加 SHAP 漂移摘要 3 列(纯抽取,TOP shap\_top\_n 之外 trial 置 null),排序逻辑不消费 shap 列
+- 实现轮待做:tools/shap\_contrib.py + mocks 镜像 + agents/modeling\_agent.py 新步函数与加列 + scheduler 注册 + default\_config shap\_top\_n + L1 金样本/L2 19 步/L3 复现
 
 # 占位未定义项
 
