@@ -98,8 +98,9 @@ select { font: inherit; max-width: 100%; }
   min-height: 200px; max-height: 50vh; }
 .qr-list-inner { width: max-content; min-width: 100%; } /* 内层撑最宽行宽:全行等宽,复选框 sticky 全横滚程生效 */
 .qr-row { display: flex; align-items: center; width: 100%;
-  padding: 3px 6px; border-bottom: 1px solid var(--bg-head); }
-.qr-check { flex: none; position: sticky; left: 0; background: #fff; padding-right: 6px; z-index: 1; }
+  padding: 3px 6px 3px 0; border-bottom: 1px solid var(--bg-head); }
+/* 左内边距置 sticky 元素内:自然位==吸附位,起滚不跳;白底遮满左列 */
+.qr-check { flex: none; position: sticky; left: 0; background: #fff; padding: 0 6px; z-index: 1; }
 .qr-text { white-space: nowrap; cursor: text; }
 .qr-side { flex: none; display: flex; flex-direction: column; gap: 6px; }
 .qr-side button { font-size: 16px; width: 32px; }
