@@ -156,7 +156,8 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .tpl-ph { color: var(--accent); }
 .param-guide { font-size: 12px; color: var(--muted); white-space: pre-wrap; margin-top: 4px; }
 
-/* ============ 确认卡/失败卡(CHAT 列消息流内) ============ */
+/* ============ 确认卡/失败卡:确认卡族在预览列【确认卡】视图,失败卡/缺参引导卡留 CHAT ============ */
+#confirm-cards { padding: 8px; }
 .confirm-card { border: 1px solid var(--accent); border-radius: 6px; padding: 8px;
   margin: 8px 0; background: #fff; }
 .confirm-card.done { opacity: .55; }
@@ -267,6 +268,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
     <div class="col-head">
       <div id="preview-tabs">
         <button data-view="file" class="active">文件预览</button>
+        <button data-view="confirm">确认卡</button>
         <button data-view="runs">任务列表</button>
         <button data-view="detail">详情</button>
         <button data-view="canvas">画布</button>
@@ -283,6 +285,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
         </div>
         <div id="file-preview-body"><div class="placeholder">单击右侧资源管理器中的文件预览</div></div>
       </div>
+      <div id="view-confirm" class="view"><div id="confirm-cards"><div class="placeholder">暂无确认卡</div></div></div>
       <div id="view-runs" class="view"><div id="runs-body"><div class="placeholder">加载中…</div></div></div>
       <div id="view-detail" class="view"><div id="detail-body"><div class="placeholder">加载中…</div></div></div>
       <div id="view-canvas" class="view"><div id="canvas-body"><div class="placeholder">加载中…</div></div></div>
@@ -965,18 +968,25 @@ function paramTplBox(step, template) {
 function activeCard(step) {
   return document.querySelector('.confirm-card[data-step="' + step + '"]:not(.done)');
 }
-function cardShell(step, title, fail) {
-  const box = $("chat-messages");
-  const ph = box.querySelector(".placeholder");
-  if (ph) ph.remove();
+/* 卡族路由:默认入预览列【确认卡】视图(决策确认/回退/删除卡),创建即切视图,CHAT 留系统行占位;
+   chat=true 留 CHAT 消息流(失败卡/缺参引导卡) */
+function cardShell(step, title, fail, chat) {
   const card = document.createElement("div");
   card.className = "confirm-card" + (fail ? " fail-card" : "");
   card.dataset.step = step;
   const h = document.createElement("h4");
   h.textContent = title;
   card.appendChild(h);
+  const box = chat ? $("chat-messages") : $("confirm-cards");
+  const ph = box.querySelector(".placeholder");
+  if (ph) ph.remove();
   box.appendChild(card);
-  box.scrollTop = box.scrollHeight;
+  if (chat) {
+    box.scrollTop = box.scrollHeight;
+  } else {
+    switchView("confirm");
+    addLine("已生成确认卡:" + title + ",请在预览列【确认卡】视图处理", "msg-system");
+  }
   return card;
 }
 function disableCard(card) {
@@ -1325,7 +1335,7 @@ async function renderHyperCard(results) {
 /* 失败卡:code/message/hint 三要素 + 用户触发重试 */
 function renderFailCard(step, err) {
   if (activeCard(step)) return;
-  const card = cardShell(step, "失败重试 " + stepLabel(step), true);
+  const card = cardShell(step, "失败重试 " + stepLabel(step), true, true);
   const d = document.createElement("div");
   d.className = "fail-detail";
   d.textContent = "code: " + (err.code || "") + " / message: " + (err.message || "");
@@ -1499,7 +1509,7 @@ function addSource(text) {
 function renderNeedParamsCard(e) {
   const old = document.querySelector('.confirm-card[data-kind="need_params"][data-step="' + e.step + '"]');
   if (old) old.remove();
-  const card = cardShell(e.step, "缺少入参:" + e.label);
+  const card = cardShell(e.step, "缺少入参:" + e.label, false, true);
   card.dataset.kind = "need_params";
   const miss = document.createElement("div");
   miss.className = "fail-detail";
@@ -1579,6 +1589,7 @@ async function switchRun(runId) {
   refreshRunViews();
   const box = $("chat-messages");
   box.innerHTML = "";
+  $("confirm-cards").innerHTML = '<div class="placeholder">暂无确认卡</div>'; // run 切换清空,locate 补渲染
   setChatEnabled(false);
   $("run-rollback").disabled = !runId;
   $("run-delete").disabled = !runId;
