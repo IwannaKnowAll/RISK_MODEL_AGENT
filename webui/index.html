@@ -82,8 +82,10 @@ select { font: inherit; max-width: 100%; }
 /* ============ 快速回复:chip 行 + 管理模态 ============ */
 #quick-reply-row { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px 0; }
 #qr-chips { flex: 1; display: flex; gap: 6px; overflow-x: auto; }
+/* 超长截断:限宽 240px ellipsis,全文走 title 悬停;管理列表行不截断保留横滚 */
 .qr-chip { flex: none; white-space: nowrap; font-size: 12px; padding: 2px 10px; border-radius: 12px;
-  border: 1px solid var(--accent); color: var(--accent); background: #fff; }
+  border: 1px solid var(--accent); color: var(--accent); background: #fff;
+  max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .qr-chip:hover { background: #dce9fb; }
 /* 按钮纵列:【回复】正对【发送】上方,同宽右缘对齐 */
 #chat-btn-col { flex: none; display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
@@ -2164,7 +2166,11 @@ function openQrEdit(id) {
   ta.focus();
   ta.select(); // 编辑默认全选
 }
-function updateQrPreview() { $("qr-edit-preview").textContent = $("qr-edit-text").value || "(空)"; }
+function updateQrPreview() {
+  const b = $("qr-edit-preview");
+  b.textContent = $("qr-edit-text").value || "(空)";
+  b.title = b.textContent; // 超长截断后悬停显全文
+}
 async function confirmQrEdit() {
   const text = $("qr-edit-text").value.trim();
   if (!text) { alert("回复文本不能为空"); return; }
