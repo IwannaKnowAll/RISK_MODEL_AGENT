@@ -85,7 +85,9 @@ select { font: inherit; max-width: 100%; }
 .qr-chip { flex: none; white-space: nowrap; font-size: 12px; padding: 2px 10px; border-radius: 12px;
   border: 1px solid var(--accent); color: var(--accent); background: #fff; }
 .qr-chip:hover { background: #dce9fb; }
-#qr-manage { flex: none; } /* 行右端,正对【发送】上方 */
+/* 按钮纵列:【回复】正对【发送】上方,同宽右缘对齐 */
+#chat-btn-col { flex: none; display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+#chat-btn-col button { width: 100%; }
 .qr-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex;
   align-items: center; justify-content: center; z-index: 50; }
 .qr-overlay[hidden] { display: none; }
@@ -247,11 +249,13 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
     </div>
     <div id="quick-reply-row">
       <div id="qr-chips"></div>
-      <button id="qr-manage" title="管理快速回复">回复</button>
     </div>
     <div id="chat-input-row">
       <textarea id="chat-input" rows="2" placeholder="自然语言或 JSON 登记入参,回显后回复「继续」执行;Enter 发送,Shift+Enter 换行" disabled></textarea>
-      <button id="chat-send" disabled>发送</button>
+      <div id="chat-btn-col">
+        <button id="qr-manage" title="管理快速回复">回复</button>
+        <button id="chat-send" disabled>发送</button>
+      </div>
     </div>
   </div>
   <div id="split-1" class="splitter"></div>
