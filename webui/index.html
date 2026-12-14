@@ -38,7 +38,8 @@ select { font: inherit; max-width: 100%; }
 .msg-body { padding: 6px 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
 .msg-user .msg-body { background: #dce9fb; }
 .msg-assistant .msg-body { background: var(--bg); border: 1px solid var(--border); }
-.msg-system { font-size: 12px; color: var(--muted); padding: 2px 4px; }
+.msg-system { font-size: 12px; color: #000; padding: 2px 4px; } /* 事件行:动作文本黑 */
+.msg-system .step-name { color: #2563EB; } /* 工作流步骤名蓝,与调度参数字段蓝同源 */
 .msg-guide { font-size: 12px; color: var(--danger); padding: 2px 4px; } /* 补参/调度确认引导:红色醒目 */
 .msg-error { font-size: 12px; color: var(--danger); padding: 2px 4px; }
 .msg-source { font-size: 11px; color: var(--muted); padding: 0 4px 2px; word-break: break-all; }
@@ -786,6 +787,21 @@ function addLine(text, cls) {
   box.scrollTop = box.scrollHeight;
   return d;
 }
+/* 事件行拆色:动作文本黑 + 步骤名蓝;e.label 为结构化字段,DOM 拆段不用正则猜名 */
+function addStepLine(prefix, label, tail) {
+  const box = $("chat-messages");
+  const d = document.createElement("div");
+  d.className = "msg-system";
+  d.appendChild(document.createTextNode(prefix));
+  const s = document.createElement("span");
+  s.className = "step-name";
+  s.textContent = label;
+  d.appendChild(s);
+  if (tail) d.appendChild(document.createTextNode(tail));
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+  return d;
+}
 
 function setChatEnabled(enabled) {
   $("chat-input").disabled = !enabled;
@@ -1417,10 +1433,10 @@ function handleProcessEvent(e) {
   } else if (e.type === "step_start") {
     const np = document.querySelector('.confirm-card[data-kind="need_params"][data-step="' + e.step + '"]');
     if (np) np.remove(); // 补参后步骤开始执行,引导卡撤下
-    addLine("正在执行 " + e.label + "…", "msg-system");
+    addStepLine("正在执行 ", e.label, "…");
   } else if (e.type === "step_end") {
     if (e.status === "success") {
-      addLine("已完成 " + e.label, "msg-system");
+      addStepLine("已完成 ", e.label, "");
     } else {
       addLine("失败 " + e.label + "(" + e.status + ")", "msg-error");
     }
@@ -1428,7 +1444,7 @@ function handleProcessEvent(e) {
     refreshTree(); // 步骤落库后目录树刷新
   } else if (e.type === "state") {
     if (e.state === "paused") {
-      addLine("待确认 " + e.label + ",请在确认卡完成确认", "msg-system");
+      addStepLine("待确认 ", e.label, ",请在确认卡完成确认");
       renderConfirmCard(e.step, e.results || {});
     } else if (e.state === "stopped") {
       const err = e.error || {};
@@ -1448,10 +1464,10 @@ function handleProcessEvent(e) {
   } else if (e.type === "confirmed") {
     const card = activeCard(e.step);
     if (card) disableCard(card);
-    addLine("已确认 " + e.label + ",执行下一步(一步即停)", "msg-system");
+    addStepLine("已确认 ", e.label, ",执行下一步(一步即停)");
     setChatEnabled(false); // 后台 advance 推进中
   } else if (e.type === "retry") {
-    addLine("重试 " + e.label, "msg-system");
+    addStepLine("重试 ", e.label, "");
     setChatEnabled(false);
   } else if (e.type === "advance_error") {
     addLine("推进异常:" + e.message, "msg-error");
@@ -1459,7 +1475,7 @@ function handleProcessEvent(e) {
   } else if (e.type === "rollback") {
     /* 展示历史已服务端按步骤锚截断:重渲染同步回撤(信封即事实源) */
     switchRun(store.runId).then(() => {
-      addLine("已回退至 " + e.label + ",目标步及下游信封已作废,发送消息继续推进", "msg-system");
+      addStepLine("已回退至 ", e.label, ",目标步及下游信封已作废,发送消息继续推进");
     });
     refreshTree();
   }
