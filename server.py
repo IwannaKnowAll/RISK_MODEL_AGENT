@@ -989,6 +989,41 @@ def delete_run(run_id: str):
     return {"run_id": run_id, "status": "deleted", "deleted": will_delete}
 
 
+#============== 快速回复(全局共享,跨 run;workspace/ 已 gitignore) ===============
+
+QUICK_REPLIES_PATH = ROOT / "workspace" / "quick_replies.json"
+
+
+@app.get("/api/quick_replies")
+def get_quick_replies():
+    """快速回复列表(数组序=显示序);文件不存在回空列表"""
+    if not QUICK_REPLIES_PATH.exists():
+        return {"replies": []}
+    return {"replies": json.loads(QUICK_REPLIES_PATH.read_text(encoding="utf-8"))["replies"]}
+
+
+@app.put("/api/quick_replies")
+def put_quick_replies(payload: dict = Body(...)):
+    """整体覆盖写:新建/编辑/删除/排序共用单一写端点;
+    边界校验:replies 为列表,每项 id/text 非空字符串且 id 唯一;原子写 tmp+os.replace(同会话落盘惯例)"""
+    replies = payload.get("replies")
+    if not isinstance(replies, list):
+        raise HTTPException(status_code=400, detail="replies 须为列表")
+    seen = set()
+    for r in replies:
+        if (not isinstance(r, dict) or not isinstance(r.get("id"), str) or not r["id"].strip()
+                or not isinstance(r.get("text"), str) or not r["text"].strip()):
+            raise HTTPException(status_code=400, detail="快速回复项须含非空字符串 id 与 text")
+        if r["id"] in seen:
+            raise HTTPException(status_code=400, detail="快速回复 id 重复")
+        seen.add(r["id"])
+    QUICK_REPLIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = QUICK_REPLIES_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"replies": replies}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, QUICK_REPLIES_PATH)
+    return {"replies": replies}
+
+
 #============== 资源管理器与文件预览 ===============
 
 EXCLUDE_DIRS = {".git", "__pycache__", ".pytest_cache"}  # 目录树排除非内容目录
