@@ -340,7 +340,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
   <div class="qr-edit-modal">
     <div class="qr-modal-head"><b>删除快速回复</b></div>
     <div class="qr-del-text" id="qr-del-text"></div>
-    <div class="cc-actions"><button id="qr-del-ok">确认删除</button><button id="qr-del-cancel">取消</button></div>
+    <div class="cc-actions"><button id="qr-del-ok">确认</button><button id="qr-del-cancel">取消</button></div>
   </div>
 </div>
 
@@ -1000,6 +1000,17 @@ function disableCard(card) {
   card.classList.add("done");
   card.querySelectorAll("input,select,button").forEach((el) => (el.disabled = true));
 }
+/* 取消即整卡撤下(零变动);确认卡视图清空时补占位;locate 补渲染可恢复 */
+function removeCard(card) {
+  const box = card.parentElement;
+  card.remove();
+  if (box && box.id === "confirm-cards" && !box.querySelector(".confirm-card")) {
+    const ph = document.createElement("div");
+    ph.className = "placeholder";
+    ph.textContent = "暂无确认卡";
+    box.appendChild(ph);
+  }
+}
 function ccTable(card, headers) {
   const wrap = document.createElement("div");
   wrap.className = "cc-table-wrap";
@@ -1076,6 +1087,13 @@ function ccSubmit(card, label, onClick) {
   btn.textContent = label;
   btn.addEventListener("click", onClick);
   row.appendChild(btn);
+  const cancel = document.createElement("button");
+  cancel.textContent = "取消";
+  cancel.addEventListener("click", () => {
+    removeCard(card);
+    addLine("已取消确认,零变动;切换 run 可恢复确认卡", "msg-system");
+  });
+  row.appendChild(cancel);
   const hint = document.createElement("span");
   hint.className = "cc-hint";
   hint.textContent = "确认后写回信封与 config,执行下一步一步即停,再回复「继续」推进";
@@ -1161,10 +1179,16 @@ async function renderRoleCard(results) {
   const startBtn = document.createElement("button");
   startBtn.textContent = "开始拼表前清洗(pre_join_clean)";
   startBtn.disabled = true;
+  const cancelBtn = document.createElement("button");
+  cancelBtn.textContent = "取消";
+  cancelBtn.addEventListener("click", () => {
+    removeCard(card);
+    addLine("已取消确认,零变动;切换 run 可恢复确认卡", "msg-system");
+  });
   const hint = document.createElement("span");
   hint.className = "cc-hint";
   hint.textContent = "预检只读不写回,可反复修改反复预检;开始才写回最近一次预检解析的入参并继续 WORKFLOW";
-  actions.append(preBtn, startBtn, hint);
+  actions.append(preBtn, startBtn, cancelBtn, hint);
   card.appendChild(actions);
   const collect = () => ({ column_roles: trs.map((t) => ({
     file_key: t.r.file_key, column: t.r.column,
@@ -1265,7 +1289,7 @@ async function renderFstCard(results) {
     tbody.appendChild(tr);
     trs.push({ statInp, opSel, valInp, lvlSel });
   }
-  ccSubmit(card, "确认阈值", () => {
+  ccSubmit(card, "确认", () => {
     const screen_rules = trs.map((t) => ({ stat: t.statInp.value, op: t.opSel.value,
       value: Number(t.valInp.value), level: t.lvlSel.value }));
     submitConfirm("fst_var_select", { screen_rules }, card);
@@ -1322,7 +1346,7 @@ function renderFinalCard(results) {
     det.appendChild(copyBtn);
     card.appendChild(det);
   }
-  ccSubmit(card, "确认终筛", () => {
+  ccSubmit(card, "确认", () => {
     const manual_drop = trs.filter((t) => t.chk.checked).map((t) => t.feature);
     submitConfirm("final_var_select", { manual_drop }, card);
   });
@@ -1352,7 +1376,7 @@ async function renderHyperCard(results) {
     }
     tbody.appendChild(tr);
   }
-  ccSubmit(card, "确认超参", () => {
+  ccSubmit(card, "确认", () => {
     const row = candidates.find((c) => c.trial_id === chosen);
     if (!row) { addLine("请先选择一个 trial", "msg-error"); return; }
     const chosen_params = {};
@@ -1514,12 +1538,12 @@ async function renderMsgDeleteCard(idx) {
   const row = document.createElement("div");
   row.className = "cc-actions";
   const ok = document.createElement("button");
-  ok.textContent = "确认删除";
+  ok.textContent = "确认";
   ok.disabled = true;
   const cancel = document.createElement("button");
   cancel.textContent = "取消";
   cancel.addEventListener("click", () => {
-    disableCard(card);
+    removeCard(card);
     addLine("已取消删除,零变动", "msg-system");
   });
   const hint = document.createElement("span");
@@ -1570,7 +1594,7 @@ async function renderTurnRollbackCard(idx) {
   const cancel = document.createElement("button");
   cancel.textContent = "取消";
   cancel.addEventListener("click", () => {
-    disableCard(card);
+    removeCard(card);
     addLine("已取消回退,零变动", "msg-system");
   });
   const hint = document.createElement("span");
@@ -1629,12 +1653,12 @@ async function renderDeleteCard() {
   const row = document.createElement("div");
   row.className = "cc-actions";
   const ok = document.createElement("button");
-  ok.textContent = "确认删除";
+  ok.textContent = "确认";
   ok.disabled = true;
   const cancel = document.createElement("button");
   cancel.textContent = "取消";
   cancel.addEventListener("click", () => {
-    disableCard(card);
+    removeCard(card);
     addLine("已取消删除,零变动", "msg-system");
   });
   const hint = document.createElement("span");
