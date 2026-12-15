@@ -5,9 +5,9 @@
 - 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
 
 负责:
-- 规则初筛(fst_var_select):调用 tools/fst_var_select.py,读取 config「screen_rules」与统计宽表,逐规则执行剔除/预警判定(只评估宽表已合并统计量对应的规则);kept/reason 写回宽表 csv;输出筛选瀑布表(每规则删除指标数、剩余指标数、累计删除比例),写入统计量宽表合并(stat_wide_merge)信封 results;不新增 artifact。执行前置:分析 Agent 产 IV/PSI 分位分箱分析供用户定阈值(见 AGENT/analysis_agent.md「初筛前置分析」),用户确认阈值(分析信封 user_confirmed=true)后才执行本步
-- 指标终筛(final_var_select):调用 tools/final_var_select.py,读取完整统计宽表(统计量宽表补齐(stat_wide_complete)产出),综合 IV、衰减率、PSI、重要度、簇内代表(corr.cluster_representative,默认 "iv" 簇内保留 IV 最高,可配 "importance");screen_options.drop_low_importance=true 时执行 gain_ratio 规则剔除;screen_options.manual_drop(前置分析确认卡写回)移出 selected;产出终筛清单。执行前置:分析 Agent 产终筛前置分析(存活指标统计量表+LLM 删除建议,见 AGENT/analysis_agent.md「终筛前置分析」),用户确认标记删除(分析信封 user_confirmed=true)后才执行本步
-- 决策点:初筛——前置分析两表供用户定阈值,确认后执行;终筛——决策门前置,前置分析统计量表+LLM 建议供用户标记删除(manual_drop),确认后执行(见 AGENT/analysis_agent.md「终筛前置分析」)
+- 规则初筛(fst_var_select):调用 tools/fst_var_select.py,读取 config「screen_rules」与统计宽表,逐规则执行剔除/预警判定(只评估宽表已合并统计量对应的规则);kept/reason 写回宽表 csv;输出筛选瀑布表(每规则删除指标数、剩余指标数、累计删除比例),写入统计量宽表合并(stat_wide_merge)信封 results;不新增 artifact。执行前置:分析 Agent 异步辅助产三张参考表+LLM 阈值建议(不经调度路由,见 AGENT/analysis_agent.md「初筛前置分析」),用户确认阈值(分析信封 user_confirmed=true)后才执行本步
+- 指标终筛(final_var_select):调用 tools/final_var_select.py,读取完整统计宽表(统计量宽表补齐(stat_wide_complete)产出),综合 IV、衰减率、PSI、重要度、簇内代表(corr.cluster_representative,默认 "iv" 簇内保留 IV 最高,可配 "importance");screen_options.drop_low_importance=true 时执行 gain_ratio 规则剔除;screen_options.manual_drop(前置分析确认卡写回)移出 selected;产出终筛清单。执行前置:分析 Agent 异步辅助产终筛前置分析(三块参考数据+LLM 删除建议,不经调度路由,见 AGENT/analysis_agent.md「终筛前置分析」),用户确认标记删除(分析信封 user_confirmed=true)后才执行本步
+- 决策点:初筛——前置分析三张表+LLM 阈值建议供用户定阈值,确认后执行;终筛——决策门前置,前置分析统计量表+LLM 建议供用户标记删除(manual_drop),确认后执行(见 AGENT/analysis_agent.md「终筛前置分析」)
 - 职责边界未提到的操作禁止执行
 
 
@@ -57,7 +57,7 @@
 【步骤详细口径】
 
 **规则初筛(fst_var_select,tools/fst_var_select.py,筛选 Agent,不新增 artifact)**
-- 前置:分析 Agent 产初筛前置分析(IV/PSI 分位分箱表,口径见 AGENT/analysis_agent.md「初筛前置分析」);用户确认阈值(分析信封 user_confirmed=true)后状态机才路由本 Agent 执行本步
+- 前置:分析 Agent 异步辅助产初筛前置分析(三张参考表+LLM 阈值建议,不经调度路由,口径见 AGENT/analysis_agent.md「初筛前置分析」);用户确认阈值(分析信封 user_confirmed=true)后状态机才路由本 Agent 执行本步
 - 读取 config「screen_rules」与统计宽表,逐规则执行剔除/预警判定(只评估宽表已合并统计量对应的规则,语义见本文件「screen_rules 语义」);kept/reason 写回宽表 csv
 - 输出筛选瀑布表(DataFrame):逐规则 {rule, dropped_count, remaining_count, cumulative_dropped_ratio}(每规则删除指标数、剩余指标数、累计删除比例),写入统计量宽表合并(stat_wide_merge)信封 results
 - 参数校验:screen_rules 缺失 → missing_param;stat/op/value/level 非法 → invalid_param(均落 errors/,退出码 2)
@@ -66,7 +66,7 @@
 - 初筛存活指标进入相关性聚簇(correlation_cluster)与预模型重要度(pre_model_importance)
 
 **指标终筛(final_var_select,tools/final_var_select.py,筛选 Agent)**
-- 前置:分析 Agent 产终筛前置分析(存活指标统计量表+LLM 删除建议,口径见 AGENT/analysis_agent.md「终筛前置分析」);用户确认标记删除(分析信封 user_confirmed=true)后状态机才路由本 Agent 执行本步
+- 前置:分析 Agent 异步辅助产终筛前置分析(三块参考数据+LLM 删除建议,不经调度路由,口径见 AGENT/analysis_agent.md「终筛前置分析」);用户确认标记删除(分析信封 user_confirmed=true)后状态机才路由本 Agent 执行本步
 - 读取完整统计宽表与 config:综合 IV、衰减率、PSI、重要度、簇内代表;簇内代表按「corr.cluster_representative」(默认 "iv" 簇内保留 IV 最高者,可配 "importance" 重要度优先);「screen_options.drop_low_importance」=true 时执行 gain_ratio 规则剔除;「screen_options.manual_drop」(前置分析确认卡写回,默认 [])移出 selected,reason=用户手工剔除,已被簇内去重/低重要度剔除的指标不重复落 dropped;输出保留/剔除全清单与逐条理由
 - 参数校验:screen_rules 缺失/非法 → missing_param/invalid_param(validate_rules 位于 tools/common/rules.py,与规则初筛共用);cluster_representative 须属 iv/importance、drop_low_importance 须为布尔、manual_drop 须为指标名字符串列表,非法 → invalid_param
 - 数据校验:宽表缺 kept 列(初筛未执行)或缺 cluster_id/gain/gain_ratio/rank 补齐列(补齐未执行)→ invalid_data(退出码 4),提示先执行对应上游步骤

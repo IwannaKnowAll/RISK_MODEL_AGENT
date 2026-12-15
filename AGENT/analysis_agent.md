@@ -5,8 +5,9 @@
 - 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
 - 数据分析职能:任何数据分析工作均由本 Agent 负责;只读 artifacts/ 与宽表,根据用户需求，对中间过程与最终结果输出数据类图表统计、文本类分析建议
 - 结论落库「{run_id}_analysis_<步骤英文名>.json」(步骤英文名以 AGENTS.md「命名事实源」注册表为准);analysis 文件不入 WORKFLOW、不作任何步骤的数据输入依赖(AGENTS.md 2.4)
-- 初筛前置分析(规则初筛 fst_var_select 前置,不入 WORKFLOW):调 tools/fst_var_select.py --analyze 产 IV/PSI 分位分箱分析文件供用户定阈值参考;用户确认阈值写回分析信封 user_confirmed=true 后,筛选 Agent 才执行初筛(决策门控非数据输入依赖)
-- 终筛前置分析(指标终筛 final_var_select 前置,不入 WORKFLOW):调 tools/final_var_select.py --analyze 产存活指标统计量表,再调 LLM 产删除建议写回 llm_advice(AGENTS.md 3.1 例外三);用户确认标记删除写回分析信封 user_confirmed=true 后,筛选 Agent 才执行终筛(决策门控非数据输入依赖)
+- 初筛前置分析(规则初筛 fst_var_select 前置,不入 WORKFLOW):调 tools/fst_var_select.py --analyze 产三张参考表(分位总览 quantile_overview/阈值敏感性 sensitivity/预设方案 presets),再调 LLM 产阈值建议写回 llm_advice(AGENTS.md 3.1 例外三);用户确认阈值写回分析信封 user_confirmed=true 后,筛选 Agent 才执行初筛(决策门控非数据输入依赖)
+- 终筛前置分析(指标终筛 final_var_select 前置,不入 WORKFLOW):调 tools/final_var_select.py --analyze 产三块参考数据(指标统计表 feature_stats/簇内对比 cluster_compare/重要度分布 importance_dist),再调 LLM 产删除建议写回 llm_advice(AGENTS.md 3.1 例外三);用户确认标记删除写回分析信封 user_confirmed=true 后,筛选 Agent 才执行终筛(决策门控非数据输入依赖)
+- 前置分析异步辅助(初筛/终筛通用,不入 WORKFLOW、不经调度路由):scheduler.locate_next 发现分析信封缺失直接返回 paused+analysis_pending(agent=screen_agent),确认卡立即产出、不经调度门;webui server 遇 analysis_pending 附 analysis_error 并自动后台线程直调本 Agent(事件 analysis_start/analysis_done/analysis_failed,/steps 下发 analysis_error_envelope),CLI main.py 遇 advance 返 analysis_pending 同步直调本 Agent 后同参再 advance;分析失败不阻塞确认,重新分析入口 POST /api/runs/{run_id}/analysis(门控 paused+analysis_pending 且 step 匹配否则 409;分析进行中或分析信封已存在 409);LLM 调用前与 llm_advice 写回前复核上游信封 timestamp(初筛→stat_wide_merge,终筛→stat_wide_complete),变更/缺失→作废:删未确认分析信封+落 errors/ 分析名失败信封(code=business_error,message=前置分析已失效:上游变更或回退,请重新分析),已确认则弃写回返原成功行;信封读写持 per-run analysis_lock(tools/common/artifact.py),写分析成功信封保留旧 user_confirmed=true
 - 最终报告(final_report):调用 tools/final_report.py,读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与 artifact;final_report 是 WORKFLOW 步骤,其 artifact 区别于 analysis 文件
 - 临时分析(final_report 分析阶段,AGENTS.md 3.1 例外一):用户请求驱动,可新建 tools/ 函数承载计算,数值仍须出自 tools/;LLM 分析结论不落库,输出固定标注「仅临时分析，结论仅作参考」
 - 输出的任何分析必须基于项目落库的文件内容生成，禁止凭空捏造和假设
@@ -33,20 +34,20 @@
 【步骤详细口径】
 
 **初筛前置分析(规则初筛 fst_var_select 前置,tools/fst_var_select.py --analyze,分析 Agent)**
-- 触发:状态机推进到规则初筛(fst_var_select)前路由本 Agent(step=fst_var_select);分析信封缺失时自动产出,产出后状态机 paused 等阈值确认
-- 输入:按上游步骤英文名检索 stat_wide_merge 信封 → 统计宽表;config screen_analysis(n_buckets / iv_cols / psi_cols)
-- 处理:逐列剔 null → 升序排序 → 按指标个数均分 n_buckets 箱(默认 5 箱、每箱 20%,不整除时箱间差 ≤1),每箱输出 {bucket, count, min, max},min/max 取 2 位小数;null 不参与分箱,单独报 null_count;空箱 min/max 置 null;IV 表(iv_total / iv_train_test / iv_oot)与 PSI 表(四项 PSI)各一套
-- 产物:{run_id}_analysis_fst_var_select.json,results={iv_table, psi_table, user_confirmed:false};不执行筛选、不写回宽表 kept/reason、不写瀑布表
-- 决策点:两表呈现供用户定阈值参考;用户调整 screen_rules 并确认后写回分析信封 user_confirmed=true,状态机续跑路由筛选 Agent 执行初筛
-- 参数校验:screen_analysis 缺失 → missing_param(退出码 2);n_buckets 非正整数或 iv_cols/psi_cols 非非空列表 → invalid_param(退出码 2);宽表缺分析列 → invalid_data(退出码 4)
+- 触发:异步辅助不经调度路由——locate_next 发现分析信封缺失返回 paused+analysis_pending,确认卡立即产出;server 后台直调本 Agent(step=fst_var_select),CLI 同步直调(见【职责边界】前置分析异步辅助);产出后状态机 paused 等阈值确认
+- 输入:按上游步骤英文名检索 stat_wide_merge 信封 → 统计宽表;config screen_analysis(quantiles / preset_targets)与 screen_rules
+- 处理(数值均出自 tools/):三张表——quantile_overview=规则涉及统计量(通配展开去重)×count/null_count/分位点(config quantiles);sensitivity=仅 exclude 级统计量×分位候选阈值(其余规则保持 config 现值)→全规则存活数;presets=统一 q 档扫描(方向感知:>=取 q、<=取 1-q),按 preset_targets 各目标存活比例取最接近档(平手取更宽松档),报剩余数/中位数 IV;再调 LLM 仅基于敏感性表与当前 config 规则产阈值建议写回 llm_advice={text, suggested_rules, note:"仅参考建议，不构成决策"}(AGENTS.md 3.1 例外三,禁止自行计算或编造新数值);suggested_rules 校验(tools/common/rules.py validate_suggested_rules):与 config screen_rules 等长逐项对应、stat/op/level 一致、exclude 级 value 取自敏感性候选、其余 value 同 config;无 exclude 级统计量不产 llm_advice 交决策点裁决;LLM 输出非法则重试(max_retries,默认 2),重试耗尽落失败信封 errors/(business_error);mock_mode 下 mock 产确定性建议不调 LLM
+- 产物:{run_id}_analysis_fst_var_select.json,results={quantile_overview, sensitivity, presets, user_confirmed:false},llm_advice 由本 Agent 写回;不执行筛选、不写回宽表 kept/reason、不写瀑布表
+- 决策点:三张表与 LLM 阈值建议呈现供用户定阈值参考(复制建议=预填,点确认才生效);分析未回可确认、分析失败不阻塞确认;用户调整 screen_rules 并确认后写回分析信封 user_confirmed=true,状态机续跑路由筛选 Agent 执行初筛(确认契约见 AGENT/main_agent.md「决策点结构化确认契约」)
+- 参数校验:screen_analysis 缺失 → missing_param(退出码 2);quantiles / preset_targets 非法 → invalid_param(退出码 2);宽表缺分析列 → invalid_data(退出码 4)
 
 **终筛前置分析(指标终筛 final_var_select 前置,tools/final_var_select.py --analyze + LLM 删除建议,分析 Agent)**
-- 触发:统计量宽表补齐(stat_wide_complete)完成后、指标终筛(final_var_select)执行前,状态机路由本 Agent(step=final_var_select);分析信封缺失时自动产出,产出后状态机 paused 等删除确认
+- 触发:异步辅助不经调度路由——统计量宽表补齐(stat_wide_complete)完成后 locate_next 发现分析信封缺失返回 paused+analysis_pending,确认卡立即产出;server 后台直调本 Agent(step=final_var_select),CLI 同步直调(见【职责边界】前置分析异步辅助);产出后状态机 paused 等删除确认
 - 输入:stat_wide_complete 产出的完整统计宽表;config screen_analysis.final_cols(统计量列清单,默认 ["feature", "cluster_id", "iv_total", "iv_train_test", "iv_oot", "iv_decay_rate", "psi_train_test_vs_oot", "gain", "gain_ratio", "rank"])
-- 处理:初筛存活指标(kept==True)逐行抽取 final_cols 列成 feature_stats,不执行筛选;再调 LLM 仅基于 feature_stats 产删除建议写回 llm_advice={text, suggested_drop(须属存活指标), note:"仅参考建议，不构成决策"}(AGENTS.md 3.1 例外三,禁止自行计算或编造新数值);LLM 输出非法则重试(max_retries,默认 2),重试耗尽落失败信封 errors/(business_error);mock_mode 下 mock 产确定性建议不调 LLM;无存活指标时 llm_advice 保持 null 交决策点裁决
-- 产物:{run_id}_analysis_final_var_select.json,results={feature_stats, llm_advice(初始 null), user_confirmed:false}
-- 决策点:统计量表与 LLM 建议呈现供用户标记删除(仅支持标记删除,不支持救回簇内去重剔除指标);用户确认 manual_drop(指标名字符串列表,不重复、须属 feature_stats,允许空=全保留)后写回分析信封 user_confirmed=true 并写 config screen_options.manual_drop,状态机续跑路由筛选 Agent 执行终筛
-- 参数校验:screen_analysis.final_cols 缺失 → missing_param(退出码 2);非列名字符串非空列表 → invalid_param(退出码 2);宽表缺分析列或补齐列 → invalid_data(退出码 4)
+- 处理(数值均出自 tools/):初筛存活指标(kept==True)逐行抽取 final_cols 列成 feature_stats;cluster_compare=逐簇成员 iv/gain/gain_ratio+iv/importance 代表标记;importance_dist=gain_ratio 分位表(config quantiles)+topN 累计 gain 占比(N=gain_top_n,默认 10);不执行筛选;再调 LLM 仅基于 feature_stats 产删除建议写回 llm_advice={text, suggested_drop(须属存活指标), note:"仅参考建议，不构成决策"}(AGENTS.md 3.1 例外三,禁止自行计算或编造新数值);LLM 输出非法则重试(max_retries,默认 2),重试耗尽落失败信封 errors/(business_error);mock_mode 下 mock 产确定性建议不调 LLM;无存活指标时 llm_advice 保持 null 交决策点裁决
+- 产物:{run_id}_analysis_final_var_select.json,results={feature_stats, cluster_compare, importance_dist, llm_advice(初始 null), user_confirmed:false}
+- 决策点:统计量表与 LLM 建议呈现供用户标记删除(仅支持标记删除,不支持救回簇内去重剔除指标);用户确认 manual_drop(指标名字符串列表,不重复、须属 feature_stats,允许空=全保留)后写回分析信封 user_confirmed=true 并写 config screen_options.manual_drop,状态机续跑路由筛选 Agent 执行终筛;分析未回可以空清单确认、失败不阻塞确认,非空 manual_drop 须先有分析信封否则 400(确认契约见 AGENT/main_agent.md「决策点结构化确认契约」)
+- 参数校验:screen_analysis.final_cols 缺失 → missing_param(退出码 2);final_cols 非列名字符串非空列表、quantiles/gain_top_n 非法 → invalid_param(退出码 2);宽表缺分析列或补齐列 → invalid_data(退出码 4)
 
 **最终报告(final_report,tools/final_report.py,分析 Agent)**
 - 输入:按上游步骤英文名检索正式建模评估(model_train_eval)信封
@@ -65,9 +66,9 @@
 
 ```json
 "screen_analysis": {
-  "n_buckets": 5,
-  "iv_cols": ["iv_total", "iv_train_test", "iv_oot"],
-  "psi_cols": ["psi_train_test_vs_oot", "psi_adjacent_month_max", "psi_vs_first_month_max", "psi_vs_last_month_max"],
+  "quantiles": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+  "preset_targets": {"loose": 0.8, "balanced": 0.5, "strict": 0.2},
+  "gain_top_n": 10,
   "final_cols": ["feature", "cluster_id", "iv_total", "iv_train_test", "iv_oot", "iv_decay_rate", "psi_train_test_vs_oot", "gain", "gain_ratio", "rank"]
 }
 ```
