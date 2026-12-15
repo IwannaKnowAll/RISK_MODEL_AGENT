@@ -46,7 +46,12 @@ def clean(cfg, run_id):
     file_summary = {}
     for fk, path, kind in files:
         df = load_table(path)
-        df = df.rename(columns=mapping.get(fk, {}))
+        details = []  # 处理明细 [{action,col,rule,n_rows}],口径见 AGENT/preprocess_agent.md「拼表前清洗」
+        fk_map = mapping.get(fk, {})
+        for old, new in fk_map.items():
+            if old in df.columns:
+                details.append({"action": "rename", "col": old, "rule": f"{old} → {new}", "n_rows": len(df)})
+        df = df.rename(columns=fk_map)
         # 仅指标列(role=feature,以 new_name 匹配改名后列名)执行特殊值转 nan
         feat_cols = [r["new_name"] for r in roles if r["file_key"] == fk and r["role"] == "feature"]
         hits = {}
@@ -55,12 +60,20 @@ def clean(cfg, run_id):
             for col in feat_cols:
                 if col in df.columns and rule["col_pattern"] in col:
                     mask = df[col].isin(rule["values"])
-                    n += int(mask.sum())
+                    hit = int(mask.sum())
+                    n += hit
+                    if hit:
+                        details.append({"action": "special_to_nan", "col": col,
+                                        "rule": f"值 {rule['values']} → nan(列名含「{rule['col_pattern']}」)",
+                                        "n_rows": hit})
                     df.loc[mask, col] = np.nan
             hits[rule["col_pattern"]] = n
         ds_done = [c for c in ds_cols if c in df.columns]
         for col in ds_done:
-            df[col] = _parse_dates(df[col], col).dt.strftime("%Y%m%d")
+            parsed = _parse_dates(df[col], col)
+            details.append({"action": "ds_format", "col": col, "rule": "日期 → %Y%m%d",
+                            "n_rows": int(parsed.notna().sum())})
+            df[col] = parsed.dt.strftime("%Y%m%d")
         month_derived = None
         if kind == "Y" and d.get("month_derive_from"):
             src = d["month_derive_from"]
@@ -70,11 +83,14 @@ def clean(cfg, run_id):
                 raise InvalidDataError(f"月份派生源列 {src} 存在空值", "补齐日期列空值后重跑拼表前清洗(pre_join_clean)")
             df[d["month_col"]] = _parse_dates(df[src], src).dt.strftime("%Y%m").astype(int)
             month_derived = {"from": src, "n_rows": len(df)}
+            details.append({"action": "month_derive", "col": d["month_col"],
+                            "rule": f"{src} → %Y%m 整型", "n_rows": len(df)})
         # 单次写入:全部内存处理(改名/转 nan/ds 格式化/month 派生)完成后最终只写一次,禁止先写后派生再写
         out = out_dir / (f"{run_id}_X_Cleaned{fk}.csv" if kind == "X" else f"{run_id}_Y_Cleaned.csv")
         df.to_csv(out, index=False)
         file_summary[fk] = {"kind": kind, "rows": len(df), "out": str(out),
-                            "rules_hit": hits, "ds_converted": ds_done, "month_derived": month_derived}
+                            "rules_hit": hits, "ds_converted": ds_done, "month_derived": month_derived,
+                            "details": details}
     results = {"files": file_summary}
     summary = {"files": len(file_summary),
                "special_to_nan": sum(sum(f["rules_hit"].values()) for f in file_summary.values())}

@@ -84,6 +84,8 @@ def test_mapping_rename(sandbox, envelope):
     assert "f001" in df.columns and "f01" not in df.columns
     assert results["files"]["x1"]["rules_hit"]["f0"] == 2
     assert df["f001"].isna().sum() == 2
+    assert results["files"]["x1"]["details"][0] == {
+        "action": "rename", "col": "f01", "rule": "f01 → f001", "n_rows": 5}
 
 
 def test_rules_only_feature(sandbox, envelope):
@@ -96,6 +98,22 @@ def test_rules_only_feature(sandbox, envelope):
     assert results["files"]["x1"]["rules_hit"] == {"f0": 2, "score": 3}
     assert results["files"]["y"]["rules_hit"] == {"f0": 0, "score": 0}
     assert summary["special_to_nan"] == 5 and summary["files"] == 2
+
+
+def test_details_golden(sandbox, envelope):
+    """处理明细金样本:x1 无改名 → 特殊值 2 条(f01=2/score_a=3)+ds_format(5);
+    y → ds_format(3)+month_derive(3);逐条与手算一致"""
+    cfg = _setup(sandbox, envelope)
+    results, _ = clean(cfg, RUN)
+    assert results["files"]["x1"]["details"] == [
+        {"action": "special_to_nan", "col": "f01",
+         "rule": "值 [-999, -1111] → nan(列名含「f0」)", "n_rows": 2},
+        {"action": "special_to_nan", "col": "score_a",
+         "rule": "值 [0] → nan(列名含「score」)", "n_rows": 3},
+        {"action": "ds_format", "col": "ds", "rule": "日期 → %Y%m%d", "n_rows": 5}]
+    assert results["files"]["y"]["details"] == [
+        {"action": "ds_format", "col": "ds", "rule": "日期 → %Y%m%d", "n_rows": 3},
+        {"action": "month_derive", "col": "month", "rule": "ds → %Y%m 整型", "n_rows": 3}]
 
 
 def test_ds_both_formats(sandbox, envelope):
