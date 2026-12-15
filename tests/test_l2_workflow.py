@@ -81,12 +81,24 @@ def test_l2_mock_end_to_end(sandbox):
     _update_cfg(column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
                 x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
 
-    # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产 IV/PSI 分位分箱表
+    # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产分位总览/阈值敏感性/方案对比三表
     r = _drive()
     assert r["state"] == "paused" and r["step"] == "fst_var_select"
     assert r["results"]["user_confirmed"] is False
-    assert set(r["results"]["iv_table"]) == set(cfg["screen_analysis"]["iv_cols"])
-    assert set(r["results"]["psi_table"]) == set(cfg["screen_analysis"]["psi_cols"])
+    overview = r["results"]["quantile_overview"]
+    assert overview and all({"stat", "count", "null_count"} <= set(row) for row in overview)
+    sens = r["results"]["sensitivity"]
+    assert sens and all({"stat", "op", "candidates"} <= set(s) for s in sens)
+    presets = r["results"]["presets"]
+    assert {p["preset"] for p in presets} == set(cfg["screen_analysis"]["preset_targets"])
+    assert all({"preset_cn", "target_ratio", "quantile_level", "survivors", "median_iv", "rules"} <= set(p)
+               for p in presets)
+    advice = r["results"]["llm_advice"]
+    assert advice["note"] == "仅参考建议，不构成决策"
+    base = cfg["screen_rules"]
+    assert len(advice["suggested_rules"]) == len(base)
+    assert all((a["stat"], a["op"], a["level"]) == (b["stat"], b["op"], b["level"])
+               for a, b in zip(advice["suggested_rules"], base))
     _confirm("analysis_fst_var_select")
 
     # 推进至指标终筛(final_var_select)前置分析决策暂停:初筛存活 11 指标统计量 + mock 确定性 LLM 建议

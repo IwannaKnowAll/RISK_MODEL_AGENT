@@ -1259,11 +1259,21 @@ function renderPrecheckResult(box, res) {
   }
 }
 
-/* 规则初筛:IV/PSI 分位分箱表参考 + screen_rules 编辑表(预填当前 config 值) */
+/* 规则初筛:三张参考表(分位总览/阈值敏感性/方案对比) + screen_rules 编辑表(预填当前 config 值)
+   + LLM 阈值调整建议块(【复制】预填 suggested_rules 阈值到编辑表,点【确认】才生效) */
 async function renderFstCard(results) {
   const card = cardShell("fst_var_select", "阈值确认 " + stepLabel("fst_var_select"));
-  for (const [key, title] of [["iv_table", "IV 分位分箱表"], ["psi_table", "PSI 分位分箱表"]]) {
-    const data = results[key];
+  // 敏感性表展平:每候选阈值一行;方案对比表只展示剩余指标数/中位数 IV(gain_ratio 初筛阶段尚未产出)
+  const refs = [
+    ["分位总览表", results.quantile_overview || []],
+    ["阈值敏感性表", (results.sensitivity || []).flatMap((s) =>
+      (s.candidates || []).map((c) => ({ stat: s.stat, op: s.op, quantile: c.quantile,
+        threshold: c.threshold, survivors: c.survivors })))],
+    ["方案对比表", (results.presets || []).map((p) => ({ preset: p.preset_cn || p.preset,
+      target_ratio: p.target_ratio, quantile_level: p.quantile_level,
+      survivors: p.survivors, median_iv: p.median_iv }))],
+  ];
+  for (const [title, data] of refs) {
     if (!Array.isArray(data) || !data.length) continue;
     const det = document.createElement("details");
     det.className = "cc-ref";
@@ -1289,6 +1299,29 @@ async function renderFstCard(results) {
     tr.append(tdOf(statInp), tdOf(opSel), tdOf(valInp), tdOf(lvlSel));
     tbody.appendChild(tr);
     trs.push({ statInp, opSel, valInp, lvlSel });
+  }
+  const advice = results.llm_advice;
+  if (advice && advice.text) {
+    const det = document.createElement("details");
+    det.className = "cc-ref";
+    det.open = true;
+    const sum = document.createElement("summary");
+    sum.textContent = "LLM 阈值调整建议(" + (advice.note || "仅参考建议，不构成决策") + ")";
+    det.appendChild(sum);
+    const txt = document.createElement("div");
+    txt.className = "cc-hint";
+    txt.style.whiteSpace = "pre-wrap";
+    txt.textContent = advice.text;
+    det.appendChild(txt);
+    const copyBtn = document.createElement("button");
+    copyBtn.textContent = "复制";
+    copyBtn.title = "预填建议阈值到编辑表,点【确认】才生效";
+    copyBtn.addEventListener("click", () => {
+      const sug = advice.suggested_rules || [];
+      trs.forEach((t, i) => { if (sug[i] !== undefined) t.valInp.value = sug[i].value; });
+    });
+    det.appendChild(copyBtn);
+    card.appendChild(det);
   }
   ccSubmit(card, "确认", () => {
     const screen_rules = trs.map((t) => ({ stat: t.statInp.value, op: t.opSel.value,

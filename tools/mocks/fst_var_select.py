@@ -2,7 +2,7 @@
 # tools/mocks/fst_var_select.py — MOCK:规则初筛(fst_var_select),不新增 artifact(AGENTS.md 2.4)
 # kept/reason 写回统计宽表 csv,瀑布表写入 stat_wide_merge 信封 results.waterfall
 # 规则一律解析 config screen_rules(保留条件语义),禁止写死阈值;口径见 AGENT/screen_agent.md
-# --analyze:初筛前置分析(分析 Agent 触发),IV/PSI 分位分箱表落分析文件,供用户定阈值参考,不执行筛选
+# --analyze:初筛前置分析(分析 Agent 触发),三表委托真实实现,llm_advice 确定性占位(均衡预设),不执行筛选
 import argparse
 import fnmatch
 import json
@@ -11,7 +11,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/ 入 path,供 common.artifact 导入
 
-import numpy as np
 import pandas as pd
 
 from common.artifact import BusinessError, InvalidDataError, print_status, read_latest, write_artifact
@@ -68,44 +67,19 @@ def fst_var_select(cfg, run_id):
 
 
 def fst_analysis(cfg, run_id):
-    """MOCK 初筛前置分析(--analyze):与真实实现同口径(分箱为确定性计算,mock 直接复用逻辑)。
-    逐 IV/PSI 列剔 null → 升序 → 按个数均分 n_buckets 箱,min/max 取 2 位小数;
-    落分析信封 {run_id}_analysis_fst_var_select.json(user_confirmed=false),不执行筛选"""
-    sa = cfg.get("screen_analysis")
-    if not sa:
-        raise BusinessError("config 缺少 screen_analysis 键(n_buckets/iv_cols/psi_cols)",
-                            "在 run config 补齐 screen_analysis 后重跑前置分析", code="missing_param")
-    n_buckets, iv_cols, psi_cols = sa.get("n_buckets"), sa.get("iv_cols"), sa.get("psi_cols")
-    if not isinstance(n_buckets, int) or n_buckets < 1 or not iv_cols or not psi_cols:
-        raise BusinessError("screen_analysis 非法:n_buckets 须为正整数,iv_cols/psi_cols 须为非空列表",
-                            "修正 run config 的 screen_analysis 后重跑前置分析", code="invalid_param")
-    env = read_latest(run_id, "stat_wide_merge")
-    wide = pd.read_csv(env["results"]["wide_path"])
-    missing_cols = [c for c in iv_cols + psi_cols if c not in wide.columns]
-    if missing_cols:
-        raise InvalidDataError(f"统计宽表缺少分析列:{missing_cols}",
-                               "核对上游统计步骤产物与 screen_analysis 配置列名后重跑前置分析")
-
-    def bucket_table(cols):
-        table = {}
-        for col in cols:
-            vals = wide[col].dropna().sort_values().to_numpy(dtype=float)
-            groups = np.array_split(vals, n_buckets)  # 按个数均分,不整除时箱间差 ≤1
-            rows = []
-            for i, g in enumerate(groups):
-                lo, hi = i * 100 / n_buckets, (i + 1) * 100 / n_buckets
-                bracket = "]" if i == n_buckets - 1 else ")"
-                rows.append({"bucket": f"[{lo:g}%,{hi:g}%{bracket}", "count": int(len(g)),
-                             "min": round(float(g.min()), 2) if len(g) else None,
-                             "max": round(float(g.max()), 2) if len(g) else None})
-            table[col] = {"null_count": int(wide[col].isna().sum()), "buckets": rows}
-        return table
-
-    results = {"iv_table": bucket_table(iv_cols), "psi_table": bucket_table(psi_cols),
-               "user_confirmed": False}
-    summary = {"n_features": len(wide), "iv_cols": len(iv_cols), "psi_cols": len(psi_cols),
-               "n_buckets": n_buckets}
-    write_artifact(run_id, "fst_var_select", TOOL, params={"mode": "analyze", "screen_analysis": sa},
+    """MOCK 初筛前置分析(--analyze):三表委托真实实现(确定性计算,mock 直接复用逻辑);
+    llm_advice 确定性占位:取均衡预设规则(阈值均出自敏感性候选),信封 schema 与真实实现一致"""
+    from fst_var_select import fst_analysis as real_analysis
+    results, summary = real_analysis(cfg, run_id, tool=TOOL)
+    presets = results.get("presets") or []
+    balanced = next((p for p in presets if p["preset"] == "balanced"), presets[0] if presets else None)
+    suggested = balanced["rules"] if balanced else []
+    advice = {"text": ("MOCK:确定性初筛建议占位,建议采用均衡预设阈值,明细见方案对比表"
+                       if balanced else "MOCK:确定性初筛建议占位,无可用预设"),
+              "suggested_rules": suggested, "note": "仅参考建议，不构成决策"}
+    results["llm_advice"] = advice
+    write_artifact(run_id, "fst_var_select", TOOL,
+                   params={"mode": "analyze", "screen_analysis": cfg.get("screen_analysis")},
                    status="success", results=results, summary=summary,
                    name=f"{run_id}_analysis_fst_var_select.json")
     return results, summary

@@ -337,7 +337,7 @@ def test_fst_confirm_writeback(client, tmp_path, stub_advance):
     rid = client.post("/api/runs").json()["run_id"]
     _prefix(tmp_path, rid, "fst_var_select")
     _mk_env(tmp_path, rid, "analysis_fst_var_select",
-            {"iv_table": [], "psi_table": [], "user_confirmed": False})
+            {"quantile_overview": [], "sensitivity": [], "presets": [], "user_confirmed": False})
     rules = [{"stat": "iv_total", "op": ">=", "value": 0.05, "level": "exclude"}]
     resp = client.post(f"/api/runs/{rid}/confirm",
                        json={"step": "fst_var_select", "decisions": {"screen_rules": rules}})

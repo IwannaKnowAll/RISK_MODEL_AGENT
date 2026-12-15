@@ -10,8 +10,9 @@ import pandas as pd
 import pytest
 
 from conftest import ROOT, RUN
-from fst_var_select import fst_var_select
+from fst_var_select import fst_analysis, fst_var_select
 from common.artifact import BusinessError
+from common.rules import validate_suggested_rules
 
 DEFAULT_RULES = json.loads((ROOT / "config" / "default_config.json").read_text(encoding="utf-8"))["screen_rules"]
 
@@ -253,3 +254,129 @@ def test_cli_analyze_missing_param(sandbox, envelope, cfg):
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "fst_var_select" and env["error"]["code"] == "missing_param"
     assert not (sandbox / "errors" / RUN / f"{RUN}_fst_var_select.json").exists()
+
+
+#============== 初筛前置分析(--analyze)三表金样本 ===============
+# 手算金样本:iv_total=[0.01..0.06] 6 指标,quantiles=[0.25,0.5,0.75]
+# np.quantile 线性插值:阈值 0.0225/0.035/0.0475,>= 存活 4/3/2
+# 目标带 loose 0.9→5.4 取 q0.25、balanced 0.5→3 取 q0.5、strict 0.2→1.2 取 q0.75
+# 中位数 IV:存活 [0.03..0.06]→0.045、[0.04..0.06]→0.05、[0.05,0.06]→0.055
+
+ANALYSIS_ROWS = [{"file_name": "x1", "feature": f"f{i}", "iv_total": v}
+                 for i, v in enumerate([0.01, 0.02, 0.03, 0.04, 0.05, 0.06], start=1)]
+ANALYSIS_CFG = {
+    "screen_rules": [{"stat": "iv_total", "op": ">=", "value": 0.02, "level": "exclude"}],
+    "screen_analysis": {"quantiles": [0.25, 0.5, 0.75],
+                        "preset_targets": {"loose": 0.9, "balanced": 0.5, "strict": 0.2}},
+}
+GOLDEN_OVERVIEW = [{"stat": "iv_total", "count": 6, "null_count": 0,
+                    "P25": 0.0225, "P50": 0.035, "P75": 0.0475}]
+GOLDEN_SENSITIVITY = [{"stat": "iv_total", "op": ">=", "candidates": [
+    {"quantile": 0.25, "threshold": 0.0225, "survivors": 4},
+    {"quantile": 0.5, "threshold": 0.035, "survivors": 3},
+    {"quantile": 0.75, "threshold": 0.0475, "survivors": 2}]}]
+GOLDEN_PRESETS = [
+    {"preset": "loose", "preset_cn": "宽松", "target_ratio": 0.9, "quantile_level": 0.25,
+     "survivors": 4, "median_iv": 0.045,
+     "rules": [{"stat": "iv_total", "op": ">=", "value": 0.0225, "level": "exclude"}]},
+    {"preset": "balanced", "preset_cn": "均衡", "target_ratio": 0.5, "quantile_level": 0.5,
+     "survivors": 3, "median_iv": 0.05,
+     "rules": [{"stat": "iv_total", "op": ">=", "value": 0.035, "level": "exclude"}]},
+    {"preset": "strict", "preset_cn": "严格", "target_ratio": 0.2, "quantile_level": 0.75,
+     "survivors": 2, "median_iv": 0.055,
+     "rules": [{"stat": "iv_total", "op": ">=", "value": 0.0475, "level": "exclude"}]},
+]
+
+
+def test_analysis_golden_tables(sandbox, envelope):
+    """三表金样本:分位总览/阈值敏感性/方案对比逐格手算一致(容差 1e-6 内精确相等)"""
+    _setup(sandbox, envelope, ANALYSIS_ROWS)
+    results, summary = fst_analysis(ANALYSIS_CFG, RUN)
+    assert results["quantile_overview"] == GOLDEN_OVERVIEW
+    assert results["sensitivity"] == GOLDEN_SENSITIVITY
+    assert results["presets"] == GOLDEN_PRESETS
+    assert results["user_confirmed"] is False
+    assert summary == {"n_features": 6, "n_stats": 1, "n_presets": 3}
+
+
+def test_analysis_no_side_effect(sandbox, envelope):
+    """前置分析不执行筛选:宽表不写 kept/reason,stat_wide_merge 信封不写瀑布;分析信封落 artifacts/"""
+    wide_path = _setup(sandbox, envelope, ANALYSIS_ROWS)
+    fst_analysis(ANALYSIS_CFG, RUN)
+    wide = pd.read_csv(wide_path)
+    assert not {"kept", "reason"} & set(wide.columns)
+    env = json.loads((sandbox / "artifacts" / RUN / f"{RUN}_stat_wide_merge.json").read_text(encoding="utf-8"))
+    assert "waterfall" not in env["results"]
+    aenv = json.loads((sandbox / "artifacts" / RUN / f"{RUN}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
+    assert aenv["step"] == "fst_var_select" and aenv["status"] == "success"
+    assert aenv["results"]["presets"] == GOLDEN_PRESETS
+    assert not (sandbox / "artifacts" / RUN / f"{RUN}_fst_var_select.json").exists()
+
+
+@pytest.mark.parametrize("sa", [
+    {"quantiles": [], "preset_targets": {"balanced": 0.5}},
+    {"quantiles": [0.5, 0.25], "preset_targets": {"balanced": 0.5}},
+    {"quantiles": [0, 0.5], "preset_targets": {"balanced": 0.5}},
+    {"quantiles": [0.5], "preset_targets": {}},
+    {"quantiles": [0.5], "preset_targets": {"balanced": 1.5}},
+    {"quantiles": [0.5], "preset_targets": {"balanced": True}},
+])
+def test_analysis_invalid_config(sandbox, envelope, sa):
+    """quantiles 非升序/越界/空、preset_targets 空/越界/bool → invalid_param"""
+    _setup(sandbox, envelope, ANALYSIS_ROWS)
+    cfg = dict(ANALYSIS_CFG, screen_analysis=sa)
+    with pytest.raises(BusinessError) as ei:
+        fst_analysis(cfg, RUN)
+    assert ei.value.code == "invalid_param"
+
+
+def test_analysis_missing_screen_analysis(sandbox, envelope):
+    """screen_analysis 缺失 → missing_param"""
+    _setup(sandbox, envelope, ANALYSIS_ROWS)
+    with pytest.raises(BusinessError) as ei:
+        fst_analysis({"screen_rules": ANALYSIS_CFG["screen_rules"]}, RUN)
+    assert ei.value.code == "missing_param"
+
+
+#============== LLM suggested_rules 校验(tools/common/rules.py) ===============
+
+SENS = [{"stat": "iv_total", "op": ">=", "candidates": [
+    {"quantile": 0.25, "threshold": 0.0225, "survivors": 4},
+    {"quantile": 0.5, "threshold": 0.035, "survivors": 3}]}]
+BASE_RULES = [{"stat": "iv_total", "op": ">=", "value": 0.02, "level": "exclude"},
+              {"stat": "psi_*", "op": "<=", "value": 0.1, "level": "warn"}]
+
+
+def test_suggested_rules_valid():
+    """合法:exclude 阈值取自候选,warn 保持 config 现值"""
+    sug = [{"stat": "iv_total", "op": ">=", "value": 0.035, "level": "exclude"},
+           {"stat": "psi_*", "op": "<=", "value": 0.1, "level": "warn"}]
+    assert validate_suggested_rules(sug, BASE_RULES, SENS) is None
+
+
+@pytest.mark.parametrize("sug", [
+    [{"stat": "iv_total", "op": ">=", "value": 0.035, "level": "exclude"}],  # 长度不等
+    [{"stat": "iv_oot", "op": ">=", "value": 0.035, "level": "exclude"},
+     {"stat": "psi_*", "op": "<=", "value": 0.1, "level": "warn"}],  # stat 不一致
+    [{"stat": "iv_total", "op": ">=", "value": "0.035", "level": "exclude"},
+     {"stat": "psi_*", "op": "<=", "value": 0.1, "level": "warn"}],  # value 非数值
+    [{"stat": "iv_total", "op": ">=", "value": True, "level": "exclude"},
+     {"stat": "psi_*", "op": "<=", "value": 0.1, "level": "warn"}],  # value bool
+    [{"stat": "iv_total", "op": ">=", "value": 0.04, "level": "exclude"},
+     {"stat": "psi_*", "op": "<=", "value": 0.1, "level": "warn"}],  # 阈值未取自候选
+    [{"stat": "iv_total", "op": ">=", "value": 0.035, "level": "exclude"},
+     {"stat": "psi_*", "op": "<=", "value": 0.2, "level": "warn"}],  # warn 阈值被改
+])
+def test_suggested_rules_invalid(sug):
+    """非法建议返回错误信息串"""
+    err = validate_suggested_rules(sug, BASE_RULES, SENS)
+    assert isinstance(err, str) and err
+
+
+def test_suggested_rules_uncovered_exclude():
+    """exclude 级但敏感性未覆盖的统计量:阈值须与 config 一致"""
+    base = [{"stat": "missing_rate", "op": "<=", "value": 0.95, "level": "exclude"}]
+    ok = [{"stat": "missing_rate", "op": "<=", "value": 0.95, "level": "exclude"}]
+    bad = [{"stat": "missing_rate", "op": "<=", "value": 0.9, "level": "exclude"}]
+    assert validate_suggested_rules(ok, base, SENS) is None
+    assert validate_suggested_rules(bad, base, SENS)

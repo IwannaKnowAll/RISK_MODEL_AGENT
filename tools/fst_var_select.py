@@ -3,7 +3,7 @@
 # 成功路径不新增 artifact:kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封 results.waterfall
 # 规则一律解析 config screen_rules(保留条件语义),禁止写死阈值
 # 裁决(2026-12-03):初筛存活 0 个指标 → business_error(退出码 2),提示调整阈值后重跑,不写回宽表/信封
-# --analyze:初筛前置分析(分析 Agent 触发),IV/PSI 分位分箱表落分析文件,供用户定阈值参考,不执行筛选
+# --analyze:初筛前置分析(分析 Agent 触发),分位总览/阈值敏感性/方案对比三表落分析文件,供用户定阈值参考,不执行筛选
 import argparse
 import fnmatch
 import json
@@ -76,46 +76,134 @@ def fst_var_select(cfg, run_id):
     return {"waterfall": waterfall}, {"input_features": n0, "survivors": survivors}
 
 
-def fst_analysis(cfg, run_id):
+# 三预设中文名(展示用;键名以 config screen_analysis.preset_targets 为准)
+PRESET_CN = {"loose": "宽松", "balanced": "均衡", "strict": "严格"}
+
+
+def _q(vals, q):
+    """分位点(线性插值),6 位小数;vals 须已剔 null"""
+    return round(float(np.quantile(vals, q)), 6)
+
+
+def _kept_mask(wide, rules):
+    """全规则判定存活布尔列表(与 fst_var_select 判定语义一致,但不写回宽表/信封):
+    gain_ratio 跳过、通配展开、null 跳过、warn 仅标记、exclude 剔除"""
+    n0 = len(wide)
+    kept = [True] * n0
+    for rule in rules:
+        stat, op, value, level = rule["stat"], rule["op"], rule["value"], rule["level"]
+        if stat == "gain_ratio":
+            continue
+        cols = [c for c in wide.columns if fnmatch.fnmatchcase(c, stat)]
+        for col in cols:
+            for i in range(n0):
+                if not kept[i]:
+                    continue
+                v = wide[col].iloc[i]
+                if pd.isna(v) or rule_passes(v, op, value):
+                    continue
+                if level == "exclude":
+                    kept[i] = False
+    return kept
+
+
+def fst_analysis(cfg, run_id, tool=TOOL):
     """初筛前置分析(--analyze,分析 Agent 触发,口径见 AGENT/analysis_agent.md「步骤详细口径」):
-    逐 IV/PSI 列剔 null → 升序排序 → 按指标个数均分 n_buckets 箱(不整除时箱间差 ≤1),
-    每箱 min/max 取 2 位小数;落分析信封 {run_id}_analysis_fst_var_select.json(user_confirmed=false 等阈值确认)。
-    不执行筛选、不写回宽表 kept/reason、不写瀑布表"""
+    产三张决策参考表(数值全由本函数计算),落分析信封 {run_id}_analysis_fst_var_select.json:
+    - quantile_overview:规则涉及统计量(通配展开、去重、宽表存在者)× count/null_count/分位点
+    - sensitivity:仅 exclude 级统计量 × 分位候选阈值,其余规则保持 config 现值 → 全规则存活数
+    - presets:统一 q 档扫描(方向感知:>= 取 q 分位,<= 取 1-q 分位),按 preset_targets
+      目标存活比例取最接近档(平手取更宽松档),报剩余指标数/中位数 IV(iv_total)
+    user_confirmed=false 等阈值确认;不执行筛选、不写回宽表 kept/reason、不写瀑布表"""
+    validate_rules(cfg)
     sa = cfg.get("screen_analysis")
-    if not sa:
-        raise BusinessError("config 缺少 screen_analysis 键(n_buckets/iv_cols/psi_cols)",
-                            "在 run config 补齐 screen_analysis 后重跑前置分析", code="missing_param")
-    n_buckets, iv_cols, psi_cols = sa.get("n_buckets"), sa.get("iv_cols"), sa.get("psi_cols")
-    if not isinstance(n_buckets, int) or n_buckets < 1 or not iv_cols or not psi_cols:
-        raise BusinessError("screen_analysis 非法:n_buckets 须为正整数,iv_cols/psi_cols 须为非空列表",
-                            "修正 run config 的 screen_analysis 后重跑前置分析", code="invalid_param")
+    if sa is None:
+        raise BusinessError("缺少 screen_analysis 参数",
+                            "在 run config 补全 screen_analysis(quantiles/preset_targets)后重跑前置分析",
+                            code="missing_param")
+    if not isinstance(sa, dict):
+        raise BusinessError("screen_analysis 须为对象",
+                            "修正 run config 的 screen_analysis 为对象后重跑前置分析", code="invalid_param")
+    quantiles, targets = sa.get("quantiles"), sa.get("preset_targets")
+    if (not isinstance(quantiles, list) or not quantiles
+            or not all(isinstance(q, (int, float)) and not isinstance(q, bool) and 0 < q < 1 for q in quantiles)
+            or quantiles != sorted(quantiles)):
+        raise BusinessError("screen_analysis.quantiles 须为升序且均在 (0,1) 的非空数值列表",
+                            "修正 run config 的 screen_analysis.quantiles 后重跑前置分析", code="invalid_param")
+    if (not isinstance(targets, dict) or not targets
+            or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1 for v in targets.values())):
+        raise BusinessError("screen_analysis.preset_targets 须为非空字典且目标比例均在 (0,1)",
+                            "修正 run config 的 screen_analysis.preset_targets 后重跑前置分析", code="invalid_param")
     env = read_latest(run_id, "stat_wide_merge")
     wide = pd.read_csv(env["results"]["wide_path"])
-    missing_cols = [c for c in iv_cols + psi_cols if c not in wide.columns]
-    if missing_cols:
-        raise InvalidDataError(f"统计宽表缺少分析列:{missing_cols}",
-                               "核对上游统计步骤产物与 screen_analysis 配置列名后重跑前置分析")
 
-    def bucket_table(cols):
-        table = {}
-        for col in cols:
-            vals = wide[col].dropna().sort_values().to_numpy(dtype=float)
-            groups = np.array_split(vals, n_buckets)  # 按个数均分,不整除时箱间差 ≤1
-            rows = []
-            for i, g in enumerate(groups):
-                lo, hi = i * 100 / n_buckets, (i + 1) * 100 / n_buckets
-                bracket = "]" if i == n_buckets - 1 else ")"
-                rows.append({"bucket": f"[{lo:g}%,{hi:g}%{bracket}", "count": int(len(g)),
-                             "min": round(float(g.min()), 2) if len(g) else None,
-                             "max": round(float(g.max()), 2) if len(g) else None})
-            table[col] = {"null_count": int(wide[col].isna().sum()), "buckets": rows}
-        return table
+    # 规则涉及统计量:通配展开、保序去重、仅留宽表存在列(与执行期跳过语义一致)
+    meta_cols = ("file_name", "feature", "kept", "reason")
+    stat_cols, exclude_stats = [], []
+    for rule in cfg["screen_rules"]:
+        for c in wide.columns:
+            if not fnmatch.fnmatchcase(c, rule["stat"]) or c in meta_cols:
+                continue
+            if c not in stat_cols:
+                stat_cols.append(c)
+            if rule["level"] == "exclude" and c not in exclude_stats:
+                exclude_stats.append(c)
 
-    results = {"iv_table": bucket_table(iv_cols), "psi_table": bucket_table(psi_cols),
+    # 表一:分位总览
+    overview = []
+    for c in stat_cols:
+        vals = wide[c].dropna().to_numpy(dtype=float)
+        row = {"stat": c, "count": int(len(vals)), "null_count": int(wide[c].isna().sum())}
+        for q in quantiles:
+            row[f"P{int(round(q * 100))}"] = _q(vals, q) if len(vals) else None
+        overview.append(row)
+
+    # 表二:阈值敏感性(单统计量阈值替换,其余规则保持 config 现值)
+    sensitivity = []
+    for c in exclude_stats:
+        vals = wide[c].dropna().to_numpy(dtype=float)
+        op = next(r["op"] for r in cfg["screen_rules"] if r["level"] == "exclude"
+                  and fnmatch.fnmatchcase(c, r["stat"]))
+        candidates = []
+        for q in quantiles:
+            if not len(vals):
+                continue
+            t = _q(vals, q)
+            mod = [dict(r, value=t) if r["level"] == "exclude" and fnmatch.fnmatchcase(c, r["stat"])
+                   else r for r in cfg["screen_rules"]]
+            candidates.append({"quantile": q, "threshold": t,
+                               "survivors": int(sum(_kept_mask(wide, mod)))})
+        sensitivity.append({"stat": c, "op": op, "candidates": candidates})
+
+    # 表三:统一 q 档扫描 → 三预设按目标存活比例取最接近档
+    n0 = int(len(wide))
+    scan = []
+    for q in quantiles:
+        mod = []
+        for r in cfg["screen_rules"]:
+            cols = [c for c in wide.columns if fnmatch.fnmatchcase(c, r["stat"]) and c not in meta_cols]
+            if r["level"] == "exclude" and cols and r["stat"] != "gain_ratio":
+                vals = wide[cols[0]].dropna().to_numpy(dtype=float)
+                lvl = q if r["op"] in (">=", ">") else 1 - q
+                mod.append(dict(r, value=_q(vals, lvl) if len(vals) else r["value"]))
+            else:
+                mod.append(r)
+        kept = _kept_mask(wide, mod)
+        iv = wide.loc[kept, "iv_total"].dropna() if "iv_total" in wide.columns else pd.Series(dtype=float)
+        scan.append({"q": q, "survivors": int(sum(kept)),
+                     "median_iv": round(float(iv.median()), 6) if len(iv) else None, "rules": mod})
+    presets = []
+    for name, ratio in targets.items():
+        best = min(scan, key=lambda sc: (abs(sc["survivors"] - ratio * n0), sc["q"]))
+        presets.append({"preset": name, "preset_cn": PRESET_CN.get(name, name),
+                        "target_ratio": ratio, "quantile_level": best["q"],
+                        "survivors": best["survivors"], "median_iv": best["median_iv"],
+                        "rules": best["rules"]})
+
+    results = {"quantile_overview": overview, "sensitivity": sensitivity, "presets": presets,
                "user_confirmed": False}
-    summary = {"n_features": len(wide), "iv_cols": len(iv_cols), "psi_cols": len(psi_cols),
-               "n_buckets": n_buckets}
-    write_artifact(run_id, STEP, TOOL, params={"mode": "analyze", "screen_analysis": sa},
+    summary = {"n_features": n0, "n_stats": len(overview), "n_presets": len(presets)}
+    write_artifact(run_id, STEP, tool, params={"mode": "analyze", "screen_analysis": sa},
                    status="success", results=results, summary=summary,
                    name=f"{run_id}_analysis_{STEP}.json")
     return results, summary

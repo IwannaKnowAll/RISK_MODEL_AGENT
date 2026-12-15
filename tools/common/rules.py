@@ -46,3 +46,24 @@ def validate_rules(cfg):
                 _bad("op 为列表判定时 value 须为列表")
         elif isinstance(rule["value"], bool) or not isinstance(rule["value"], (int, float)):
             _bad("value 须为数值")
+
+
+def validate_suggested_rules(suggested, base_rules, sensitivity):
+    """LLM suggested_rules 校验(初筛前置分析,AGENTS.md 3.1 例外):
+    与 config screen_rules 逐项对应(stat/op/level 一致);exclude 级且敏感性覆盖的统计量
+    阈值必须取自敏感性候选阈值,其余规则阈值与 config 一致;返回错误信息,合法返回 None"""
+    if not isinstance(suggested, list) or len(suggested) != len(base_rules):
+        return "suggested_rules 须为与 config screen_rules 等长的列表"
+    cand = {s["stat"]: {c["threshold"] for c in s.get("candidates", [])} for s in sensitivity}
+    for i, (s, b) in enumerate(zip(suggested, base_rules)):
+        if not isinstance(s, dict) or any(s.get(k) != b[k] for k in ("stat", "op", "level")):
+            return f"suggested_rules[{i}] stat/op/level 须与 config 一致"
+        v = s.get("value")
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return f"suggested_rules[{i}] value 须为数值"
+        if b["level"] == "exclude" and b["stat"] in cand:
+            if v not in cand[b["stat"]]:
+                return f"suggested_rules[{i}] 阈值未取自敏感性候选阈值"
+        elif v != b["value"]:
+            return f"suggested_rules[{i}] 非 exclude 级规则阈值须与 config 一致"
+    return None

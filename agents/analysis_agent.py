@@ -9,12 +9,13 @@ from qwen_agent.tools.base import BaseTool, register_tool
 from agents import llm_client
 from agents.tool_runner import run_tool
 from tools.common.artifact import write_artifact
+from tools.common.rules import validate_suggested_rules
 
 #============== function 注册 ===============
 
 @register_tool("analysis_agent")
 class AnalysisAgent(BaseTool):
-    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;初筛前置分析(step=fst_var_select):调 tools/fst_var_select.py --analyze 产 IV/PSI 分位分箱分析文件供用户定阈值参考;终筛前置分析(step=final_var_select):调 tools/final_var_select.py --analyze 产存活指标统计量分析文件并调 LLM 产删除建议,协助用户终筛决策;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与报告 artifact"
+    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;初筛前置分析(step=fst_var_select):调 tools/fst_var_select.py --analyze 产分位总览/阈值敏感性/方案对比三表分析文件并调 LLM 产阈值调整建议供用户定阈值参考;终筛前置分析(step=final_var_select):调 tools/final_var_select.py --analyze 产存活指标统计量分析文件并调 LLM 产删除建议,协助用户终筛决策;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与报告 artifact"
     parameters = {
         "type": "object",
         "properties": {
@@ -56,11 +57,67 @@ class AnalysisAgent(BaseTool):
 
     def fst_pre_analysis(self, p):
         """初筛前置分析(口径见 AGENT/analysis_agent.md「步骤详细口径」):
-        调 tools/fst_var_select.py --analyze 产 {run_id}_analysis_fst_var_select.json(IV/PSI 分位分箱表),
-        供用户定阈值参考;用户确认写回 user_confirmed=true 后,筛选 Agent 才执行初筛"""
-        cfg_path = p.get("config") or f"config/runs/{p['run_id']}.json"
-        return run_tool("tools/fst_var_select.py", p["run_id"], "fst_var_select", cfg_path,
+        调 tools/fst_var_select.py --analyze 产 {run_id}_analysis_fst_var_select.json
+        (分位总览/阈值敏感性/方案对比三表),再调 LLM 产阈值调整建议写回 llm_advice
+        (AGENTS.md 3.1 例外:数值只出自 tools/,LLM 仅产文本建议与 suggested_rules,
+        阈值须取自敏感性候选,tools/common/rules.py 校验,固定标注不构成决策);
+        用户确认写回 user_confirmed=true 后,筛选 Agent 才执行初筛"""
+        run_id = p["run_id"]
+        cfg_path = p.get("config") or f"config/runs/{run_id}.json"
+        line = run_tool("tools/fst_var_select.py", run_id, "fst_var_select", cfg_path,
                         extra_args=["--analyze"])
+        r = json.loads(line)
+        if r["status"] != "success":
+            return line
+        cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        if cfg.get("mock_mode"):
+            return line  # MOCK 通路:mock 已产确定性 llm_advice,不调 LLM
+        env_path = Path("artifacts") / run_id / f"{run_id}_analysis_fst_var_select.json"
+        env = json.loads(env_path.read_text(encoding="utf-8"))
+        res = env["results"]
+        rules = cfg.get("screen_rules") or []
+        sens = res.get("sensitivity") or []
+        if not sens:
+            return line  # 无 exclude 级统计量:llm_advice 不产,交决策点裁决
+        prompt = (
+            "你是风控建模初筛阈值分析助手。以下统计量均由 tools/ 计算产出,"
+            "禁止你自行计算或编造任何新数值;仅基于给定敏感性表产出中文文本阈值调整建议,简洁分条。\n"
+            f"阈值敏感性表(统计量/op/候选分位阈值threshold/全规则存活数survivors):{json.dumps(sens, ensure_ascii=False)}\n"
+            f"当前 config 规则:{json.dumps(rules, ensure_ascii=False)}\n"
+            '只输出 JSON 对象,含 text(中文建议文本)与 suggested_rules(完整规则列表,与当前 config 规则逐项对应,'
+            "stat/op/level 须与 config 一致,exclude 级规则 value 必须取自对应统计量的敏感性候选阈值,"
+            "其余规则 value 与 config 一致)两键。不要输出任何其他文本。")
+        max_retries = int(cfg.get("max_retries", 2))
+        advice = None
+        for _ in range(max_retries + 1):
+            text = llm_client.call_llm([{"role": "user", "content": prompt}])
+            try:
+                # 容忍代码围栏等包裹:截取首个 { 到末个 } 的 JSON 对象
+                obj = json.loads(text[text.find("{"):text.rfind("}") + 1])
+                if not isinstance(obj, dict) or not isinstance(obj.get("text"), str):
+                    raise ValueError("LLM 输出不符合 {text, suggested_rules} 约定")
+                err = validate_suggested_rules(obj.get("suggested_rules"), rules, sens)
+                if err:
+                    raise ValueError(err)
+                advice = obj
+                break
+            except (ValueError, TypeError):
+                continue
+        if advice is None:
+            # 协议 4.5:LLM 建议重试耗尽先落失败信封到 errors/ 再返回统一状态行
+            out = write_artifact(
+                run_id, "fst_var_select", "agents/analysis_agent.py", params=p, status="error",
+                error={"code": "business_error",
+                       "message": "初筛前置分析 LLM 建议输出非法(重试耗尽)",
+                       "hint": "回复「重试」重新执行初筛前置分析"},
+                out_dir="errors", name=f"{run_id}_analysis_fst_var_select.json")
+            return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
+        res["llm_advice"] = {"text": advice["text"], "suggested_rules": advice["suggested_rules"],
+                             "note": "仅参考建议，不构成决策"}
+        write_artifact(run_id, "fst_var_select", env["tool"], params=env["params"],
+                       status="success", results=res, summary=env["summary"],
+                       name=f"{run_id}_analysis_fst_var_select.json")
+        return line
 
     def final_pre_analysis(self, p):
         """终筛前置分析(口径见 AGENT/analysis_agent.md「步骤详细口径」):

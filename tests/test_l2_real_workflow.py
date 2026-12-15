@@ -53,13 +53,22 @@ def _drive(**kw):
 def test_l2_real_end_to_end(sandbox, monkeypatch):
     """真实全链路:data_peek 逐文件 → 四决策点确认(含初筛/终筛前置分析门控) → done,18 步骤信封 + 2 分析文件 + 模型/报告文件"""
     # LLM 测试桩:cust_no 非规范名走 pending→LLM,桩返回 test_id 角色;
-    # 终筛前置分析 prompt 分流返回 {text, suggested_drop} 建议桩,零真实网络
+    # 初筛/终筛前置分析 prompt 分流返回建议桩,零真实网络
     stub_rows = [{"file_key": fk, "column": "cust_no", "role": "test_id", "basis": "测试桩"}
                  for fk in ("synth_X1", "synth_X2", "synth_Y")]
 
     def _llm_stub(messages):
-        if "指标终筛分析助手" in messages[-1]["content"]:
+        content = messages[-1]["content"]
+        if "指标终筛分析助手" in content:
             return json.dumps({"text": "测试桩:终筛删除建议", "suggested_drop": []}, ensure_ascii=False)
+        if "初筛阈值分析助手" in content:
+            # 初筛建议桩:exclude 级且敏感性覆盖的统计量取首个候选阈值,其余保持 config 现值
+            env = json.loads(Path("artifacts", RUN, f"{RUN}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
+            sens = {s["stat"]: s["candidates"] for s in env["results"]["sensitivity"]}
+            base = json.loads(Path(CFG).read_text(encoding="utf-8"))["screen_rules"]
+            sug = [dict(r, value=sens[r["stat"]][0]["threshold"])
+                   if r["level"] == "exclude" and sens.get(r["stat"]) else dict(r) for r in base]
+            return json.dumps({"text": "测试桩:初筛阈值建议", "suggested_rules": sug}, ensure_ascii=False)
         return json.dumps(stub_rows, ensure_ascii=False)
 
     monkeypatch.setattr("agents.llm_client.call_llm", _llm_stub)
@@ -114,12 +123,18 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
                 id_cols=["TEST_ID_COL"], ds_cols=["DS_COL"],
                 target_col="TARGET_COL", month_col="MONTH_COL")
 
-    # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产 IV/PSI 分位分箱表
+    # 推进至规则初筛(fst_var_select)前置分析决策暂停:三表 + 桩 LLM 阈值建议
     r = _drive()
     assert r["state"] == "paused" and r["step"] == "fst_var_select"
     assert r["results"]["user_confirmed"] is False
-    assert set(r["results"]["iv_table"]) == set(cfg["screen_analysis"]["iv_cols"])
-    assert set(r["results"]["psi_table"]) == set(cfg["screen_analysis"]["psi_cols"])
+    assert r["results"]["quantile_overview"] and r["results"]["sensitivity"]
+    assert {p["preset"] for p in r["results"]["presets"]} == set(cfg["screen_analysis"]["preset_targets"])
+    advice = r["results"]["llm_advice"]
+    assert advice["text"] == "测试桩:初筛阈值建议" and advice["note"] == "仅参考建议，不构成决策"
+    base = cfg["screen_rules"]
+    assert len(advice["suggested_rules"]) == len(base)
+    assert all((a["stat"], a["op"], a["level"]) == (b["stat"], b["op"], b["level"])
+               for a, b in zip(advice["suggested_rules"], base))
     _confirm("analysis_fst_var_select")
 
     # 推进至指标终筛(final_var_select)前置分析决策暂停:存活指标统计量 + 桩 LLM 建议,只断言结构性
