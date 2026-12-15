@@ -232,3 +232,24 @@ def test_cli_missing_param(sandbox, envelope, cfg):
     assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_fst_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "missing_param"
+
+
+#============== 初筛前置分析(--analyze)失败信封名 ===============
+
+def _cli_analyze(cfg_path, sandbox):
+    return subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "fst_var_select.py"), "--config", cfg_path,
+         "--run-id", RUN, "--analyze"],
+        cwd=sandbox, capture_output=True, text=True, timeout=30)
+
+
+def test_cli_analyze_missing_param(sandbox, envelope, cfg):
+    """CLI --analyze 缺 screen_analysis:exit 2,失败信封落 errors/ 分析信封名(与 server 路由同源)"""
+    _setup(sandbox, envelope)
+    r = _cli_analyze(cfg(screen_rules=DEFAULT_RULES), sandbox)
+    assert r.returncode == 2
+    s = json.loads(r.stdout.strip())
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_analysis_fst_var_select.json"
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert env["step"] == "fst_var_select" and env["error"]["code"] == "missing_param"
+    assert not (sandbox / "errors" / RUN / f"{RUN}_fst_var_select.json").exists()

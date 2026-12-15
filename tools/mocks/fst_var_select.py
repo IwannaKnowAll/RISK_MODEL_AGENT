@@ -121,18 +121,21 @@ if __name__ == "__main__":
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     params = ({"mode": "analyze", "screen_analysis": cfg.get("screen_analysis")} if args.analyze
               else {"screen_rules": cfg.get("screen_rules"), "screen_options": cfg.get("screen_options")})
+    # 失败信封名与分析路由同源:--analyze 用分析信封名(server._err_step 路由口径)
+    err_name = (f"{args.run_id}_analysis_fst_var_select.json" if args.analyze
+                else f"{args.run_id}_fst_var_select.json")
     try:
         results, summary = fst_analysis(cfg, args.run_id) if args.analyze else fst_var_select(cfg, args.run_id)
     except (NotImplementedError, ImportError) as e:
         out = write_artifact(args.run_id, "fst_var_select", TOOL, params=params, status="tool_missing",
                              error={"code": "tool_missing", "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},
-                             out_dir="errors")
+                             out_dir="errors", name=err_name)
         print_status(out, "tool_missing", {})
         sys.exit(3)
     except InvalidDataError as e:
         out = write_artifact(args.run_id, "fst_var_select", TOOL, params=params, status="invalid_data",
                              error={"code": e.code, "message": e.message, "hint": e.hint},
-                             out_dir="errors")
+                             out_dir="errors", name=err_name)
         print_status(out, "invalid_data", {})
         sys.exit(4)
     except Exception as e:
@@ -140,7 +143,7 @@ if __name__ == "__main__":
                if isinstance(e, BusinessError)
                else {"code": "business_error", "message": str(e), "hint": "检查输入数据与 config 后重跑本步"})
         out = write_artifact(args.run_id, "fst_var_select", TOOL, params=params, status="error",
-                             error=err, out_dir="errors")
+                             error=err, out_dir="errors", name=err_name)
         print_status(out, "error", {})
         sys.exit(2)
     # 状态行 out:--analyze 指向分析文件;常规指向承载瀑布表的 stat_wide_merge 信封

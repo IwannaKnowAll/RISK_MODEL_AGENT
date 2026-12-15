@@ -112,7 +112,7 @@ class AnalysisAgent(BaseTool):
                 error={"code": "business_error",
                        "message": "终筛前置分析 LLM 建议输出非法(重试耗尽)",
                        "hint": "回复「重试」重新执行终筛前置分析"},
-                out_dir="errors")
+                out_dir="errors", name=f"{run_id}_analysis_final_var_select.json")
             return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
         res["llm_advice"] = {"text": advice["text"], "suggested_drop": advice["suggested_drop"],
                              "note": "仅参考建议，不构成决策"}

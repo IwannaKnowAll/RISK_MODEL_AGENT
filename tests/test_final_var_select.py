@@ -322,14 +322,24 @@ def test_cli_analyze_success(sandbox, envelope, cfg):
 
 
 def test_cli_analyze_missing_param(sandbox, envelope, cfg):
-    """CLI --analyze 缺 final_cols:exit 2,失败信封落 errors/,code=missing_param"""
+    """CLI --analyze 缺 final_cols:exit 2,失败信封落 errors/ 分析信封名(与 server 路由同源),code=missing_param"""
     _setup(sandbox, envelope)
     r = _cli_analyze(cfg(**CFG), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_final_var_select.json"
+    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_analysis_final_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
-    assert env["error"]["code"] == "missing_param"
+    assert env["step"] == "final_var_select" and env["error"]["code"] == "missing_param"
+    assert not (sandbox / "errors" / RUN / f"{RUN}_final_var_select.json").exists()
+
+
+def test_cli_analyze_invalid_data(sandbox, envelope, cfg):
+    """CLI --analyze 缺补齐列:exit 4,失败信封落 errors/ 分析信封名"""
+    _setup(sandbox, envelope, wide=GOLDEN.drop(columns=["cluster_id"]))
+    r = _cli_analyze(cfg(**ACFG), sandbox)
+    assert r.returncode == 4
+    s = json.loads(r.stdout.strip())
+    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}/{RUN}_analysis_final_var_select.json"
 
 
 #============== MOCK 镜像与分析 Agent mock 通路 ===============
@@ -371,3 +381,17 @@ def test_agent_final_pre_analysis_mock(sandbox, envelope, cfg):
     env = json.loads((sandbox / r["out"]).read_text(encoding="utf-8"))
     assert env["results"]["llm_advice"]["suggested_drop"] == ["f6"]
     assert env["results"]["user_confirmed"] is False
+
+
+def test_agent_llm_retry_exhausted_envelope_name(sandbox, envelope, cfg, monkeypatch):
+    """LLM 建议重试耗尽:失败信封落 errors/ 分析信封名(与 server 路由同源),step 保持本名"""
+    _setup(sandbox, envelope)
+    cfg(**ACFG)
+    monkeypatch.setattr("agents.llm_client.call_llm", lambda msgs: "非法输出")
+    from agents.analysis_agent import AnalysisAgent
+    line = AnalysisAgent().call(json.dumps({"step": "final_var_select", "run_id": RUN}))
+    r = json.loads(line)
+    assert r["status"] == "error" and r["exit_code"] == 2
+    assert r["out"] == f"errors/{RUN}/{RUN}_analysis_final_var_select.json"
+    env = json.loads((sandbox / r["out"]).read_text(encoding="utf-8"))
+    assert env["step"] == "final_var_select" and env["error"]["code"] == "business_error"

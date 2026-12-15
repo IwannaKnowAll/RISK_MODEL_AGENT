@@ -468,6 +468,17 @@ def test_retry_analysis_route_envelope_name(client, tmp_path, stub_advance, step
     assert stub_advance == [rid]
 
 
+@pytest.mark.parametrize("step", ["fst_var_select", "final_var_select"])
+def test_run_status_analysis_failure(client, tmp_path, stub_advance, step):
+    """T3 回归:前置分析失败信封(analysis_{step})存在 → run 列表状态=失败(非进行中)"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _prefix(tmp_path, rid, step)
+    _mk_env(tmp_path, rid, f"analysis_{step}", status="error")
+    runs = client.get("/api/runs").json()["runs"]
+    row = next(r for r in runs if r["run_id"] == rid)
+    assert row["status"] == "失败"
+
+
 def test_dispatch_release_channels(client, tmp_path, stub_advance, monkeypatch):
     """放行通道:chat「继续」→dispatch_approved=True,普通 query→False;
     confirm 写回视为放行→True(执行一步即停,后续步骤仍须调度门)"""
