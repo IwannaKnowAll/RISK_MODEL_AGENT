@@ -143,6 +143,8 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     assert r["results"]["user_confirmed"] is False
     feats = {row["feature"] for row in r["results"]["feature_stats"]}
     assert feats and feats <= FEATURES
+    assert r["results"]["cluster_compare"]
+    assert {"gain_ratio_quantiles", "top_gain"} <= set(r["results"]["importance_dist"])
     assert r["results"]["llm_advice"] == {"text": "测试桩:终筛删除建议", "suggested_drop": [],
                                           "note": "仅参考建议，不构成决策"}
     _confirm("analysis_final_var_select")

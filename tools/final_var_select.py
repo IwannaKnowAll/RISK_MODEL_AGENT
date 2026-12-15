@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # tools/final_var_select.py — 指标终筛(final_var_select),口径见 AGENT/screen_agent.md「步骤详细口径」
 # 读 stat_wide_complete 后的完整统计宽表:簇内代表 + 可选 gain_ratio 剔除 + 用户手工剔除;产出保留/剔除全清单
-# 决策门前置(镜像初筛):--analyze 产终筛前置分析文件,用户确认写回 analysis 信封后才执行本步
+# 决策门前置(镜像初筛):--analyze 产 feature_stats+簇代表对比+重要度分布分析文件,用户确认写回 analysis 信封后才执行本步
 # 裁决(2026-12-04):终筛 selected==0 正常落库空清单,交决策点裁决
 import argparse
 import json
@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[0]))  # tools/ 入 path,供 common.artifact 导入
 
+import numpy as np
 import pandas as pd
 
 from common.artifact import (BusinessError, InvalidDataError, _extract_params,
@@ -92,11 +93,15 @@ def final_var_select(cfg, run_id):
     return results, {"selected": len(selected), "dropped": len(dropped)}
 
 
-def final_analysis(cfg, run_id):
+def final_analysis(cfg, run_id, tool=TOOL):
     """终筛前置分析(--analyze,分析 Agent 触发,口径见 AGENT/analysis_agent.md「步骤详细口径」):
-    初筛存活指标(kept==True)逐行抽取 config screen_analysis.final_cols 统计量列,
-    落分析信封 {run_id}_analysis_final_var_select.json(feature_stats/llm_advice=null/user_confirmed=false)。
-    不执行筛选;llm_advice 由分析 Agent 调 LLM 写回(AGENTS 3.1 例外三)"""
+    初筛存活指标(kept==True)产三块参考数据,落分析信封 {run_id}_analysis_final_var_select.json
+    (llm_advice=null/user_confirmed=false);不执行筛选;llm_advice 由分析 Agent 调 LLM 写回(AGENTS 3.1 例外三):
+    - feature_stats:逐行抽取 config screen_analysis.final_cols 统计量列
+    - cluster_compare:逐簇成员 iv/gain/gain_ratio + iv 代表/importance 代表标记
+      (代表口径镜像执行:对应统计量降序稳定排序取首现)
+    - importance_dist:gain_ratio 分位表(screen_analysis.quantiles)+
+      topN 累计 gain 占比表(N=screen_analysis.gain_top_n,默认 10)"""
     sa = cfg.get("screen_analysis")
     cols = sa.get("final_cols") if isinstance(sa, dict) else None
     if not cols:
@@ -105,6 +110,16 @@ def final_analysis(cfg, run_id):
     if not isinstance(cols, list) or any(not isinstance(c, str) or not c for c in cols):
         raise BusinessError(f"final_cols 非法:{cols!r},须为列名字符串非空列表",
                             "修正 run config 的 screen_analysis.final_cols 后重跑前置分析", code="invalid_param")
+    quantiles = sa.get("quantiles")
+    if (not isinstance(quantiles, list) or not quantiles
+            or any(isinstance(q, bool) or not isinstance(q, (int, float)) or not 0 < q < 1 for q in quantiles)
+            or any(b <= a for a, b in zip(quantiles, quantiles[1:]))):
+        raise BusinessError(f"screen_analysis.quantiles 非法:{quantiles!r},须为(0,1)内严格升序数值列表",
+                            "修正 run config 的 screen_analysis.quantiles 后重跑前置分析", code="invalid_param")
+    top_n = sa.get("gain_top_n", 10)
+    if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n <= 0:
+        raise BusinessError(f"screen_analysis.gain_top_n 非法:{top_n!r},须为正整数",
+                            "修正 run config 的 screen_analysis.gain_top_n 后重跑前置分析", code="invalid_param")
     wide = _load_complete_wide(run_id)
     missing = [c for c in cols if c not in wide.columns]
     if missing:
@@ -113,9 +128,32 @@ def final_analysis(cfg, run_id):
     alive = wide[wide["kept"] == True]
     # to_json 统一 numpy 类型与 NaN→null,保证信封 JSON 合法
     rows = json.loads(alive[cols].to_json(orient="records"))
-    results = {"feature_stats": rows, "llm_advice": None, "user_confirmed": False}
+    cluster_compare = []
+    for cid, grp in alive.groupby("cluster_id"):
+        iv_rep = grp.sort_values("iv_total", ascending=False, kind="stable").iloc[0]["feature"]
+        imp_rep = grp.sort_values("gain", ascending=False, kind="stable").iloc[0]["feature"]
+        for row in json.loads(grp[["feature", "iv_total", "gain", "gain_ratio"]].to_json(orient="records")):
+            cluster_compare.append({"cluster_id": float(cid), **row,
+                                    "is_iv_rep": row["feature"] == iv_rep,
+                                    "is_imp_rep": row["feature"] == imp_rep})
+    vals = alive["gain_ratio"].dropna()
+    quantile_rows = [{"quantile": q,
+                      "value": round(float(np.quantile(vals, q)), 6) if len(vals) else None}
+                     for q in quantiles]
+    total_gain = float(alive["gain"].dropna().sum())
+    top_rows, cum = [], 0.0
+    top = alive.sort_values("gain", ascending=False, kind="stable").head(top_n)
+    for i, row in enumerate(json.loads(top[["feature", "gain", "gain_ratio"]].to_json(orient="records")), start=1):
+        share = None
+        if row["gain"] is not None and total_gain > 0:
+            cum += row["gain"]
+            share = round(cum / total_gain, 6)
+        top_rows.append({"rank": i, **row, "cum_gain_share": share})
+    results = {"feature_stats": rows, "cluster_compare": cluster_compare,
+               "importance_dist": {"gain_ratio_quantiles": quantile_rows, "top_gain": top_rows},
+               "llm_advice": None, "user_confirmed": False}
     summary = {"n_features": len(rows), "n_cols": len(cols)}
-    write_artifact(run_id, STEP, TOOL, params={"mode": "analyze", "screen_analysis.final_cols": cols},
+    write_artifact(run_id, STEP, tool, params={"mode": "analyze", "screen_analysis.final_cols": cols},
                    status="success", results=results, summary=summary,
                    name=f"{run_id}_analysis_{STEP}.json")
     return results, summary

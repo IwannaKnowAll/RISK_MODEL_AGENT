@@ -2,7 +2,7 @@
 # tools/mocks/final_var_select.py — MOCK:指标终筛(final_var_select),口径见 AGENT/screen_agent.md
 # 簇内代表按 corr.cluster_representative(默认 iv 保留簇内 iv_total 最高,可配 importance)
 # drop_low_importance=true 时执行 gain_ratio 规则剔除;manual_drop 用户手工剔除(前置分析确认卡写回)
-# --analyze:终筛前置分析(分析 Agent 触发),存活指标统计量抽列落分析文件;
+# --analyze:终筛前置分析(分析 Agent 触发),三块参考数据委托真实实现;
 # llm_advice 为确定性占位(MOCK 不调 LLM),信封 schema 与真实实现一致
 import argparse
 import json
@@ -73,38 +73,18 @@ def final_var_select(cfg, run_id):
 
 
 def final_analysis(cfg, run_id):
-    """MOCK 终筛前置分析(--analyze):与真实实现同口径(抽列为确定性计算,mock 直接复用逻辑)。
-    初筛存活指标逐行抽 screen_analysis.final_cols 列,落分析信封
-    {run_id}_analysis_final_var_select.json;llm_advice 确定性占位(建议剔除宽表末位存活指标)"""
-    sa = cfg.get("screen_analysis")
-    cols = sa.get("final_cols") if isinstance(sa, dict) else None
-    if not cols:
-        raise BusinessError("config 缺少 screen_analysis.final_cols(终筛前置分析统计量列清单)",
-                            "在 run config 补齐 screen_analysis.final_cols 后重跑前置分析", code="missing_param")
-    if not isinstance(cols, list) or any(not isinstance(c, str) or not c for c in cols):
-        raise BusinessError(f"final_cols 非法:{cols!r},须为列名字符串非空列表",
-                            "修正 run config 的 screen_analysis.final_cols 后重跑前置分析", code="invalid_param")
-    wide = load_stat_wide(run_id)
-    if "kept" not in wide.columns:
-        raise InvalidDataError("统计宽表缺少 kept 列,规则初筛尚未执行",
-                               "先执行规则初筛(fst_var_select,tools/fst_var_select.py)后再重跑本步")
-    missing = [c for c in _COMPLETE_COLS if c not in wide.columns]
-    if missing:
-        raise InvalidDataError(f"统计宽表缺少补齐列 {missing},统计量宽表补齐尚未执行",
-                               "先执行统计量宽表补齐(stat_wide_complete,tools/stat_merge.py --phase complete)后再重跑本步")
-    missing = [c for c in cols if c not in wide.columns]
-    if missing:
-        raise InvalidDataError(f"统计宽表缺少分析列:{missing}",
-                               "核对上游统计步骤产物与 screen_analysis.final_cols 配置列名后重跑前置分析")
-    alive = wide[wide["kept"].astype(str) == "True"]
-    rows = json.loads(alive[cols].to_json(orient="records"))
+    """MOCK 终筛前置分析(--analyze):三块参考数据委托真实实现(确定性计算,mock 直接复用逻辑);
+    llm_advice 确定性占位(建议剔除宽表末位存活指标),信封 schema 与真实实现一致"""
+    from final_var_select import final_analysis as real_analysis
+    results, summary = real_analysis(cfg, run_id, tool=TOOL)
+    rows = results["feature_stats"]
     suggested = [rows[-1]["feature"]] if rows else []
     advice = {"text": (f"MOCK:确定性终筛建议占位,建议剔除 {suggested[0]},明细见 feature_stats"
                        if suggested else "MOCK:确定性终筛建议占位,无存活指标"),
               "suggested_drop": suggested, "note": "仅参考建议，不构成决策"}
-    results = {"feature_stats": rows, "llm_advice": advice, "user_confirmed": False}
-    summary = {"n_features": len(rows), "n_cols": len(cols)}
-    write_artifact(run_id, STEP, TOOL, params={"mode": "analyze", "screen_analysis.final_cols": cols},
+    results["llm_advice"] = advice
+    write_artifact(run_id, STEP, TOOL,
+                   params={"mode": "analyze", "screen_analysis.final_cols": cfg["screen_analysis"]["final_cols"]},
                    status="success", results=results, summary=summary,
                    name=f"{run_id}_analysis_{STEP}.json")
     return results, summary

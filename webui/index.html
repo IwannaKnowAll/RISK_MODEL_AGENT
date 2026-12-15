@@ -1334,6 +1334,24 @@ async function renderFstCard(results) {
    + LLM 建议块(【复制】一键勾选 suggested_drop);确认后写回分析信封与 config,再执行终筛 */
 function renderFinalCard(results) {
   const card = cardShell("final_var_select", "删除确认 " + stepLabel("final_var_select"));
+  // 参考表:簇代表对比(逐成员+双代表标记)、gain_ratio 分位、topN 累计 gain 占比
+  const dist = results.importance_dist || {};
+  const refs = [["簇代表对比表", results.cluster_compare],
+                ["gain_ratio 分位表", dist.gain_ratio_quantiles],
+                ["TopN 累计 gain 占比表", dist.top_gain]];
+  for (const [title, data] of refs) {
+    if (!Array.isArray(data) || !data.length) continue;
+    const det = document.createElement("details");
+    det.className = "cc-ref";
+    const sum = document.createElement("summary");
+    sum.textContent = title + "(参考," + data.length + " 行)";
+    det.appendChild(sum);
+    const wrap = document.createElement("div");
+    wrap.className = "cc-table-wrap";
+    wrap.appendChild(simpleTable(Object.keys(data[0]), data.map((r) => Object.values(r))));
+    det.appendChild(wrap);
+    card.appendChild(det);
+  }
   const rows = results.feature_stats || [];
   const cols = rows.length ? Object.keys(rows[0]) : ["feature"];
   const tbody = ccTable(card, ["标记删除", ...cols]);

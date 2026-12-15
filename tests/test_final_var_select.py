@@ -234,15 +234,45 @@ def test_manual_drop_invalid(sandbox, envelope):
 #============== 终筛前置分析(--analyze) ===============
 
 FINAL_COLS = ["feature", "cluster_id", "iv_total", "gain", "gain_ratio", "rank"]
-ACFG = dict(CFG, screen_analysis={"final_cols": FINAL_COLS})
+ACFG = dict(CFG, screen_analysis={"final_cols": FINAL_COLS, "quantiles": [0.25, 0.5, 0.75], "gain_top_n": 3})
+
+
+# 簇代表对比金样本:逐簇成员 iv/gain/gain_ratio + 双代表标记
+# c1 双代表 f1;c2 iv 代表 f9(iv 0.3>0.2)、importance 代表 f3(gain 40>10);c3 双代表 f5(gain 并列 0 取首现)
+GOLDEN_CLUSTER = [
+    {"cluster_id": 1.0, "feature": "f1", "iv_total": 0.5, "gain": 100.0, "gain_ratio": 0.5,
+     "is_iv_rep": True, "is_imp_rep": True},
+    {"cluster_id": 1.0, "feature": "f2", "iv_total": 0.3, "gain": 60.0, "gain_ratio": 0.3,
+     "is_iv_rep": False, "is_imp_rep": False},
+    {"cluster_id": 2.0, "feature": "f3", "iv_total": 0.2, "gain": 40.0, "gain_ratio": 0.2,
+     "is_iv_rep": False, "is_imp_rep": True},
+    {"cluster_id": 2.0, "feature": "f9", "iv_total": 0.3, "gain": 10.0, "gain_ratio": 0.1,
+     "is_iv_rep": True, "is_imp_rep": False},
+    {"cluster_id": 3.0, "feature": "f5", "iv_total": 0.2, "gain": 0.0, "gain_ratio": 0.0,
+     "is_iv_rep": True, "is_imp_rep": True},
+    {"cluster_id": 3.0, "feature": "f6", "iv_total": 0.1, "gain": 0.0, "gain_ratio": 0.0,
+     "is_iv_rep": False, "is_imp_rep": False},
+]
+# 重要度分布金样本:gain_ratio 升序 [0,0,0.1,0.2,0.3,0.5],线性插值分位 0.025/0.15/0.275;
+# top3 gain 100/60/40,总 gain 210,累计占比 100/210、160/210、200/210(round6)
+GOLDEN_DIST = {
+    "gain_ratio_quantiles": [{"quantile": 0.25, "value": 0.025},
+                             {"quantile": 0.5, "value": 0.15},
+                             {"quantile": 0.75, "value": 0.275}],
+    "top_gain": [{"rank": 1, "feature": "f1", "gain": 100.0, "gain_ratio": 0.5, "cum_gain_share": 0.47619},
+                 {"rank": 2, "feature": "f2", "gain": 60.0, "gain_ratio": 0.3, "cum_gain_share": 0.761905},
+                 {"rank": 3, "feature": "f3", "gain": 40.0, "gain_ratio": 0.2, "cum_gain_share": 0.952381}],
+}
 
 
 def test_analyze_golden(sandbox, envelope):
-    """金样本前置分析:仅初筛存活 6 指标逐行抽列;llm_advice=null 待分析 Agent 写回;不执行筛选"""
+    """金样本前置分析:feature_stats/簇代表对比/重要度分布逐格手算一致;llm_advice=null;不执行筛选"""
     _setup(sandbox, envelope)
     from final_var_select import final_analysis
     results, summary = final_analysis(ACFG, RUN)
     assert [r["feature"] for r in results["feature_stats"]] == ["f1", "f2", "f3", "f9", "f5", "f6"]
+    assert results["cluster_compare"] == GOLDEN_CLUSTER
+    assert results["importance_dist"] == GOLDEN_DIST
     assert results["feature_stats"][0] == {"feature": "f1", "cluster_id": 1.0, "iv_total": 0.5,
                                            "gain": 100.0, "gain_ratio": 0.5, "rank": 1.0}
     assert results["llm_advice"] is None and results["user_confirmed"] is False
@@ -286,11 +316,25 @@ def test_analyze_invalid_final_cols(sandbox, envelope):
     assert ei.value.code == "invalid_param"
 
 
+@pytest.mark.parametrize("sa_patch", [
+    {"quantiles": []}, {"quantiles": [0.5, 0.25]}, {"quantiles": [0, 0.5]},
+    {"gain_top_n": 0}, {"gain_top_n": True}, {"gain_top_n": 2.5},
+])
+def test_analyze_invalid_dist_config(sandbox, envelope, sa_patch):
+    """重要度分布配置非法:quantiles 空/非升序/越界、gain_top_n 非正整数 → invalid_param"""
+    _setup(sandbox, envelope)
+    from final_var_select import final_analysis
+    cfg = dict(ACFG, screen_analysis=dict(ACFG["screen_analysis"], **sa_patch))
+    with pytest.raises(BusinessError) as ei:
+        final_analysis(cfg, RUN)
+    assert ei.value.code == "invalid_param"
+
+
 def test_analyze_column_missing(sandbox, envelope):
     """final_cols 含宽表不存在列 → invalid_data"""
     _setup(sandbox, envelope)
     from final_var_select import final_analysis
-    cfg = dict(CFG, screen_analysis={"final_cols": ["feature", "no_such_col"]})
+    cfg = dict(CFG, screen_analysis={"final_cols": ["feature", "no_such_col"], "quantiles": [0.5]})
     with pytest.raises(InvalidDataError, match="no_such_col"):
         final_analysis(cfg, RUN)
 
@@ -350,6 +394,8 @@ def test_mock_analyze_golden(sandbox, envelope):
     from mocks.final_var_select import final_analysis as mock_analysis
     results, summary = mock_analysis(ACFG, RUN)
     assert [r["feature"] for r in results["feature_stats"]] == ["f1", "f2", "f3", "f9", "f5", "f6"]
+    assert results["cluster_compare"] == GOLDEN_CLUSTER
+    assert results["importance_dist"] == GOLDEN_DIST
     assert results["llm_advice"]["suggested_drop"] == ["f6"]
     assert results["llm_advice"]["note"] == "仅参考建议，不构成决策"
     assert results["user_confirmed"] is False

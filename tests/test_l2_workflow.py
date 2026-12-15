@@ -107,6 +107,8 @@ def test_l2_mock_end_to_end(sandbox):
     assert r["results"]["user_confirmed"] is False
     feats = {row["feature"] for row in r["results"]["feature_stats"]}
     assert len(feats) == 11  # 初筛存活 11(簇内去重前)
+    assert r["results"]["cluster_compare"]
+    assert {"gain_ratio_quantiles", "top_gain"} <= set(r["results"]["importance_dist"])
     advice = r["results"]["llm_advice"]
     assert advice["note"] == "仅参考建议，不构成决策" and set(advice["suggested_drop"]) <= feats
     _confirm("analysis_final_var_select")

@@ -126,6 +126,7 @@
   "screen_analysis": {
     "quantiles": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
     "preset_targets": {"loose": 0.8, "balanced": 0.5, "strict": 0.2},
+    "gain_top_n": 10,
     "final_cols": ["feature", "cluster_id", "iv_total", "iv_train_test", "iv_oot", "iv_decay_rate", "psi_train_test_vs_oot", "gain", "gain_ratio", "rank"]
   },
   "binning": {
