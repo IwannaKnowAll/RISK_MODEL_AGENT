@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import pandas as pd
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
+from qwen_agent.tools.base import TOOL_REGISTRY
 
 from agents.scheduler import (WORKFLOW, advance, locate_next, is_dispatch_release, bad_param_value,
                               bad_param_type, _read_envelope, _step_done, step_label,
@@ -31,7 +32,7 @@ from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent
 from agents.param_parser import parse_query
 from tools.common.io_utils import new_run_id
-from tools.common.artifact import write_artifact
+from tools.common.artifact import analysis_lock, write_artifact
 from tools.role_precheck import derive_column_mapping, derive_join_keys, precheck as role_precheck_calc
 
 # 步骤命名/入参模板/必填键表/开场引导单源已下沉 agents/scheduler.py(经顶部 import 引入)
@@ -84,10 +85,10 @@ def _read_error_envelope(run_id, step):
 
 
 def _err_step(loc):
-    """失败信封步名单源:初筛/终筛前置分析路由(agent=analysis_agent 且步为两筛选步)
+    """失败信封步名单源:初筛/终筛前置分析(analysis_pending 且步为两筛选步)
     用 analysis_{step},其余用步骤本名(final_report 虽属分析 Agent 仍用本名)"""
     cur = loc.get("step")
-    if loc.get("agent") == "analysis_agent" and cur in ("fst_var_select", "final_var_select"):
+    if loc.get("analysis_pending") and cur in ("fst_var_select", "final_var_select"):
         return f"analysis_{cur}"
     return cur
 
@@ -156,6 +157,7 @@ def run_steps(run_id: str):
             aenv = _read_envelope(run_id, f"analysis_{step}")
             item["analysis_envelope"] = aenv
             item["error_envelope"] = _read_error_envelope(run_id, f"analysis_{step}")
+            item["analysis_error_envelope"] = _read_error_envelope(run_id, f"analysis_{step}")
             item["user_confirmed"] = bool(aenv and (aenv.get("results") or {}).get("user_confirmed", False))
         elif s["decision"]:
             env = item["envelope"]
@@ -235,6 +237,8 @@ class RunSession:
         self.rerun_peek = False  # data_peek 重入标记:信封已存在又新登记该步入参,放行轮强制重执行数据窥探(data_peek)
         self.peek_queue = []     # peek 拆分队列:input 为路径 list 时的余值,每轮窥探成功后自动登记下一个
         self.pending_list_files = None  # 自然语言文件清单待执行动作:回显后等「继续」才直调(与 JSON 登记同纪律)
+        self.analysis_inflight = set()  # 异步前置分析进行中的筛选步集合(不持久化)
+        self.analysis_inflight_lock = threading.Lock()
         self._restore()
 
     def _restore(self):
@@ -312,8 +316,64 @@ def _emit_step_event(sess, e):
 
 
 def _emit_state(sess, state):
-    sess.events.emit({"type": "state", **state,
-                      "label": step_label(state["step"]) if state.get("step") else None})
+    """终态 state 事件;两筛选步 analysis_pending 时附分析失败信封并自动触发异步前置分析"""
+    step = state.get("step")
+    evt = {"type": "state", **state, "label": step_label(step) if step else None}
+    pending = state.get("analysis_pending") and step in ("fst_var_select", "final_var_select")
+    if pending:
+        evt["analysis_error"] = _read_error_envelope(sess.run_id, f"analysis_{step}")
+    sess.events.emit(evt)
+    if pending:
+        _start_analysis(sess, sess.run_id, step)  # 返回值忽略;只拿 inflight 锁,无死锁
+
+
+def _emit_analysis(sess, evt):
+    """异步分析过程事件:短暂持 sess.lock 保护会话持久化(_save_session)"""
+    with sess.lock:
+        sess.events.emit(evt)
+
+
+def _start_analysis(sess, run_id, step):
+    """启动异步前置分析后台线程;同步已在进行返 False(只拿 inflight 锁,不占 sess.lock)"""
+    with sess.analysis_inflight_lock:
+        if step in sess.analysis_inflight:
+            return False
+        sess.analysis_inflight.add(step)
+    threading.Thread(target=_analysis_bg, args=(sess, run_id, step), daemon=True).start()
+    return True
+
+
+def _analysis_bg(sess, run_id, step):
+    """异步前置分析后台:直调分析 Agent 产分析信封;失败不阻塞确认,只发事件+落失败信封"""
+    label = step_label("analysis_" + step)
+    try:
+        _emit_analysis(sess, {"type": "analysis_start", "step": step, "label": label})
+        line = TOOL_REGISTRY["analysis_agent"]().call(
+            json.dumps({"step": step, "run_id": run_id}, ensure_ascii=False))
+        r = json.loads(line)
+        if r.get("status") == "success":
+            env = _read_envelope(run_id, f"analysis_{step}") or {}
+            _emit_analysis(sess, {"type": "analysis_done", "step": step, "label": label,
+                                  "results": env.get("results") or {},
+                                  "summary": env.get("summary") or {}})
+        else:
+            # 失败详情在 out 路径信封(协议 5.3),读信封取 error
+            error = {}
+            out = r.get("out")
+            if out and Path(out).exists():
+                error = json.loads(Path(out).read_text(encoding="utf-8")).get("error") or {}
+            _emit_analysis(sess, {"type": "analysis_failed", "step": step, "label": label,
+                                  "error": error})
+    except Exception as e:  # noqa: BLE001
+        error = {"code": "unknown_error", "message": str(e),
+                 "hint": "在确认卡点「重新分析」重试"}
+        write_artifact(run_id, step, "server.py", params={"step": step}, status="error",
+                       error=error, out_dir="errors", name=f"{run_id}_analysis_{step}.json")
+        _emit_analysis(sess, {"type": "analysis_failed", "step": step, "label": label,
+                              "error": {"code": "unknown_error", "message": str(e)}})
+    finally:
+        with sess.analysis_inflight_lock:
+            sess.analysis_inflight.discard(step)
 
 
 def _now_ts():
@@ -723,10 +783,18 @@ def _confirm_fst_var_select(run_id, decisions, cfg):
             _bad_param("value 须为数值")
         if r["level"] not in ("exclude", "warn"):
             _bad_param(f"level 非法:{r['level']}(exclude/warn)")
-    env = _read_envelope(run_id, "analysis_fst_var_select")
-    env["results"]["user_confirmed"] = True
+    # 分析锁内读-改-写:与异步分析写回互斥;信封缺失建最小合法信封(确认不依赖分析返回)
+    with analysis_lock(run_id):
+        env = _read_envelope(run_id, "analysis_fst_var_select")
+        if env is None:
+            env = {"run_id": run_id, "step": "fst_var_select", "tool": "server.py",
+                   "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+                   "params": {}, "status": "success",
+                   "results": {"user_confirmed": True}, "summary": {}}
+        else:
+            env["results"]["user_confirmed"] = True
+        _write_envelope(run_id, "analysis_fst_var_select", env)
     cfg["screen_rules"] = rules
-    _write_envelope(run_id, "analysis_fst_var_select", env)
 
 
 def _confirm_final_var_select(run_id, decisions, cfg):
@@ -737,13 +805,23 @@ def _confirm_final_var_select(run_id, decisions, cfg):
     drops = decisions.get("manual_drop")
     if not isinstance(drops, list) or any(not isinstance(f, str) or not f for f in drops):
         _bad_param("manual_drop 须为字符串列表")
-    env = _read_envelope(run_id, "analysis_final_var_select")
-    feats = {row["feature"] for row in env["results"]["feature_stats"]}
-    if len(drops) != len(set(drops)) or not set(drops) <= feats:
-        _bad_param("manual_drop 须不重复且属于分析信封存活指标")
-    env["results"]["user_confirmed"] = True
+    # 分析锁内读-改-写:与异步分析写回互斥;信封缺失时仅允许空 manual_drop(非空删除列表无法校验)
+    with analysis_lock(run_id):
+        env = _read_envelope(run_id, "analysis_final_var_select")
+        if env is None:
+            if drops:
+                _bad_param("分析信封缺失,无法校验 manual_drop,请先分析或传空列表")
+            env = {"run_id": run_id, "step": "final_var_select", "tool": "server.py",
+                   "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+                   "params": {}, "status": "success",
+                   "results": {"feature_stats": [], "user_confirmed": True}, "summary": {}}
+        else:
+            feats = {row["feature"] for row in env["results"]["feature_stats"]}
+            if len(drops) != len(set(drops)) or not set(drops) <= feats:
+                _bad_param("manual_drop 须不重复且属于分析信封存活指标")
+            env["results"]["user_confirmed"] = True
+        _write_envelope(run_id, "analysis_final_var_select", env)
     cfg["screen_options"]["manual_drop"] = drops
-    _write_envelope(run_id, "analysis_final_var_select", env)
 
 
 def _confirm_hyperparam_choose(run_id, decisions, cfg):
@@ -860,6 +938,24 @@ def retry(run_id: str):
     sess.events.emit({"type": "retry", "step": loc["step"], "label": step_label(loc["step"])})
     threading.Thread(target=_advance_bg, args=(sess, run_id, True), daemon=True).start()
     return {"run_id": run_id, "step": loc["step"], "status": "retrying"}
+
+
+@app.post("/api/runs/{run_id}/analysis")
+def trigger_analysis(run_id: str, step: str = Body(..., embed=True)):
+    """异步辅助前置分析入口(重新分析):仅限两筛选步且 locate=paused+analysis_pending
+    (分析信封缺失);分析进行中或分析信封已存在(含已确认,无 analysis_pending)返 409"""
+    _check_run_id(run_id)
+    _load_run_config(run_id)
+    if step not in ("fst_var_select", "final_var_select"):
+        _bad_param("step 仅支持 fst_var_select/final_var_select")
+    loc = locate_next(run_id)
+    if not (loc["state"] == "paused" and loc.get("step") == step and loc.get("analysis_pending")):
+        raise HTTPException(status_code=409,
+                            detail="当前无需前置分析(非 paused、步骤不匹配或分析信封已存在)")
+    sess = _get_session(run_id)
+    if not _start_analysis(sess, run_id, step):
+        raise HTTPException(status_code=409, detail="前置分析进行中")
+    return {"run_id": run_id, "step": step, "status": "analyzing"}
 
 
 #============== 对话回退(T6,步骤断点级;信封即事实源,scheduler 凭 locate_next 自然重定位) ===============

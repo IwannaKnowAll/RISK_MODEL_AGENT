@@ -47,6 +47,13 @@ def _drive(**kw):
             return r
 
 
+def _run_analysis(step):
+    """前置分析异步辅助:测试阻塞口径,直调分析 Agent 产分析信封后再推进"""
+    line = TOOL_REGISTRY["analysis_agent"]().call(
+        json.dumps({"step": step, "run_id": RUN}, ensure_ascii=False))
+    assert json.loads(line)["status"] == "success"
+
+
 def test_l2_mock_end_to_end(sandbox):
     """全链路 Mock 闭环:data_peek 逐文件 → 四决策点确认 → done,18 步骤信封 + 2 分析文件 + 模型文件"""
     # 起 run:default_config 全量复制 + mock_mode 开关 + 合成数据登记
@@ -83,6 +90,9 @@ def test_l2_mock_end_to_end(sandbox):
 
     # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产分位总览/阈值敏感性/方案对比三表
     r = _drive()
+    assert r["state"] == "paused" and r["step"] == "fst_var_select" and r["analysis_pending"] is True
+    _run_analysis("fst_var_select")  # 分析异步辅助:先产分析信封,再推进取决策暂停
+    r = _drive()
     assert r["state"] == "paused" and r["step"] == "fst_var_select"
     assert r["results"]["user_confirmed"] is False
     overview = r["results"]["quantile_overview"]
@@ -102,6 +112,9 @@ def test_l2_mock_end_to_end(sandbox):
     _confirm("analysis_fst_var_select")
 
     # 推进至指标终筛(final_var_select)前置分析决策暂停:初筛存活 11 指标统计量 + mock 确定性 LLM 建议
+    r = _drive()
+    assert r["state"] == "paused" and r["step"] == "final_var_select" and r["analysis_pending"] is True
+    _run_analysis("final_var_select")
     r = _drive()
     assert r["state"] == "paused" and r["step"] == "final_var_select"
     assert r["results"]["user_confirmed"] is False

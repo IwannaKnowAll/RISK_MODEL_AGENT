@@ -161,3 +161,15 @@ def test_cli_error_envelopes(sandbox, cfg):
     code, s = _cli(sandbox, cfg(), path)
     assert code == 4 and s["status"] == "invalid_data"
     assert Path(s["out"]).parts[0] == "errors"
+
+
+def test_write_artifact_keeps_user_confirmed(sandbox):
+    """异步分析写回防覆盖:旧分析信封已确认,新 success 写回不带该键 → 保留 user_confirmed=True"""
+    name = f"{RUN}_analysis_fst_var_select.json"
+    write_artifact(RUN, "fst_var_select", "tests/manual", params={}, status="success",
+                   results={"user_confirmed": True}, name=name)
+    write_artifact(RUN, "fst_var_select", "tests/manual", params={}, status="success",
+                   results={"sensitivity": []}, name=name)
+    env = json.loads((sandbox / "artifacts" / RUN / name).read_text(encoding="utf-8"))
+    assert env["results"]["user_confirmed"] is True
+    assert env["results"]["sensitivity"] == []

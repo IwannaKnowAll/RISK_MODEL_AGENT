@@ -37,7 +37,7 @@ def test_decision_pause_and_resume(envelope):
 
 def test_fst_var_select_special_case(envelope):
     """规则初筛(fst_var_select)无自身信封:stat_wide_merge 信封含 waterfall 视为已完成;
-    前置门:分析信封缺失 → 路由分析 Agent;user_confirmed=false → paused;true → 路由筛选 Agent"""
+    前置门:分析信封缺失 → paused+analysis_pending(分析异步辅助);user_confirmed=false → paused;true → 路由筛选 Agent"""
     for step in ("data_peek", "column_role_infer", "pre_join_clean", "data_join",
                  "missing_single_stats", "iv_decay_stats", "psi_stats"):
         res = {"user_confirmed": True}
@@ -46,7 +46,8 @@ def test_fst_var_select_special_case(envelope):
         envelope(step, res)
     envelope("stat_wide_merge", {})
     loc = locate_next(RUN)
-    assert loc["state"] == "pending" and loc["step"] == "fst_var_select" and loc["agent"] == "analysis_agent"
+    assert loc["state"] == "paused" and loc["step"] == "fst_var_select" and loc["agent"] == "screen_agent"
+    assert loc["analysis_pending"] is True
     envelope("analysis_fst_var_select", {"user_confirmed": False})
     loc = locate_next(RUN)
     assert loc["state"] == "paused" and loc["step"] == "fst_var_select"
@@ -73,12 +74,13 @@ def _fill_to_final(envelope):
 
 
 def test_final_var_select_pre_gate(envelope):
-    """指标终筛(final_var_select)前置门:分析信封缺失 → 路由分析 Agent;
+    """指标终筛(final_var_select)前置门:分析信封缺失 → paused+analysis_pending(分析异步辅助);
     user_confirmed=false → paused;true → 路由筛选 Agent;
     执行后工具信封 user_confirmed 恒 False 也不再判暂停(门控在分析信封)"""
     _fill_to_final(envelope)
     loc = locate_next(RUN)
-    assert loc["state"] == "pending" and loc["step"] == "final_var_select" and loc["agent"] == "analysis_agent"
+    assert loc["state"] == "paused" and loc["step"] == "final_var_select" and loc["agent"] == "screen_agent"
+    assert loc["analysis_pending"] is True
     envelope("analysis_final_var_select", {"user_confirmed": False})
     loc = locate_next(RUN)
     assert loc["state"] == "paused" and loc["step"] == "final_var_select"
@@ -169,8 +171,8 @@ def test_dispatch_gate_blocks_decision_step(envelope, cfg):
 
 
 def test_dispatch_gate_fst_route(envelope, cfg):
-    """fst_var_select 前置分析路由同受全步骤调度门:未放行 → await_dispatch;
-    放行后执行初筛(无真实数据业务失败,证明门已放行)"""
+    """fst_var_select 前置分析不再经调度门:分析信封缺失未放行也返 paused+analysis_pending;
+    已确认后受全步骤调度门:未放行 → await_dispatch;放行后执行初筛(无真实数据业务失败,证明门已放行)"""
     cfg()
     for step in ("data_peek", "column_role_infer", "pre_join_clean", "data_join",
                  "missing_single_stats", "iv_decay_stats", "psi_stats"):
@@ -179,6 +181,10 @@ def test_dispatch_gate_fst_route(envelope, cfg):
             res["phase"] = "joined"  # data_join 特判:phase=joined 才算完成
         envelope(step, res)
     envelope("stat_wide_merge", {})
+    # 分析信封缺失:不受调度门,未放行也返 paused+analysis_pending(确认卡立即产出)
+    r = advance(RUN)
+    assert r["state"] == "paused" and r["step"] == "fst_var_select" and r["executed"] == []
+    assert r["analysis_pending"] is True and r["agent"] == "screen_agent"
     envelope("analysis_fst_var_select", {"user_confirmed": True})
     r = advance(RUN)
     assert r["state"] == "await_dispatch" and r["step"] == "fst_var_select" and r["executed"] == []
@@ -187,10 +193,14 @@ def test_dispatch_gate_fst_route(envelope, cfg):
 
 
 def test_dispatch_gate_final_route(envelope, cfg):
-    """final_var_select 前置分析路由同受全步骤调度门:未放行 → await_dispatch;
-    放行后执行终筛(无真实数据业务失败,证明门已放行)"""
+    """final_var_select 前置分析不再经调度门:分析信封缺失未放行也返 paused+analysis_pending;
+    已确认后受全步骤调度门:未放行 → await_dispatch;放行后执行终筛(无真实数据业务失败,证明门已放行)"""
     cfg()
     _fill_to_final(envelope)
+    # 分析信封缺失:不受调度门,未放行也返 paused+analysis_pending(确认卡立即产出)
+    r = advance(RUN)
+    assert r["state"] == "paused" and r["step"] == "final_var_select" and r["executed"] == []
+    assert r["analysis_pending"] is True and r["agent"] == "screen_agent"
     envelope("analysis_final_var_select", {"user_confirmed": True})
     r = advance(RUN)
     assert r["state"] == "await_dispatch" and r["step"] == "final_var_select" and r["executed"] == []
@@ -230,15 +240,15 @@ def _fill_to_join(envelope):
 
 def test_exempt_stats_chain_no_release(envelope, monkeypatch):
     """统计步调度豁免:未放行也执行,4 统计步同一次 advance 连续完成,
-    停于非豁免的 fst_var_select 前置分析路由(await_dispatch),分析信封不生成"""
+    停于 fst_var_select paused+analysis_pending(前置分析异步辅助,不经调度门),分析信封不生成"""
     _stub_stats(monkeypatch)
     _fill_to_join(envelope)
     r = advance(RUN)
     assert [e["step"] for e in r["executed"]] == [
         "missing_single_stats", "iv_decay_stats", "psi_stats", "stat_wide_merge"]
-    assert r["state"] == "await_dispatch" and r["step"] == "fst_var_select"
-    assert r["agent"] == "analysis_agent"
-    assert r["summary"] == r["executed"][-1]["summary"]
+    assert r["state"] == "paused" and r["step"] == "fst_var_select" and r["analysis_pending"] is True
+    assert r["agent"] == "screen_agent"
+    assert r["summary"] == {}
     for e in r["executed"]:
         assert Path("artifacts", RUN, f"{RUN}_{e['step']}.json").exists()
     assert not Path("artifacts", RUN, f"{RUN}_analysis_fst_var_select.json").exists()
@@ -246,7 +256,7 @@ def test_exempt_stats_chain_no_release(envelope, monkeypatch):
 
 def test_exempt_chain_after_fst_confirm(envelope, monkeypatch):
     """初筛确认后:放行执行筛选(非豁免,消耗放行)+3 豁免统计步连续执行,
-    停于终筛前置分析路由;再次未放行调用 executed==[](放行已消耗)"""
+    停于终筛 paused+analysis_pending;再次未放行调用 executed==[](分析不经调度门)"""
     from agents.screen_agent import ScreenAgent
     _stub_stats(monkeypatch)
     _fill_to_join(envelope)
@@ -269,10 +279,11 @@ def test_exempt_chain_after_fst_confirm(envelope, monkeypatch):
     r = advance(RUN, dispatch_approved=True)
     assert [e["step"] for e in r["executed"]] == [
         "fst_var_select", "correlation_cluster", "pre_model_importance", "stat_wide_complete"]
-    assert r["state"] == "await_dispatch" and r["step"] == "final_var_select"
-    assert r["agent"] == "analysis_agent"
+    assert r["state"] == "paused" and r["step"] == "final_var_select" and r["analysis_pending"] is True
+    assert r["agent"] == "screen_agent"
     r2 = advance(RUN)
-    assert r2["state"] == "await_dispatch" and r2["step"] == "final_var_select" and r2["executed"] == []
+    assert r2["state"] == "paused" and r2["step"] == "final_var_select" and r2["executed"] == []
+    assert r2["analysis_pending"] is True
 
 
 def test_exempt_chain_stops_on_failure(envelope, monkeypatch):
@@ -288,12 +299,12 @@ def test_exempt_chain_stops_on_failure(envelope, monkeypatch):
 
 
 def test_exempt_route_analysis_not_exempt(envelope, monkeypatch):
-    """前置分析路由不豁免:终筛分析信封缺失且未放行 → await_dispatch,零执行"""
+    """前置分析不经调度门:终筛分析信封缺失且未放行 → paused+analysis_pending,零执行,分析信封不生成"""
     _stub_stats(monkeypatch)
     _fill_to_final(envelope)
     r = advance(RUN)
-    assert r["state"] == "await_dispatch" and r["step"] == "final_var_select"
-    assert r["agent"] == "analysis_agent" and r["executed"] == []
+    assert r["state"] == "paused" and r["step"] == "final_var_select" and r["analysis_pending"] is True
+    assert r["agent"] == "screen_agent" and r["executed"] == []
     assert not Path("artifacts", RUN, f"{RUN}_analysis_final_var_select.json").exists()
 
 

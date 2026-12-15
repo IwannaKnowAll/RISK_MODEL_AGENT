@@ -50,6 +50,13 @@ def _drive(**kw):
             return r
 
 
+def _run_analysis(step):
+    """前置分析异步辅助:测试阻塞口径,直调分析 Agent 产分析信封后再推进(须在 _llm_stub 生效期内调用)"""
+    line = TOOL_REGISTRY["analysis_agent"]().call(
+        json.dumps({"step": step, "run_id": RUN}, ensure_ascii=False))
+    assert json.loads(line)["status"] == "success"
+
+
 def test_l2_real_end_to_end(sandbox, monkeypatch):
     """真实全链路:data_peek 逐文件 → 四决策点确认(含初筛/终筛前置分析门控) → done,18 步骤信封 + 2 分析文件 + 模型/报告文件"""
     # LLM 测试桩:cust_no 非规范名走 pending→LLM,桩返回 test_id 角色;
@@ -125,6 +132,9 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
 
     # 推进至规则初筛(fst_var_select)前置分析决策暂停:三表 + 桩 LLM 阈值建议
     r = _drive()
+    assert r["state"] == "paused" and r["step"] == "fst_var_select" and r["analysis_pending"] is True
+    _run_analysis("fst_var_select")  # 分析异步辅助:先产分析信封(桩 LLM),再推进取决策暂停
+    r = _drive()
     assert r["state"] == "paused" and r["step"] == "fst_var_select"
     assert r["results"]["user_confirmed"] is False
     assert r["results"]["quantile_overview"] and r["results"]["sensitivity"]
@@ -138,6 +148,9 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     _confirm("analysis_fst_var_select")
 
     # 推进至指标终筛(final_var_select)前置分析决策暂停:存活指标统计量 + 桩 LLM 建议,只断言结构性
+    r = _drive()
+    assert r["state"] == "paused" and r["step"] == "final_var_select" and r["analysis_pending"] is True
+    _run_analysis("final_var_select")
     r = _drive()
     assert r["state"] == "paused" and r["step"] == "final_var_select"
     assert r["results"]["user_confirmed"] is False

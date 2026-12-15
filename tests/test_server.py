@@ -456,27 +456,54 @@ def test_retry_gate(client, tmp_path, stub_advance):
 
 
 @pytest.mark.parametrize("step", ["fst_var_select", "final_var_select"])
-def test_retry_analysis_route_envelope_name(client, tmp_path, stub_advance, step):
-    """初筛/终筛前置分析路由:失败信封名 analysis_{step}(非步骤本名)"""
+@pytest.mark.parametrize("with_error", [False, True])
+def test_analysis_endpoint_triggers_bg(client, tmp_path, monkeypatch, step, with_error):
+    """异步前置分析入口:无分析 success 信封(有/无失败信封)→ 200 analyzing;
+    后台线程直调分析 Agent(打桩,不触真实 LLM/子进程),等线程结束再断言"""
     rid = client.post("/api/runs").json()["run_id"]
-    _prefix(tmp_path, rid, step)  # 无 analysis 信封 → pending 路由 analysis_agent
-    assert client.post(f"/api/runs/{rid}/retry").status_code == 409
-    _mk_env(tmp_path, rid, f"analysis_{step}", status="error")
-    resp = client.post(f"/api/runs/{rid}/retry")
+    _prefix(tmp_path, rid, step)  # 无 analysis 信封 → paused+analysis_pending
+    if with_error:
+        _mk_env(tmp_path, rid, f"analysis_{step}", status="error")
+    calls = []
+
+    class _FakeAnalysis:
+        def call(self, params, **kw):
+            p = json.loads(params)
+            calls.append(p["step"])
+            out = server.write_artifact(rid, p["step"], "tests/stub", params=p, status="success",
+                                        results={"user_confirmed": False}, summary={"stub": True},
+                                        name=f"{rid}_analysis_{p['step']}.json")
+            return json.dumps({"out": out, "status": "success", "summary": {}, "exit_code": 0},
+                              ensure_ascii=False)
+
+    monkeypatch.setitem(server.TOOL_REGISTRY, "analysis_agent", _FakeAnalysis)
+    resp = client.post(f"/api/runs/{rid}/analysis", json={"step": step})
     assert resp.status_code == 200
-    _wait_bg(rid)
-    assert stub_advance == [rid]
+    assert resp.json() == {"run_id": rid, "step": step, "status": "analyzing"}
+    sess = server._get_session(rid)
+    for _ in range(500):  # 等后台线程 finally 清 inflight(最长 5 秒)
+        with sess.analysis_inflight_lock:
+            if step not in sess.analysis_inflight:
+                break
+        threading.Event().wait(0.01)
+    assert calls == [step]
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_{step}.json").read_text(encoding="utf-8"))
+    assert env["status"] == "success"
 
 
 @pytest.mark.parametrize("step", ["fst_var_select", "final_var_select"])
 def test_run_status_analysis_failure(client, tmp_path, stub_advance, step):
-    """T3 回归:前置分析失败信封(analysis_{step})存在 → run 列表状态=失败(非进行中)"""
+    """分析失败不阻塞确认:前置分析失败信封存在 → run 状态=待确认(paused),
+    失败详情经 /steps analysis_error_envelope 下发(确认卡呈现)"""
     rid = client.post("/api/runs").json()["run_id"]
     _prefix(tmp_path, rid, step)
     _mk_env(tmp_path, rid, f"analysis_{step}", status="error")
     runs = client.get("/api/runs").json()["runs"]
     row = next(r for r in runs if r["run_id"] == rid)
-    assert row["status"] == "失败"
+    assert row["status"] == "待确认" and row["state"] == "paused"
+    steps = client.get(f"/api/runs/{rid}/steps").json()["steps"]
+    item = next(s for s in steps if s["step"] == step)
+    assert item["analysis_error_envelope"]["error"]["code"] == "business_error"
 
 
 def test_dispatch_release_channels(client, tmp_path, stub_advance, monkeypatch):
@@ -777,7 +804,7 @@ def test_rollback_executes_and_relocates(client, tmp_path):
 
 def test_rollback_fst_special(client, tmp_path):
     """初筛特例:stat_wide_merge 信封本体保留、仅删 results.waterfall 键;
-    analysis 信封联删;locate 路由 analysis_agent(前置分析门)"""
+    analysis 信封联删;locate 返 paused+analysis_pending(前置分析异步辅助)"""
     rid = client.post("/api/runs").json()["run_id"]
     _full_to_cluster(tmp_path, rid)
     resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "fst_var_select"})
@@ -787,13 +814,13 @@ def test_rollback_fst_special(client, tmp_path):
     assert not (tmp_path / "artifacts" / rid / f"{rid}_analysis_fst_var_select.json").exists()
     assert not (tmp_path / "artifacts" / rid / f"{rid}_correlation_cluster.json").exists()
     loc = server.locate_next(rid)
-    assert loc["state"] == "pending" and loc["step"] == "fst_var_select"
-    assert loc["agent"] == "analysis_agent"
+    assert loc["state"] == "paused" and loc["step"] == "fst_var_select"
+    assert loc["agent"] == "screen_agent" and loc["analysis_pending"] is True
 
 
 def test_rollback_final_special(client, tmp_path):
     """终筛回退:final 自身信封与 analysis_final 联删、上游保留;
-    locate 路由 analysis_agent(前置分析门)"""
+    locate 返 paused+analysis_pending(前置分析异步辅助)"""
     rid = client.post("/api/runs").json()["run_id"]
     _prefix(tmp_path, rid, "bayes_search")  # 含 final success + analysis_final 确认
     resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "final_var_select"})
@@ -802,8 +829,8 @@ def test_rollback_final_special(client, tmp_path):
     assert not (tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").exists()
     assert (tmp_path / "artifacts" / rid / f"{rid}_stat_wide_complete.json").exists()
     loc = server.locate_next(rid)
-    assert loc["state"] == "pending" and loc["step"] == "final_var_select"
-    assert loc["agent"] == "analysis_agent"
+    assert loc["state"] == "paused" and loc["step"] == "final_var_select"
+    assert loc["agent"] == "screen_agent" and loc["analysis_pending"] is True
 
 
 def test_rollback_gates(client, tmp_path):
@@ -1250,3 +1277,58 @@ def test_paused_state_delivered_via_events_realtime(client, tmp_path, monkeypatc
     assert probe_seen.wait(5), "SSE 订阅未就绪(探针未送达)"
     _chat_sse(client, rid, "继续")
     assert paused_seen.wait(5), f"paused 未经 /events 实时送达(errors={errors})"
+
+
+#============== 任务D:分析未回可确认(最小信封)与 /analysis 门控 ===============
+
+def test_fst_confirm_without_analysis_minimal_envelope(client, tmp_path, stub_advance):
+    """分析未回直接确认初筛:分析信封缺失 → 建最小合法信封(user_confirmed=True,八字段齐全)"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _prefix(tmp_path, rid, "fst_var_select")  # 无 analysis 信封 → paused+analysis_pending
+    rules = [{"stat": "iv_total", "op": ">=", "value": 0.05, "level": "exclude"}]
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "fst_var_select", "decisions": {"screen_rules": rules}})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
+    assert {"run_id", "step", "tool", "timestamp", "params", "status", "results", "summary"} <= set(env)
+    assert env["step"] == "fst_var_select" and env["status"] == "success"
+    assert env["results"]["user_confirmed"] is True
+    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    assert cfg["screen_rules"] == rules
+
+
+def test_final_confirm_without_analysis_empty_drop_minimal(client, tmp_path, stub_advance):
+    """分析未回直接确认终筛:空 manual_drop → 建最小信封(feature_stats=[],user_confirmed=True)"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _prefix(tmp_path, rid, "final_var_select")
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "final_var_select", "decisions": {"manual_drop": []}})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").read_text(encoding="utf-8"))
+    assert {"run_id", "step", "tool", "timestamp", "params", "status", "results", "summary"} <= set(env)
+    assert env["step"] == "final_var_select" and env["status"] == "success"
+    assert env["results"] == {"feature_stats": [], "user_confirmed": True}
+
+
+def test_final_confirm_without_analysis_nonempty_drop_400(client, tmp_path, stub_advance):
+    """分析未回时非空 manual_drop 无法校验归属 → 400,信封不建"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _prefix(tmp_path, rid, "final_var_select")
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "final_var_select", "decisions": {"manual_drop": ["a"]}})
+    assert resp.status_code == 400
+    assert not (tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").exists()
+
+
+def test_analysis_endpoint_gates(client, tmp_path):
+    """/analysis 门控:非 paused → 409;非筛选步 → 400;已确认(分析信封存在)→ 409"""
+    rid = client.post("/api/runs").json()["run_id"]
+    # 非 paused(空 run 定位 pending data_peek)→ 409
+    assert client.post(f"/api/runs/{rid}/analysis", json={"step": "fst_var_select"}).status_code == 409
+    # 非筛选步 → 400
+    assert client.post(f"/api/runs/{rid}/analysis", json={"step": "data_peek"}).status_code == 400
+    # 初筛已确认(analysis 信封存在且 waterfall 已写回,定位 pending correlation_cluster)→ 409
+    _prefix(tmp_path, rid, "correlation_cluster")
+    assert client.post(f"/api/runs/{rid}/analysis", json={"step": "fst_var_select"}).status_code == 409

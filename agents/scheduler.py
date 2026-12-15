@@ -64,7 +64,8 @@ def locate_next(run_id):
     - 决策步信封 success 但 results.user_confirmed=false → {"state": "paused", ...}(等用户确认写回)
     - 否则首个无 success 信封的步骤 → {"state": "pending", ...}
     特判:规则初筛(fst_var_select)与指标终筛(final_var_select)决策门在执行前——
-    分析信封缺失 → 路由分析 Agent 产前置分析;分析信封 user_confirmed=false → paused
+    前置分析已改异步辅助,不再经调度路由;分析信封缺失 → paused+analysis_pending
+    (确认卡立即产出,分析由 server 后台异步执行);分析信封 user_confirmed=false → paused
     等用户确认(初筛定阈值/终筛标记删除);确认后才路由筛选 Agent 执行筛选"""
     for s in WORKFLOW:
         step = s["step"]
@@ -80,7 +81,9 @@ def locate_next(run_id):
             # 前置门:分析信封仅作决策门控,不作任何步骤的数据输入依赖(AGENTS 2.4)
             aenv = _read_envelope(run_id, f"analysis_{step}")
             if aenv is None:
-                return {"state": "pending", "step": step, "agent": "analysis_agent", "decision": True}
+                # 分析信封缺失 → paused+analysis_pending:确认卡立即产出,分析由 server 后台异步执行(非阻塞)
+                return {"state": "paused", "step": step, "agent": s["agent"],
+                        "analysis_pending": True, "summary": {}, "results": {}}
             if not (aenv.get("results") or {}).get("user_confirmed", False):
                 return {"state": "paused", "step": step, "agent": s["agent"],
                         "summary": aenv.get("summary", {}), "results": aenv.get("results", {})}
@@ -95,7 +98,7 @@ DISPATCH_RELEASE_RE = re.compile(r"^(继续|执行|开始)")
 
 # 调度豁免步骤表(统计 Agent 7 步,单源,AGENT/main_agent.md「全步骤逐停调度纪律」同源改则同改):
 # 纯统计量计算无决策语义,跳调度门且同一次 advance 连续执行,遇非豁免待执行步返 await_dispatch;
-# fst_var_select/final_var_select 前置分析路由不豁免
+# 前置分析已改异步辅助,不再经调度路由;分析信封缺失返回 paused+analysis_pending
 DISPATCH_EXEMPT_STEPS = {
     "missing_single_stats", "iv_decay_stats", "psi_stats", "stat_wide_merge",
     "correlation_cluster", "pre_model_importance", "stat_wide_complete",
@@ -208,8 +211,8 @@ def advance(run_id, config=None, step_params=None, on_event=None, required_param
     缺键、值为占位/空串(bad_param_value)或类型非法(bad_param_type)即返回 state=need_params(携带 missing_params),
     不直调工具、不落失败信封(AGENT/main_agent.md「缺参引导」)
     dispatch_approved:执行前调度确认门放行标记(全步骤逐停纪律,AGENT/main_agent.md);
-    False 时非豁免待执行步一律返回 state=await_dispatch 不直调,含 fst_var_select/final_var_select
-    前置分析路由;豁免统计步不受此门约束
+    False 时非豁免待执行步一律返回 state=await_dispatch 不直调(前置分析已改异步辅助,
+    不再经调度路由);豁免统计步不受此门约束
     rerun_step:可重入步骤英文名(如 data_peek 本轮新登记文件):即使信封已存在也强制定位该步重执行,
     调度门/缺参门照常生效;由调用方(server)在本轮新登记入参时传入"""
     executed = []

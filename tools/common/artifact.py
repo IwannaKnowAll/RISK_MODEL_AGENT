@@ -3,6 +3,7 @@
 import json
 import sys
 import argparse
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -29,6 +30,19 @@ class InvalidDataError(Exception):
 
 #============== 信封落库 ===============
 
+# 分析信封 per-run 可重入锁:异步分析写回与用户确认「读-改-写」串行化,防并发覆写竞态
+_ANALYSIS_LOCKS = {}
+_ANALYSIS_LOCKS_GUARD = threading.Lock()
+
+
+def analysis_lock(run_id):
+    """懒建并返回该 run 的分析信封可重入锁(RLock),同一线程可嵌套获取"""
+    with _ANALYSIS_LOCKS_GUARD:
+        if run_id not in _ANALYSIS_LOCKS:
+            _ANALYSIS_LOCKS[run_id] = threading.RLock()
+        return _ANALYSIS_LOCKS[run_id]
+
+
 def write_artifact(run_id, step, tool, params, status, results=None, summary=None, error=None, out_dir="artifacts", name=None):
     """写出统一信封,返回文件路径。step 用命名事实源英文名,如「data_peek」「bayes_search」。
     成功信封落 artifacts/{run_id}/;失败信封落 errors/{run_id}/,不与 artifacts/ 冲突(协议 5.3)。
@@ -47,7 +61,16 @@ def write_artifact(run_id, step, tool, params, status, results=None, summary=Non
         env["error"] = error or {"code": "unknown_error", "message": "未知错误", "hint": "检查工具日志"}
     out = Path(out_dir) / run_id / (name or f"{run_id}_{step}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
+    if status == "success" and name and name.startswith(f"{run_id}_analysis_"):
+        # 防异步分析写回覆盖用户已确认标记:旧信封已确认则新 results 补写 user_confirmed=True
+        with analysis_lock(run_id):
+            if out.exists():
+                old = json.loads(out.read_text(encoding="utf-8"))
+                if (old.get("results") or {}).get("user_confirmed") is True:
+                    env["results"] = {**(env["results"] or {}), "user_confirmed": True}
+            out.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
+    else:
+        out.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
     return str(out)
 
 

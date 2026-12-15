@@ -88,6 +88,13 @@ def chat(resume_run_id=None):
             rerun_peek = False  # 放行已消耗,重入标记清除
         state = advance(run_id, step_params=step_params,
                         dispatch_approved=release, rerun_step=rerun)  # 单步推进,返回结构化状态
+        # 前置分析已改异步辅助:CLI 保持阻塞口径,同步直调分析 Agent 产分析信封,再以完全相同入参重定位
+        # (paused 未消耗放行标记,原样复用)
+        if state.get("analysis_pending"):
+            TOOL_REGISTRY["analysis_agent"]().call(
+                json.dumps({"step": state["step"], "run_id": run_id}, ensure_ascii=False))
+            state = advance(run_id, step_params=step_params,
+                            dispatch_approved=release, rerun_step=rerun)
         messages.append({"role": "user",
                          "content": f"[run_id={run_id}] {query}\n[状态机状态]\n{json.dumps(state, ensure_ascii=False)}"})
         response = []  # 本轮 AGENT 返回的消息列表

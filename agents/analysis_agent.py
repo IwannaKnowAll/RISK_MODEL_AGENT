@@ -8,8 +8,47 @@ from qwen_agent.tools.base import BaseTool, register_tool
 
 from agents import llm_client
 from agents.tool_runner import run_tool
-from tools.common.artifact import write_artifact
+from tools.common.artifact import analysis_lock, write_artifact
 from tools.common.rules import validate_suggested_rules
+
+#============== 前置分析异步辅助:上游失效复核与锁内写回 ===============
+
+def _upstream_ts(run_id, upstream):
+    """读上游信封 timestamp(缺失记 None),作失效复核基线"""
+    p = Path("artifacts") / run_id / f"{run_id}_{upstream}.json"
+    if not p.exists():
+        return None
+    return json.loads(p.read_text(encoding="utf-8")).get("timestamp")
+
+
+def _invalidate_analysis(run_id, step, p, line):
+    """失效路径:分析信封未确认 → 删除并落失败信封;已确认 → 弃写回,返原 --analyze 成功 line"""
+    env_path = Path("artifacts") / run_id / f"{run_id}_analysis_{step}.json"
+    if env_path.exists():
+        env = json.loads(env_path.read_text(encoding="utf-8"))
+        if (env.get("results") or {}).get("user_confirmed") is True:
+            return line
+        env_path.unlink()
+    out = write_artifact(run_id, step, "agents/analysis_agent.py", params=p, status="error",
+                         error={"code": "business_error",
+                                "message": "前置分析已失效:上游变更或回退,请重新分析",
+                                "hint": "在确认卡点「重新分析」重新执行前置分析"},
+                         out_dir="errors", name=f"{run_id}_analysis_{step}.json")
+    return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
+
+
+def _write_advice_locked(run_id, step, env_path, advice, upstream, baseline_ts, p, line):
+    """llm_advice 写回:锁内复核上游 + 读-改-写(重读信封防覆盖并发确认);失效/缺失走失效路径"""
+    with analysis_lock(run_id):
+        if _upstream_ts(run_id, upstream) != baseline_ts or not env_path.exists():
+            return _invalidate_analysis(run_id, step, p, line)
+        env = json.loads(env_path.read_text(encoding="utf-8"))
+        res = env["results"]
+        res["llm_advice"] = advice
+        write_artifact(run_id, step, env["tool"], params=env["params"], status="success",
+                       results=res, summary=env["summary"], name=f"{run_id}_analysis_{step}.json")
+    return line
+
 
 #============== function 注册 ===============
 
@@ -72,6 +111,9 @@ class AnalysisAgent(BaseTool):
         cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
         if cfg.get("mock_mode"):
             return line  # MOCK 通路:mock 已产确定性 llm_advice,不调 LLM
+        # 上游失效复核基线:stat_wide_merge 信封 timestamp(缺失记 None)
+        upstream = "stat_wide_merge"
+        baseline_ts = _upstream_ts(run_id, upstream)
         env_path = Path("artifacts") / run_id / f"{run_id}_analysis_fst_var_select.json"
         env = json.loads(env_path.read_text(encoding="utf-8"))
         res = env["results"]
@@ -79,6 +121,8 @@ class AnalysisAgent(BaseTool):
         sens = res.get("sensitivity") or []
         if not sens:
             return line  # 无 exclude 级统计量:llm_advice 不产,交决策点裁决
+        if _upstream_ts(run_id, upstream) != baseline_ts:
+            return _invalidate_analysis(run_id, "fst_var_select", p, line)
         prompt = (
             "你是风控建模初筛阈值分析助手。以下统计量均由 tools/ 计算产出,"
             "禁止你自行计算或编造任何新数值;仅基于给定敏感性表产出中文文本阈值调整建议,简洁分条。\n"
@@ -112,12 +156,11 @@ class AnalysisAgent(BaseTool):
                        "hint": "回复「重试」重新执行初筛前置分析"},
                 out_dir="errors", name=f"{run_id}_analysis_fst_var_select.json")
             return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
-        res["llm_advice"] = {"text": advice["text"], "suggested_rules": advice["suggested_rules"],
-                             "note": "仅参考建议，不构成决策"}
-        write_artifact(run_id, "fst_var_select", env["tool"], params=env["params"],
-                       status="success", results=res, summary=env["summary"],
-                       name=f"{run_id}_analysis_fst_var_select.json")
-        return line
+        # llm_advice 写回:锁内复核上游 + 读-改-写(重读信封防覆盖并发确认),失效走失效路径
+        advice_payload = {"text": advice["text"], "suggested_rules": advice["suggested_rules"],
+                          "note": "仅参考建议，不构成决策"}
+        return _write_advice_locked(run_id, "fst_var_select", env_path, advice_payload,
+                                    upstream, baseline_ts, p, line)
 
     def final_pre_analysis(self, p):
         """终筛前置分析(口径见 AGENT/analysis_agent.md「步骤详细口径」):
@@ -135,12 +178,17 @@ class AnalysisAgent(BaseTool):
         cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
         if cfg.get("mock_mode"):
             return line  # MOCK 通路:mock 已产确定性 llm_advice,不调 LLM
+        # 上游失效复核基线:stat_wide_complete 信封 timestamp(缺失记 None)
+        upstream = "stat_wide_complete"
+        baseline_ts = _upstream_ts(run_id, upstream)
         env_path = Path("artifacts") / run_id / f"{run_id}_analysis_final_var_select.json"
         env = json.loads(env_path.read_text(encoding="utf-8"))
         res = env["results"]
         feats = [row["feature"] for row in res["feature_stats"]]
         if not feats:
             return line  # 无存活指标:llm_advice 保持 null,交决策点裁决
+        if _upstream_ts(run_id, upstream) != baseline_ts:
+            return _invalidate_analysis(run_id, "final_var_select", p, line)
         prompt = (
             "你是风控建模指标终筛分析助手。以下统计量均由 tools/ 计算产出,"
             "禁止你自行计算或编造任何新数值;仅基于给定统计量产出中文文本删除建议,简洁分条。\n"
@@ -171,12 +219,11 @@ class AnalysisAgent(BaseTool):
                        "hint": "回复「重试」重新执行终筛前置分析"},
                 out_dir="errors", name=f"{run_id}_analysis_final_var_select.json")
             return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
-        res["llm_advice"] = {"text": advice["text"], "suggested_drop": advice["suggested_drop"],
-                             "note": "仅参考建议，不构成决策"}
-        write_artifact(run_id, "final_var_select", env["tool"], params=env["params"],
-                       status="success", results=res, summary=env["summary"],
-                       name=f"{run_id}_analysis_final_var_select.json")
-        return line
+        # llm_advice 写回:锁内复核上游 + 读-改-写(重读信封防覆盖并发确认),失效走失效路径
+        advice_payload = {"text": advice["text"], "suggested_drop": advice["suggested_drop"],
+                          "note": "仅参考建议，不构成决策"}
+        return _write_advice_locked(run_id, "final_var_select", env_path, advice_payload,
+                                    upstream, baseline_ts, p, line)
 
     def final_report(self, p):
         """最终报告(final_report,WORKFLOW 步骤,口径见 AGENT/analysis_agent.md「步骤详细口径」):

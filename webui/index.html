@@ -1102,11 +1102,11 @@ function ccSubmit(card, label, onClick) {
   card.appendChild(row);
 }
 
-function renderConfirmCard(step, results) {
+function renderConfirmCard(step, results, analysisError) {
   if (activeCard(step)) return; // 事件与 locate 补渲染去重
   if (step === "column_role_infer") renderRoleCard(results);
-  else if (step === "fst_var_select") renderFstCard(results);
-  else if (step === "final_var_select") renderFinalCard(results);
+  else if (step === "fst_var_select") renderFstCard(results, analysisError);
+  else if (step === "final_var_select") renderFinalCard(results, analysisError);
   else if (step === "hyperparam_choose") renderHyperCard(results);
 }
 
@@ -1259,35 +1259,55 @@ function renderPrecheckResult(box, res) {
   }
 }
 
-/* 规则初筛:三张参考表(分位总览/阈值敏感性/方案对比) + screen_rules 编辑表(预填当前 config 值)
-   + LLM 阈值调整建议块(【复制】预填 suggested_rules 阈值到编辑表,点【确认】才生效) */
-async function renderFstCard(results) {
-  const card = cardShell("fst_var_select", "阈值确认 " + stepLabel("fst_var_select"));
-  // 敏感性表展平:每候选阈值一行;方案对比表只展示剩余指标数/中位数 IV(gain_ratio 初筛阶段尚未产出)
-  const refs = [
-    ["分位总览表", results.quantile_overview || []],
-    ["阈值敏感性表", (results.sensitivity || []).flatMap((s) =>
-      (s.candidates || []).map((c) => ({ stat: s.stat, op: s.op, quantile: c.quantile,
-        threshold: c.threshold, survivors: c.survivors })))],
-    ["方案对比表", (results.presets || []).map((p) => ({ preset: p.preset_cn || p.preset,
-      target_ratio: p.target_ratio, quantile_level: p.quantile_level,
-      survivors: p.survivors, median_iv: p.median_iv }))],
-  ];
-  for (const [title, data] of refs) {
-    if (!Array.isArray(data) || !data.length) continue;
-    const det = document.createElement("details");
-    det.className = "cc-ref";
-    const sum = document.createElement("summary");
-    sum.textContent = title + "(参考," + data.length + " 行)";
-    det.appendChild(sum);
-    const wrap = document.createElement("div");
-    wrap.className = "cc-table-wrap";
-    wrap.appendChild(simpleTable(Object.keys(data[0]), data.map((r) => Object.values(r))));
-    det.appendChild(wrap);
-    card.appendChild(det);
+/* 异步前置分析状态区:失败 → message/hint +【重新分析】(POST /analysis,409 忽略);
+   无结果无失败 → 进行中提示(可直接确认,确认按钮可用性不受分析状态影响) */
+function renderAnalysisState(box, step, error, card) {
+  box.textContent = "";
+  if (error) {
+    const d = document.createElement("div");
+    d.className = "fail-detail";
+    d.textContent = "前置分析失败:" + (error.message || "");
+    box.appendChild(d);
+    if (error.hint) {
+      const h = document.createElement("div");
+      h.className = "fail-detail hint";
+      h.textContent = "hint: " + error.hint;
+      box.appendChild(h);
+    }
+    const btn = document.createElement("button");
+    btn.textContent = "重新分析";
+    btn.addEventListener("click", async () => {
+      const resp = await fetch("/api/runs/" + store.runId + "/analysis", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ step }),
+      });
+      if (resp.ok) card._updateAnalysis(null, null); // 409(进行中/已确认)忽略
+    });
+    box.appendChild(btn);
+  } else {
+    const d = document.createElement("div");
+    d.className = "cc-hint";
+    d.textContent = "分析进行中,可直接确认";
+    box.appendChild(d);
   }
+}
+/* 无分析信封时触发异步前置分析(响应非 2xx 忽略,如已在进行中) */
+function triggerAnalysis(step) {
+  fetch("/api/runs/" + store.runId + "/analysis", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ step }),
+  }).catch(() => {});
+}
+
+/* 规则初筛:三张参考表(分位总览/阈值敏感性/方案对比) + screen_rules 编辑表(预填当前 config 值)
+   + LLM 阈值调整建议块(【复制】预填 suggested_rules 阈值到编辑表,点【确认】才生效);
+   参考区为可重建容器:异步分析更新只重建参考区,config 驱动的编辑表永不重建 */
+async function renderFstCard(results, analysisError) {
+  const card = cardShell("fst_var_select", "阈值确认 " + stepLabel("fst_var_select"));
+  const refBox = document.createElement("div"); // 参考区容器:异步分析到达时可重建
+  card.appendChild(refBox);
   const cfg = await fetchRunConfig();
-  const tbody = ccTable(card, ["stat", "op", "value", "level"]);
+  const tbody = ccTable(card, ["stat", "op", "value", "level"]); // 编辑表在容器外:永不重建
   const trs = [];
   for (const r of cfg.screen_rules || []) {
     const tr = document.createElement("tr");
@@ -1300,28 +1320,65 @@ async function renderFstCard(results) {
     tbody.appendChild(tr);
     trs.push({ statInp, opSel, valInp, lvlSel });
   }
-  const advice = results.llm_advice;
-  if (advice && advice.text) {
-    const det = document.createElement("details");
-    det.className = "cc-ref";
-    det.open = true;
-    const sum = document.createElement("summary");
-    sum.textContent = "LLM 阈值调整建议(" + (advice.note || "仅参考建议，不构成决策") + ")";
-    det.appendChild(sum);
-    const txt = document.createElement("div");
-    txt.className = "cc-hint";
-    txt.style.whiteSpace = "pre-wrap";
-    txt.textContent = advice.text;
-    det.appendChild(txt);
-    const copyBtn = document.createElement("button");
-    copyBtn.textContent = "复制";
-    copyBtn.title = "预填建议阈值到编辑表,点【确认】才生效";
-    copyBtn.addEventListener("click", () => {
-      const sug = advice.suggested_rules || [];
-      trs.forEach((t, i) => { if (sug[i] !== undefined) t.valInp.value = sug[i].value; });
-    });
-    det.appendChild(copyBtn);
-    card.appendChild(det);
+  /* 重建参考区:三表 + LLM 建议块(复制预填到容器外编辑表) */
+  const renderRefs = (res) => {
+    refBox.textContent = "";
+    // 敏感性表展平:每候选阈值一行;方案对比表只展示剩余指标数/中位数 IV(gain_ratio 初筛阶段尚未产出)
+    const refs = [
+      ["分位总览表", res.quantile_overview || []],
+      ["阈值敏感性表", (res.sensitivity || []).flatMap((s) =>
+        (s.candidates || []).map((c) => ({ stat: s.stat, op: s.op, quantile: c.quantile,
+          threshold: c.threshold, survivors: c.survivors })))],
+      ["方案对比表", (res.presets || []).map((p) => ({ preset: p.preset_cn || p.preset,
+        target_ratio: p.target_ratio, quantile_level: p.quantile_level,
+        survivors: p.survivors, median_iv: p.median_iv }))],
+    ];
+    for (const [title, data] of refs) {
+      if (!Array.isArray(data) || !data.length) continue;
+      const det = document.createElement("details");
+      det.className = "cc-ref";
+      const sum = document.createElement("summary");
+      sum.textContent = title + "(参考," + data.length + " 行)";
+      det.appendChild(sum);
+      const wrap = document.createElement("div");
+      wrap.className = "cc-table-wrap";
+      wrap.appendChild(simpleTable(Object.keys(data[0]), data.map((r) => Object.values(r))));
+      det.appendChild(wrap);
+      refBox.appendChild(det);
+    }
+    const advice = res.llm_advice;
+    if (advice && advice.text) {
+      const det = document.createElement("details");
+      det.className = "cc-ref";
+      det.open = true;
+      const sum = document.createElement("summary");
+      sum.textContent = "LLM 阈值调整建议(" + (advice.note || "仅参考建议，不构成决策") + ")";
+      det.appendChild(sum);
+      const txt = document.createElement("div");
+      txt.className = "cc-hint";
+      txt.style.whiteSpace = "pre-wrap";
+      txt.textContent = advice.text;
+      det.appendChild(txt);
+      const copyBtn = document.createElement("button");
+      copyBtn.textContent = "复制";
+      copyBtn.title = "预填建议阈值到编辑表,点【确认】才生效";
+      copyBtn.addEventListener("click", () => {
+        const sug = advice.suggested_rules || [];
+        trs.forEach((t, i) => { if (sug[i] !== undefined) t.valInp.value = sug[i].value; });
+      });
+      det.appendChild(copyBtn);
+      refBox.appendChild(det);
+    }
+  };
+  /* 异步分析状态更新:成功 → 重建参考区;失败/无结果 → 状态区(只刷参考区,不动已编辑行) */
+  card._updateAnalysis = (res, error) => {
+    if (res && Object.keys(res).length) renderRefs(res);
+    else renderAnalysisState(refBox, "fst_var_select", error, card);
+  };
+  if (results && Object.keys(results).length) renderRefs(results);
+  else {
+    renderAnalysisState(refBox, "fst_var_select", analysisError || null, card);
+    if (!analysisError) triggerAnalysis("fst_var_select"); // 初始无分析信封:触发异步前置分析
   }
   ccSubmit(card, "确认", () => {
     const screen_rules = trs.map((t) => ({ stat: t.statInp.value, op: t.opSel.value,
@@ -1331,72 +1388,95 @@ async function renderFstCard(results) {
 }
 
 /* 指标终筛前置分析确认卡(镜像初筛):feature_stats 统计量表 + 勾选标记删除(manual_drop)
-   + LLM 建议块(【复制】一键勾选 suggested_drop);确认后写回分析信封与 config,再执行终筛 */
-function renderFinalCard(results) {
+   + LLM 建议块(【复制】一键勾选 suggested_drop);确认后写回分析信封与 config,再执行终筛;
+   参考区+勾选区为可重建容器:异步分析到达时卡已 disable(已确认)则跳过重建 */
+function renderFinalCard(results, analysisError) {
   const card = cardShell("final_var_select", "删除确认 " + stepLabel("final_var_select"));
-  // 参考表:簇代表对比(逐成员+双代表标记)、gain_ratio 分位、topN 累计 gain 占比
-  const dist = results.importance_dist || {};
-  const refs = [["簇代表对比表", results.cluster_compare],
-                ["gain_ratio 分位表", dist.gain_ratio_quantiles],
-                ["TopN 累计 gain 占比表", dist.top_gain]];
-  for (const [title, data] of refs) {
-    if (!Array.isArray(data) || !data.length) continue;
-    const det = document.createElement("details");
-    det.className = "cc-ref";
-    const sum = document.createElement("summary");
-    sum.textContent = title + "(参考," + data.length + " 行)";
-    det.appendChild(sum);
+  const refBox = document.createElement("div"); // 参考区+勾选区容器:异步分析到达时可重建
+  card.appendChild(refBox);
+  let trs = [];
+  /* 重建参考区+勾选区:三表 + feature_stats 勾选表 + LLM 建议块 */
+  const renderRefs = (res) => {
+    refBox.textContent = "";
+    trs = [];
+    // 参考表:簇代表对比(逐成员+双代表标记)、gain_ratio 分位、topN 累计 gain 占比
+    const dist = res.importance_dist || {};
+    const refs = [["簇代表对比表", res.cluster_compare],
+                  ["gain_ratio 分位表", dist.gain_ratio_quantiles],
+                  ["TopN 累计 gain 占比表", dist.top_gain]];
+    for (const [title, data] of refs) {
+      if (!Array.isArray(data) || !data.length) continue;
+      const det = document.createElement("details");
+      det.className = "cc-ref";
+      const sum = document.createElement("summary");
+      sum.textContent = title + "(参考," + data.length + " 行)";
+      det.appendChild(sum);
+      const wrap = document.createElement("div");
+      wrap.className = "cc-table-wrap";
+      wrap.appendChild(simpleTable(Object.keys(data[0]), data.map((r) => Object.values(r))));
+      det.appendChild(wrap);
+      refBox.appendChild(det);
+    }
+    const rows = res.feature_stats || [];
+    const cols = rows.length ? Object.keys(rows[0]) : ["feature"];
     const wrap = document.createElement("div");
     wrap.className = "cc-table-wrap";
-    wrap.appendChild(simpleTable(Object.keys(data[0]), data.map((r) => Object.values(r))));
-    det.appendChild(wrap);
-    card.appendChild(det);
-  }
-  const rows = results.feature_stats || [];
-  const cols = rows.length ? Object.keys(rows[0]) : ["feature"];
-  const tbody = ccTable(card, ["标记删除", ...cols]);
-  const trs = [];
-  for (const r of rows) {
-    const tr = document.createElement("tr");
-    const chk = document.createElement("input");
-    chk.type = "checkbox";
-    tr.appendChild(tdOf(chk));
-    for (const c of cols) {
-      const td = document.createElement("td");
-      td.textContent = r[c] === null || r[c] === undefined ? "" : String(r[c]);
-      tr.appendChild(td);
+    wrap.appendChild(simpleTable(["标记删除", ...cols], []));
+    refBox.appendChild(wrap);
+    const tbody = wrap.querySelector("tbody");
+    for (const r of rows) {
+      const tr = document.createElement("tr");
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      tr.appendChild(tdOf(chk));
+      for (const c of cols) {
+        const td = document.createElement("td");
+        td.textContent = r[c] === null || r[c] === undefined ? "" : String(r[c]);
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+      trs.push({ feature: r.feature, chk });
     }
-    tbody.appendChild(tr);
-    trs.push({ feature: r.feature, chk });
-  }
-  if (!rows.length) {
-    const d = document.createElement("div");
-    d.className = "cc-hint";
-    d.textContent = "无存活指标:确认将写回空删除清单";
-    card.appendChild(d);
-  }
-  const advice = results.llm_advice;
-  if (advice && advice.text) {
-    const det = document.createElement("details");
-    det.className = "cc-ref";
-    det.open = true;
-    const sum = document.createElement("summary");
-    sum.textContent = "LLM 删除建议(" + (advice.note || "仅参考建议，不构成决策") + ")";
-    det.appendChild(sum);
-    const txt = document.createElement("div");
-    txt.className = "cc-hint";
-    txt.style.whiteSpace = "pre-wrap";
-    txt.textContent = advice.text;
-    det.appendChild(txt);
-    const copyBtn = document.createElement("button");
-    copyBtn.textContent = "复制";
-    copyBtn.title = "一键勾选 LLM 建议删除的指标";
-    copyBtn.addEventListener("click", () => {
-      const sug = new Set(advice.suggested_drop || []);
-      for (const t of trs) t.chk.checked = sug.has(t.feature);
-    });
-    det.appendChild(copyBtn);
-    card.appendChild(det);
+    if (!rows.length) {
+      const d = document.createElement("div");
+      d.className = "cc-hint";
+      d.textContent = "无存活指标:确认将写回空删除清单";
+      refBox.appendChild(d);
+    }
+    const advice = res.llm_advice;
+    if (advice && advice.text) {
+      const det = document.createElement("details");
+      det.className = "cc-ref";
+      det.open = true;
+      const sum = document.createElement("summary");
+      sum.textContent = "LLM 删除建议(" + (advice.note || "仅参考建议，不构成决策") + ")";
+      det.appendChild(sum);
+      const txt = document.createElement("div");
+      txt.className = "cc-hint";
+      txt.style.whiteSpace = "pre-wrap";
+      txt.textContent = advice.text;
+      det.appendChild(txt);
+      const copyBtn = document.createElement("button");
+      copyBtn.textContent = "复制";
+      copyBtn.title = "一键勾选 LLM 建议删除的指标";
+      copyBtn.addEventListener("click", () => {
+        const sug = new Set(advice.suggested_drop || []);
+        for (const t of trs) t.chk.checked = sug.has(t.feature);
+      });
+      det.appendChild(copyBtn);
+      refBox.appendChild(det);
+    }
+  };
+  /* 异步分析状态更新:已确认跳过重建;成功 → 重建勾选区;失败/无结果 → 状态区 */
+  card._updateAnalysis = (res, error) => {
+    if (card.classList.contains("done")) return; // 卡已 disable(已确认):跳过重建
+    if (res && Object.keys(res).length) renderRefs(res);
+    else renderAnalysisState(refBox, "final_var_select", error, card);
+  };
+  if (results && Object.keys(results).length) renderRefs(results);
+  else {
+    renderAnalysisState(refBox, "final_var_select", analysisError || null, card);
+    if (!analysisError) triggerAnalysis("final_var_select"); // 初始无分析信封:触发异步前置分析
   }
   ccSubmit(card, "确认", () => {
     const manual_drop = trs.filter((t) => t.chk.checked).map((t) => t.feature);
@@ -1785,7 +1865,7 @@ function handleProcessEvent(e) {
   } else if (e.type === "state") {
     if (e.state === "paused") {
       addStepLine("待确认 ", e.label, ",请在确认卡完成确认");
-      renderConfirmCard(e.step, e.results || {});
+      renderConfirmCard(e.step, e.results || {}, e.analysis_error);
     } else if (e.state === "stopped") {
       const err = e.error || {};
       addLine("已停止 " + (e.label || "") + ":" + (err.code || e.status || "") , "msg-error");
@@ -1809,6 +1889,13 @@ function handleProcessEvent(e) {
   } else if (e.type === "retry") {
     addStepLine("重试 ", e.label, "");
     setChatEnabled(false);
+  } else if (e.type === "analysis_done") {
+    // 异步前置分析返回:只重建当前确认卡参考区,不动 fst 已编辑行
+    const card = activeCard(e.step);
+    if (card && card._updateAnalysis) card._updateAnalysis(e.results || {}, null);
+  } else if (e.type === "analysis_failed") {
+    const card = activeCard(e.step);
+    if (card && card._updateAnalysis) card._updateAnalysis(null, e.error || {});
   } else if (e.type === "advance_error") {
     addLine("推进异常:" + e.message, "msg-error");
     setChatEnabled(!store.streaming && !!store.runId);
@@ -1867,7 +1954,7 @@ async function switchRun(runId) {
     const s = st.steps.find((x) => x.step === st.locate.step);
     const results = (st.locate.step === "fst_var_select" || st.locate.step === "final_var_select")
       ? ((s || {}).analysis_envelope || {}).results : ((s || {}).envelope || {}).results;
-    renderConfirmCard(st.locate.step, results || {});
+    renderConfirmCard(st.locate.step, results || {}, (s || {}).analysis_error_envelope);
   } else if (st.locate.state === "pending") {
     const s = st.steps.find((x) => x.step === st.locate.step);
     if (s && s.error_envelope) renderFailCard(st.locate.step, s.error_envelope.error || {});
