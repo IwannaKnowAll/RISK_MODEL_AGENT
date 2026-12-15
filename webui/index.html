@@ -908,6 +908,7 @@ const STEP_CN = {
   shap_contrib_analysis: "SHAP贡献分析", hyperparam_choose: "超参挑选",
   model_train_eval: "正式建模评估", model_save: "模型保存", final_report: "最终报告",
   analysis_fst_var_select: "初筛前置分析",
+  analysis_final_var_select: "终筛前置分析",
 };
 const stepLabel = (s) => (STEP_CN[s] || s) + "(" + s + ")";
 /* 用户命令模板入参引导:固定句+逐键说明;键与 scheduler PARAM_TEMPLATES 同源,改则同改 */
@@ -2201,7 +2202,7 @@ async function renderDetail() {
   for (const s of st.steps) body.appendChild(stepDetailItem(rid, s, st.locate, files));
 }
 
-/* ---- 只读画布:原生 SVG,19 节点蛇形布局,注册表序连线;状态由信封唯一推导 ---- */
+/* ---- 只读画布:原生 SVG,v6 布局(竖排主链+两统计组大框+两前置分析辅助节点);状态由信封唯一推导 ---- */
 const SVG_NS = "http://www.w3.org/2000/svg";
 function svgEl(tag, attrs) {
   const el = document.createElementNS(SVG_NS, tag);
@@ -2209,11 +2210,38 @@ function svgEl(tag, attrs) {
   return el;
 }
 function buildCanvasSvg(st) {
-  const cols = 4, nw = 200, nh = 60, gx = 28, gy = 40;
-  const n = st.steps.length;
-  const rows = Math.ceil(n / cols);
-  const W = gx * 2 + cols * nw + (cols - 1) * gx;
-  const H = gy * 2 + rows * nh + (rows - 1) * gy;
+  /* v6 布局坐标(与 canvas_layout_proposal.pdf v6 同源,改则同改):设计坐标 y 向下 */
+  const NW = 150, NH = 60, FP = 12, GG = 8;
+  const NODE_POS = {
+    data_peek: [48, 44], column_role_infer: [226, 44], pre_join_clean: [404, 44], data_join: [582, 44],
+    stat_wide_merge: [404, 224], fst_var_select: [226, 224],
+    stat_wide_complete: [226, 304], final_var_select: [404, 304], bayes_search: [582, 304],
+    shap_contrib_analysis: [582, 384], hyperparam_choose: [404, 384],
+    model_train_eval: [226, 384], model_save: [48, 384], final_report: [48, 464],
+  };
+  const GROUPS = [
+    { cx: 843, cy: 154, members: ["missing_single_stats", "iv_decay_stats", "psi_stats"] },
+    { cx: 123, cy: 294, members: ["correlation_cluster", "pre_model_importance"] },
+  ];
+  /* 组节点统一宽:最长文本宽+左右各 12 留白 */
+  const meas = document.createElement("canvas").getContext("2d");
+  let tw = 0;
+  for (const g of GROUPS) for (const m of g.members) {
+    meas.font = "600 14px sans-serif";
+    tw = Math.max(tw, meas.measureText(STEP_CN[m] || m).width);
+    meas.font = "9px sans-serif";
+    tw = Math.max(tw, meas.measureText(m).width);
+  }
+  const GW = Math.ceil(tw) + 24;
+  for (const g of GROUPS) {
+    const total = g.members.length * NH + (g.members.length - 1) * GG;
+    const top = g.cy - total / 2;
+    g.ys = g.members.map((_, i) => top + i * (NH + GG));
+    g.fx = g.cx - GW / 2 - FP; g.fy = g.ys[0] - FP;
+    g.fw = GW + 2 * FP; g.fh = g.ys[g.ys.length - 1] + NH - g.ys[0] + 2 * FP;
+  }
+  const [fa, fb] = GROUPS;
+  const W = 960, H = 548;
   const svg = svgEl("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H });
   const defs = svgEl("defs", {});
   const marker = svgEl("marker", { id: "wf-arrow", viewBox: "0 0 10 10", refX: 9, refY: 5,
@@ -2221,56 +2249,88 @@ function buildCanvasSvg(st) {
   marker.appendChild(svgEl("path", { d: "M0,0 L10,5 L0,10 z", fill: "#999" }));
   defs.appendChild(marker);
   svg.appendChild(defs);
-  /* 蛇形:偶数行左→右,奇数行右→左;行尾垂直折返 */
-  const pos = st.steps.map((s, i) => {
-    const row = Math.floor(i / cols), c = i % cols;
-    const col = row % 2 === 0 ? c : cols - 1 - c;
-    return { x: gx + col * (nw + gx), y: gy + row * (nh + gy) };
-  });
-  for (let i = 0; i < n - 1; i++) {
-    const a = pos[i], b = pos[i + 1];
-    let line;
-    if (a.y === b.y) {
-      const dir = b.x > a.x ? 1 : -1;
-      line = svgEl("line", { x1: a.x + (dir > 0 ? nw : 0), y1: a.y + nh / 2,
-        x2: b.x + (dir > 0 ? 0 : nw), y2: b.y + nh / 2,
-        stroke: "#999", "marker-end": "url(#wf-arrow)" });
-    } else {
-      line = svgEl("line", { x1: a.x + nw / 2, y1: a.y + nh,
-        x2: b.x + nw / 2, y2: b.y, stroke: "#999", "marker-end": "url(#wf-arrow)" });
-    }
-    svg.appendChild(line);
+  /* 统计组大框(先画垫底);组内无箭头,进出箭头接大框边界 */
+  for (const g of GROUPS) {
+    svg.appendChild(svgEl("rect", { x: g.fx, y: g.fy, width: g.fw, height: g.fh, rx: 10,
+      fill: "none", stroke: "#8A8A93", "stroke-width": 1.5 }));
   }
-  st.steps.forEach((s, i) => {
-    const state = stepState(s, st.locate);
+  const ARROWS = [
+    [198, 74, 226, 74], [376, 74, 404, 74], [554, 74, 582, 74],
+    [732, 74, fa.fx, 74],           /* 宽表连接 → 大框A 水平直箭头 */
+    [fa.fx, 254, 554, 254],         /* 大框A → 统计量宽表合并 */
+    [404, 254, 376, 254],           /* 统计量宽表合并 → 规则初筛 */
+    [226, 254, fb.fx + fb.fw, 254], /* 规则初筛 → 大框B */
+    [fb.fx + fb.fw, 334, 226, 334], /* 大框B → 统计量宽表补齐 */
+    [376, 334, 404, 334], [554, 334, 582, 334],
+    [657, 364, 657, 384],
+    [582, 414, 554, 414], [404, 414, 376, 414], [226, 414, 198, 414],
+    [123, 444, 123, 464],
+  ];
+  for (const [x1, y1, x2, y2] of ARROWS) {
+    svg.appendChild(svgEl("line", { x1, y1, x2, y2, stroke: "#999", "marker-end": "url(#wf-arrow)" }));
+  }
+  /* 前置分析辅助节点(虚线框,非 WORKFLOW):虚线折线关联对应筛选步,无箭头 */
+  const AUX = [
+    { step: "analysis_fst_var_select", host: "fst_var_select", x: 226, y: 124,
+      pts: [[301, 184], [301, 224]] },
+    { step: "analysis_final_var_select", host: "final_var_select", x: 782, y: 304,
+      pts: [[857, 304], [857, 294], [479, 294], [479, 304]] },
+  ];
+  for (const a of AUX) {
+    svg.appendChild(svgEl("polyline", { points: a.pts.map((p) => p.join(",")).join(" "),
+      fill: "none", stroke: "#8A8A93", "stroke-width": 1.2, "stroke-dasharray": "4 3" }));
+  }
+  /* 节点绘制:state 驱动配色;组节点未执行保留绿色身份,进入状态后用状态色 */
+  function drawNode(x, y, w, step, state, opts) {
     const m = STATE_META[state];
-    const p = pos[i];
     const g = svgEl("g", {});
-    const rectAttrs = { x: p.x, y: p.y, width: nw, height: nh, rx: 6,
-      fill: m.fill, stroke: m.stroke, "stroke-width": state === "next" ? 2.5 : 1.2 };
-    if (state === "next") rectAttrs["stroke-dasharray"] = "6 3"; // 断点高亮
+    let fill = m.fill, stroke = m.stroke;
+    if (opts.group && state === "todo") { fill = "#E5FFF2"; stroke = "#0FDC78"; }
+    if (opts.aux) { fill = "#FFFFFF"; stroke = "#8A8A93"; }
+    const rectAttrs = { x, y, width: w, height: NH, rx: 8, fill, stroke,
+      "stroke-width": state === "next" ? 2.5 : 1.2 };
+    if (state === "next" || opts.aux) rectAttrs["stroke-dasharray"] = opts.aux ? "4 3" : "6 3";
     g.appendChild(svgEl("rect", rectAttrs));
-    const cn = svgEl("text", { x: p.x + nw / 2, y: p.y + 20, "text-anchor": "middle",
-      "font-size": 13, "font-weight": 600, fill: "#333" });
-    cn.textContent = STEP_CN[s.step] || s.step;
-    const en = svgEl("text", { x: p.x + nw / 2, y: p.y + 36, "text-anchor": "middle",
-      "font-size": 10, fill: "#666" });
-    en.textContent = "(" + s.step + ")";
-    const stt = svgEl("text", { x: p.x + nw / 2, y: p.y + 51, "text-anchor": "middle",
+    const cn = svgEl("text", { x: x + w / 2, y: y + 24, "text-anchor": "middle",
+      "font-size": 14, "font-weight": 600, fill: opts.group && state === "todo" ? "#004D26" : "#333" });
+    cn.textContent = STEP_CN[step] || step;
+    const en = svgEl("text", { x: x + w / 2, y: y + 40, "text-anchor": "middle",
+      "font-size": 9, fill: "#666" });
+    en.textContent = step;
+    const stt = svgEl("text", { x: x + w / 2, y: y + 53, "text-anchor": "middle",
       "font-size": 10, fill: m.stroke });
     stt.textContent = m.label;
     g.append(cn, en, stt);
-    if (s.decision) {
-      const d = svgEl("text", { x: p.x + nw - 6, y: p.y + 12, "text-anchor": "end",
-        "font-size": 9, fill: m.stroke });
-      d.textContent = "决策";
+    if (opts.decision || opts.aux) {
+      const d = svgEl("text", { x: x + w - 8, y: y + 16, "text-anchor": "end",
+        "font-size": 10, fill: m.stroke });
+      d.textContent = opts.aux ? "辅助" : "决策";
       g.appendChild(d);
     }
     const title = svgEl("title", {});
-    title.textContent = s.label + " · " + m.label + " · " + s.agent;
+    title.textContent = stepLabel(step) + " · " + m.label + (opts.agent ? " · " + opts.agent : "");
     g.appendChild(title);
     svg.appendChild(g);
-  });
+  }
+  const byStep = {};
+  st.steps.forEach((s) => { byStep[s.step] = s; });
+  for (const s of st.steps) {
+    const p = NODE_POS[s.step];
+    if (!p) continue;
+    drawNode(p[0], p[1], NW, s.step, stepState(s, st.locate), { decision: s.decision, agent: s.agent });
+  }
+  for (const g of GROUPS) {
+    g.members.forEach((m, i) => {
+      const s = byStep[m];
+      drawNode(g.cx - GW / 2, g.ys[i], GW, m, stepState(s, st.locate), { group: true, agent: s.agent });
+    });
+  }
+  for (const a of AUX) {
+    /* 辅助节点状态仅由分析信封推导:有信封=已完成,失败信封=失败,缺失=待分析 */
+    const host = byStep[a.host];
+    const state = host.analysis_envelope ? "done" : (host.error_envelope ? "failed" : "await_analysis");
+    drawNode(a.x, a.y, NW, a.step, state, { aux: true });
+  }
   const wrap = document.createElement("div");
   wrap.id = "canvas-svg-wrap";
   wrap.appendChild(svg);
@@ -2300,6 +2360,16 @@ async function renderCanvasView() {
     item.appendChild(document.createTextNode(m.label));
     legend.appendChild(item);
   }
+  /* 辅助节点图例:虚线框=前置分析(非 WORKFLOW) */
+  const auxItem = document.createElement("span");
+  const auxChip = document.createElement("span");
+  auxChip.className = "chip";
+  auxChip.style.background = "#FFFFFF";
+  auxChip.style.borderColor = "#8A8A93";
+  auxChip.style.borderStyle = "dashed";
+  auxItem.appendChild(auxChip);
+  auxItem.appendChild(document.createTextNode("前置分析辅助节点(非 WORKFLOW)"));
+  legend.appendChild(auxItem);
   body.appendChild(legend);
   body.appendChild(buildCanvasSvg(st));
 }
