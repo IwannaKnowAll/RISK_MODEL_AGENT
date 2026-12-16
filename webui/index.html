@@ -259,6 +259,13 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .llm-section-title { font-weight: 600; padding: 8px 8px 2px; }
 .llm-note { font-size: 12px; color: #555; padding: 2px 8px 6px; }
 .llm-svg-wrap { overflow: auto; padding: 0 8px; }
+/* 模型切换区(全局级):单位行(标签+下拉+自定义输入)+保存动作行 */
+.llm-model-row { display: flex; align-items: center; gap: 8px; padding: 3px 8px; }
+.llm-unit-label { flex: none; width: 110px; }
+.llm-model-row select, .llm-model-row input { width: 220px; font: inherit;
+  padding: 2px 4px; border: 1px solid var(--border); border-radius: 3px; }
+.llm-model-actions { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }
+.llm-model-msg { font-size: 12px; color: #555; }
 </style>
 </head>
 <body>
@@ -315,7 +322,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
       <div id="view-runs" class="view"><div id="runs-body"><div class="placeholder">加载中…</div></div></div>
       <div id="view-detail" class="view"><div id="detail-body"><div class="placeholder">加载中…</div></div></div>
       <div id="view-canvas" class="view"><div id="canvas-body"><div class="placeholder">加载中…</div></div></div>
-      <div id="view-llm" class="view"><div id="llm-body"><div class="placeholder">加载中…</div></div></div>
+      <div id="view-llm" class="view"><div id="llm-models"></div><div id="llm-body"><div class="placeholder">加载中…</div></div></div>
     </div>
   </div>
   <div id="split-2" class="splitter"></div>
@@ -512,7 +519,7 @@ document.querySelectorAll("#preview-tabs button").forEach((b) =>
       if (!store.viewRunId) store.viewRunId = store.runId;
       if (v === "detail") renderDetail();
       else if (v === "canvas") renderCanvasView();
-      else renderLlmView();
+      else { renderLlmModels(); renderLlmView(); }
     }
   }));
 
@@ -2649,6 +2656,78 @@ function buildTokenBarSvg(items) {
   wrap.className = "llm-svg-wrap";
   wrap.appendChild(svg);
   return wrap;
+}
+/* 模型切换区:5 单位各一行下拉(候选+自定义哨兵),保存 PUT 整体替换,即时生效;
+   独立容器 llm-models,run 刷新只重渲 token 区,不丢模型区编辑态 */
+async function renderLlmModels() {
+  const box = $("llm-models");
+  const data = await (await fetch("/api/llm/models")).json();
+  box.innerHTML = "";
+  const title = document.createElement("div");
+  title.className = "llm-section-title";
+  title.textContent = "模型切换(全局级,对所有 run 生效)";
+  box.appendChild(title);
+  const note = document.createElement("div");
+  note.className = "llm-note";
+  note.textContent = "缺省模型:" + data.default + ";保存后即时生效(下一次调用即用新模型);自定义模型须同供应商(DeepSeek)。";
+  box.appendChild(note);
+  const CUSTOM = "__custom__";
+  const fields = {};  // unit -> {sel, inp}
+  for (const u of data.units) {
+    const row = document.createElement("div");
+    row.className = "llm-model-row";
+    const label = document.createElement("span");
+    label.className = "llm-unit-label";
+    label.textContent = u.label;
+    const sel = document.createElement("select");
+    for (const m of data.candidates) {
+      const opt = document.createElement("option");
+      opt.value = m; opt.textContent = m;
+      sel.appendChild(opt);
+    }
+    const optC = document.createElement("option");
+    optC.value = CUSTOM; optC.textContent = "自定义…";
+    sel.appendChild(optC);
+    const inp = document.createElement("input");
+    inp.type = "text"; inp.placeholder = "输入模型名";
+    if (data.candidates.includes(u.model)) {
+      sel.value = u.model; inp.value = u.model; inp.hidden = true;
+    } else {  // 当前模型不在候选:选中自定义并回填
+      sel.value = CUSTOM; inp.value = u.model; inp.hidden = false;
+    }
+    sel.addEventListener("change", () => { inp.hidden = sel.value !== CUSTOM; });
+    row.appendChild(label); row.appendChild(sel); row.appendChild(inp);
+    box.appendChild(row);
+    fields[u.unit] = { sel, inp };
+  }
+  const actions = document.createElement("div");
+  actions.className = "llm-model-actions";
+  const btn = document.createElement("button");
+  btn.textContent = "保存模型设置";
+  const msg = document.createElement("span");
+  msg.className = "llm-model-msg";
+  btn.addEventListener("click", async () => {
+    const models = {};
+    for (const u of data.units) {
+      const { sel, inp } = fields[u.unit];
+      const val = sel.value === CUSTOM ? inp.value.trim() : sel.value;
+      if (!val) { msg.textContent = u.label + ":自定义模型名不能为空"; return; }
+      models[u.unit] = val;
+    }
+    msg.textContent = "";
+    const resp = await fetch("/api/llm/models", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ models }),
+    });
+    if (!resp.ok) {
+      const err = await resp.json();
+      msg.textContent = "保存失败:" + (err.detail || resp.status);
+      return;
+    }
+    msg.textContent = "已保存,即时生效";
+  });
+  actions.appendChild(btn); actions.appendChild(msg);
+  box.appendChild(actions);
 }
 async function renderLlmView() {
   const rid = store.viewRunId;

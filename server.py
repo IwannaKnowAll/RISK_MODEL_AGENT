@@ -28,7 +28,7 @@ from agents.scheduler import (WORKFLOW, advance, locate_next, is_dispatch_releas
                               bad_param_type, _read_envelope, _step_done, step_label,
                               PARAM_TEMPLATES, REQUIRED_PARAMS, opening_text)
 from agents.tool_runner import run_tool
-from agents.llm_client import LLM_config
+from agents.llm_client import LLM_config, LLM_UNITS, write_model_overrides, resolve_model
 from agents.main_agent import build_main_agent
 from agents.param_parser import parse_query
 from tools.common.io_utils import new_run_id
@@ -684,6 +684,39 @@ def run_tokens(run_id: str):
     return {"run_id": run_id, "total": total,
             "categories": [{"category": c, **cats[c]} for c in _TOKEN_CATEGORIES],
             "nodes": [{"node": n, **nodes[n]} for n in _TOKEN_NODES]}
+
+
+#============== 模型切换(全局级,LLM 页签数据源) ===============
+
+_UNIT_LABELS = {"main_agent": "主 Agent", "preprocess": "预处理 Agent", "analysis": "分析 Agent",
+                "modeling": "建模 Agent", "param_parse": "入参解析"}  # 单位展示名(仅 UI 用)
+
+
+@app.get("/api/llm/models")
+def llm_models():
+    """各单位当前生效模型+候选清单+缺省模型:候选读 config/llm_candidates.json,
+    生效模型=全局 override 优先、缺省回落 LLM_config 默认"""
+    candidates = json.loads((ROOT / "config" / "llm_candidates.json").read_text(encoding="utf-8"))["models"]
+    return {"default": LLM_config["model"], "candidates": candidates,
+            "units": [{"unit": u, "label": _UNIT_LABELS[u], "model": resolve_model(u)} for u in LLM_UNITS]}
+
+
+@app.put("/api/llm/models")
+def set_llm_models(models: dict = Body(..., embed=True)):
+    """保存全局模型 override(整体替换):校验单位键与模型名非空→原子写→失效各 run bot 缓存。
+    历史在 sess.messages,下轮对话懒重建即换新模型;自定义模型名合法性由真实 API 调用暴露"""
+    if not isinstance(models, dict) or not models:
+        raise HTTPException(status_code=400, detail="models 须为非空对象 {单位键: 模型名}")
+    for unit, name in models.items():
+        if unit not in LLM_UNITS:
+            raise HTTPException(status_code=400, detail=f"非法单位键:{unit}")
+        if not isinstance(name, str) or not name.strip():
+            raise HTTPException(status_code=400, detail=f"模型名须为非空字符串:{unit}")
+    write_model_overrides({u: models[u].strip() for u in models})
+    with _sessions_lock:
+        for sess in _sessions.values():
+            sess.bot = None  # 懒重建:下轮对话按新 override 装配
+    return {"ok": True}
 
 
 #============== 决策确认与失败重试(T5,契约见 AGENT/main_agent.md「决策点结构化确认契约」) ===============
