@@ -515,7 +515,7 @@ def test_dispatch_release_channels(client, tmp_path, stub_advance, monkeypatch):
         def run(self, messages):
             yield [{"role": "assistant", "content": "ok"}]
 
-    monkeypatch.setattr(server, "build_main_agent", lambda cfg: _Bot())
+    monkeypatch.setattr(server, "build_main_agent", lambda cfg, **k: _Bot())
     monkeypatch.setattr(server, "parse_query", lambda *a, **k: {"intent": "chat", "params": {}})
     rid = client.post("/api/runs").json()["run_id"]
     client.post(f"/api/runs/{rid}/chat", json={"query": "继续"})
@@ -1113,7 +1113,7 @@ def _stub_bot(monkeypatch):
         def run(self, messages):
             yield [{"role": "assistant", "content": "ok"}]
 
-    monkeypatch.setattr(server, "build_main_agent", lambda cfg: _Bot())
+    monkeypatch.setattr(server, "build_main_agent", lambda cfg, **k: _Bot())
 
 
 def _chat_sse(client, rid, query):
