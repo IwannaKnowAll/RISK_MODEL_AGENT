@@ -188,6 +188,20 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .cc-ref summary { cursor: pointer; color: var(--muted); }
 .fail-detail { font-size: 12px; margin-bottom: 6px; word-break: break-all; }
 .fail-detail .hint { color: var(--muted); }
+/* 终筛卡:全部表格居中;主表左两列冻结+三态排序箭头;按钮旁提示斜体;建议正文黑字 token 加粗 */
+.final-card .cc-table-wrap th, .final-card .cc-table-wrap td { text-align: center; }
+.final-main th { cursor: pointer; z-index: 2; }
+.final-main th:nth-child(1), .final-main td:nth-child(1) {
+  position: sticky; left: 0; width: 64px; min-width: 64px; max-width: 64px;
+  box-sizing: border-box; background: #fff; z-index: 1; }
+.final-main th:nth-child(2), .final-main td:nth-child(2) {
+  position: sticky; left: 64px; background: #fff; z-index: 1; }
+.final-main th:nth-child(1), .final-main th:nth-child(2) { z-index: 3; background: var(--bg-head); }
+.sort-arrow { font-size: 10px; }
+.cc-actions .cc-hint { font-style: italic; }
+.cc-advice { font-size: 12px; color: #000; white-space: pre-wrap; }
+.cc-advice b { font-weight: 700; }
+.cc-note-it { font-style: italic; margin-left: 6px; }
 
 /* 拼表前预检结果(角色卡内,只读展示,可反复预检刷新) */
 .precheck-result { margin: 6px 0; font-size: 12px; }
@@ -1019,7 +1033,7 @@ function ccTable(card, headers) {
   card.appendChild(wrap);
   return wrap.querySelector("tbody");
 }
-function simpleTable(columns, rows) {
+function simpleTable(columns, rows, cellFmt) {
   const table = document.createElement("table");
   const thead = document.createElement("thead");
   const hr = document.createElement("tr");
@@ -1033,9 +1047,10 @@ function simpleTable(columns, rows) {
   const tbody = document.createElement("tbody");
   for (const row of rows) {
     const tr = document.createElement("tr");
-    for (const v of row) {
+    for (let i = 0; i < row.length; i++) {
+      const v = row[i];
       const td = document.createElement("td");
-      td.textContent = v === null || v === undefined ? "" : String(v);
+      td.textContent = v === null || v === undefined ? "" : (cellFmt ? cellFmt(i, v) : String(v));
       tr.appendChild(td);
     }
     tbody.appendChild(tr);
@@ -1360,7 +1375,7 @@ async function renderFstCard(results, analysisError) {
       txt.textContent = advice.text;
       det.appendChild(txt);
       const copyBtn = document.createElement("button");
-      copyBtn.textContent = "复制";
+      copyBtn.textContent = "复制建议";
       copyBtn.title = "预填建议阈值到编辑表,点【确认】才生效";
       copyBtn.addEventListener("click", () => {
         const sug = advice.suggested_rules || [];
@@ -1388,13 +1403,25 @@ async function renderFstCard(results, analysisError) {
 }
 
 /* 指标终筛前置分析确认卡(镜像初筛):feature_stats 统计量表 + 勾选标记删除(manual_drop)
-   + LLM 建议块(【复制】一键勾选 suggested_drop);确认后写回分析信封与 config,再执行终筛;
+   + LLM 建议块(【复制建议】一键勾选 suggested_drop);确认后写回分析信封与 config,再执行终筛;
    参考区+勾选区为可重建容器:异步分析到达时卡已 disable(已确认)则跳过重建 */
 function renderFinalCard(results, analysisError) {
   const card = cardShell("final_var_select", "删除确认 " + stepLabel("final_var_select"));
+  card.classList.add("final-card");
   const refBox = document.createElement("div"); // 参考区+勾选区容器:异步分析到达时可重建
   card.appendChild(refBox);
   let trs = [];
+  /* 列级浮点判定:列内任一非整数数值→整列 6 位小数;iv_decay_rate 百分比 4 位小数;仅显示层 */
+  const makeFmt = (data) => {
+    const keys = data.length ? Object.keys(data[0]) : [];
+    const floatSet = new Set(keys.filter((k) => data.some((r) => typeof r[k] === "number" && !Number.isInteger(r[k]))));
+    return (k, v) => {
+      if (v === null || v === undefined) return "";
+      if (k === "iv_decay_rate" && typeof v === "number") return (v * 100).toFixed(4) + "%";
+      if (floatSet.has(k) && typeof v === "number") return v.toFixed(6);
+      return String(v);
+    };
+  };
   /* 重建参考区+勾选区:三表 + feature_stats 勾选表 + LLM 建议块 */
   const renderRefs = (res) => {
     refBox.textContent = "";
@@ -1413,14 +1440,17 @@ function renderFinalCard(results, analysisError) {
       det.appendChild(sum);
       const wrap = document.createElement("div");
       wrap.className = "cc-table-wrap";
-      wrap.appendChild(simpleTable(Object.keys(data[0]), data.map((r) => Object.values(r))));
+      const keys = Object.keys(data[0]);
+      const fmt = makeFmt(data);
+      wrap.appendChild(simpleTable(keys, data.map((r) => Object.values(r)), (i, v) => fmt(keys[i], v)));
       det.appendChild(wrap);
       refBox.appendChild(det);
     }
     const rows = res.feature_stats || [];
     const cols = rows.length ? Object.keys(rows[0]) : ["feature"];
+    const fmt = makeFmt(rows);
     const wrap = document.createElement("div");
-    wrap.className = "cc-table-wrap";
+    wrap.className = "cc-table-wrap final-main";
     wrap.appendChild(simpleTable(["标记删除", ...cols], []));
     refBox.appendChild(wrap);
     const tbody = wrap.querySelector("tbody");
@@ -1431,12 +1461,54 @@ function renderFinalCard(results, analysisError) {
       tr.appendChild(tdOf(chk));
       for (const c of cols) {
         const td = document.createElement("td");
-        td.textContent = r[c] === null || r[c] === undefined ? "" : String(r[c]);
+        td.textContent = fmt(c, r[c]);
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
-      trs.push({ feature: r.feature, chk });
+      trs.push({ feature: r.feature, chk, tr, r });
     }
+    /* 三态排序:初始 gain_ratio 升序;列头单击 升→降→默认(gain_ratio 降序);
+       gain_ratio 列自身两态;标记删除按勾选态;null 恒沉底;稳定排序只重排 tr 保勾选 */
+    let sort = { col: "gain_ratio", dir: "asc" };
+    const ths = [...wrap.querySelectorAll("thead th")];
+    const valOf = (t, c) => c === "标记删除" ? (t.chk.checked ? 1 : 0) : t.r[c];
+    const applySort = () => {
+      const missing = (v) => v === null || v === undefined;
+      const sorted = trs.map((t, i) => ({ t, i })).sort((a, b) => {
+        const va = valOf(a.t, sort.col), vb = valOf(b.t, sort.col);
+        const ma = missing(va), mb = missing(vb);
+        if (ma !== mb) return ma ? 1 : -1;
+        if (ma && mb) return a.i - b.i;
+        let d = typeof va === "number" && typeof vb === "number"
+          ? va - vb : String(va).localeCompare(String(vb));
+        if (sort.dir === "desc") d = -d;
+        return d || a.i - b.i;
+      });
+      for (const { t } of sorted) tbody.appendChild(t.tr);
+      ths.forEach((th, i) => {
+        const old = th.querySelector(".sort-arrow");
+        if (old) old.remove();
+        const name = i === 0 ? "标记删除" : cols[i - 1];
+        if (name === sort.col) {
+          const ar = document.createElement("span");
+          ar.className = "sort-arrow";
+          ar.textContent = sort.dir === "asc" ? " ▲" : " ▼";
+          th.appendChild(ar);
+        }
+      });
+    };
+    ths.forEach((th, i) => {
+      const name = i === 0 ? "标记删除" : cols[i - 1];
+      th.addEventListener("click", () => {
+        if (sort.col !== name) sort = { col: name, dir: "asc" };
+        else if (name === "gain_ratio") sort.dir = sort.dir === "asc" ? "desc" : "asc";
+        else if (sort.dir === "asc") sort.dir = "desc";
+        else if (sort.dir === "desc") sort = { col: "gain_ratio", dir: "desc" };
+        else sort = { col: name, dir: "asc" };
+        applySort();
+      });
+    });
+    applySort();
     if (!rows.length) {
       const d = document.createElement("div");
       d.className = "cc-hint";
@@ -1450,20 +1522,37 @@ function renderFinalCard(results, analysisError) {
       det.open = true;
       const sum = document.createElement("summary");
       sum.textContent = "LLM 删除建议(" + (advice.note || "仅参考建议，不构成决策") + ")";
+      sum.style.color = "var(--danger)";
+      sum.style.fontWeight = "700";
       det.appendChild(sum);
       const txt = document.createElement("div");
-      txt.className = "cc-hint";
-      txt.style.whiteSpace = "pre-wrap";
-      txt.textContent = advice.text;
+      txt.className = "cc-advice";
+      /* 黑字正文:feature 精确词边界匹配 + 泛化「建议…」决策短语加粗,其余常规;保留原换行 */
+      const featAlt = rows.map((r) => String(r.feature).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .sort((a, b) => b.length - a.length).join("|");
+      const re = new RegExp((featAlt ? "\\b(?:" + featAlt + ")\\b|" : "") + "建议[一-龥，、]+", "g");
+      let last = 0;
+      for (const m of advice.text.matchAll(re)) {
+        if (m.index > last) txt.appendChild(document.createTextNode(advice.text.slice(last, m.index)));
+        const b = document.createElement("b");
+        b.textContent = m[0];
+        txt.appendChild(b);
+        last = m.index + m[0].length;
+      }
+      if (last < advice.text.length) txt.appendChild(document.createTextNode(advice.text.slice(last)));
       det.appendChild(txt);
       const copyBtn = document.createElement("button");
-      copyBtn.textContent = "复制";
+      copyBtn.textContent = "复制建议";
       copyBtn.title = "一键勾选 LLM 建议删除的指标";
       copyBtn.addEventListener("click", () => {
         const sug = new Set(advice.suggested_drop || []);
         for (const t of trs) t.chk.checked = sug.has(t.feature);
       });
       det.appendChild(copyBtn);
+      const note = document.createElement("span");
+      note.className = "cc-hint cc-note-it";
+      note.textContent = "复制后按照LLM推理建议标记删除对应feature";
+      det.appendChild(note);
       refBox.appendChild(det);
     }
   };
