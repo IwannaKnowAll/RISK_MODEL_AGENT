@@ -61,7 +61,7 @@ def main():
     stub = json.dumps([{"file_key": fk, "column": "cust_no", "role": "test_id", "basis": "压测桩"}
                        for fk in ("synth_X1", "synth_X2", "synth_Y")], ensure_ascii=False)
 
-    def _llm_stub(messages):
+    def _llm_stub(messages, **kwargs):  # 兼容 run_id/category/node 归属 kwargs
         if "指标终筛分析助手" in messages[-1]["content"]:
             return json.dumps({"text": "压测桩:终筛删除建议", "suggested_drop": []}, ensure_ascii=False)
         return stub

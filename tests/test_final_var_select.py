@@ -433,7 +433,7 @@ def test_agent_llm_retry_exhausted_envelope_name(sandbox, envelope, cfg, monkeyp
     """LLM 建议重试耗尽:失败信封落 errors/ 分析信封名(与 server 路由同源),step 保持本名"""
     _setup(sandbox, envelope)
     cfg(**ACFG)
-    monkeypatch.setattr("agents.llm_client.call_llm", lambda msgs: "非法输出")
+    monkeypatch.setattr("agents.llm_client.call_llm", lambda msgs, **kw: "非法输出")
     from agents.analysis_agent import AnalysisAgent
     line = AnalysisAgent().call(json.dumps({"step": "final_var_select", "run_id": RUN}))
     r = json.loads(line)

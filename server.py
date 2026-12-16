@@ -524,7 +524,7 @@ def _chat_turn(sess, run_id, query, q):
                     sess.rerun_peek = True  # 信封已存在又新登记窥探文件:放行轮强制重执行数据窥探(data_peek)
         elif not release:
             parsed = parse_query(query, locate_next(run_id), PARAM_TEMPLATES, REQUIRED_PARAMS,
-                                 [d["content"] for d in sess.display[-6:]])
+                                 [d["content"] for d in sess.display[-6:]], run_id=run_id)
             if parsed["intent"] == "params":
                 p, reroute_dir, rejects, peek_queue = _vet_params(parsed["params"])
                 if rejects:

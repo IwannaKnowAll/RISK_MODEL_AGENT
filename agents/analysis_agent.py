@@ -134,7 +134,8 @@ class AnalysisAgent(BaseTool):
         max_retries = int(cfg.get("max_retries", 2))
         advice = None
         for _ in range(max_retries + 1):
-            text = llm_client.call_llm([{"role": "user", "content": prompt}])
+            text = llm_client.call_llm([{"role": "user", "content": prompt}],
+                                       run_id=run_id, category="node_infer", node="fst_pre_analysis")
             try:
                 # 容忍代码围栏等包裹:截取首个 { 到末个 } 的 JSON 对象
                 obj = json.loads(text[text.find("{"):text.rfind("}") + 1])
@@ -198,7 +199,8 @@ class AnalysisAgent(BaseTool):
         max_retries = int(cfg.get("max_retries", 2))
         advice = None
         for _ in range(max_retries + 1):
-            text = llm_client.call_llm([{"role": "user", "content": prompt}])
+            text = llm_client.call_llm([{"role": "user", "content": prompt}],
+                                       run_id=run_id, category="node_infer", node="final_pre_analysis")
             try:
                 # 容忍代码围栏等包裹:截取首个 { 到末个 } 的 JSON 对象
                 obj = json.loads(text[text.find("{"):text.rfind("}") + 1])

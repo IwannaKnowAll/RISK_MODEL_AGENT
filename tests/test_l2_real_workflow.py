@@ -64,7 +64,7 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     stub_rows = [{"file_key": fk, "column": "cust_no", "role": "test_id", "basis": "测试桩"}
                  for fk in ("synth_X1", "synth_X2", "synth_Y")]
 
-    def _llm_stub(messages):
+    def _llm_stub(messages, **kwargs):  # 兼容 run_id/category/node 归属 kwargs
         content = messages[-1]["content"]
         if "指标终筛分析助手" in content:
             return json.dumps({"text": "测试桩:终筛删除建议", "suggested_drop": []}, ensure_ascii=False)
