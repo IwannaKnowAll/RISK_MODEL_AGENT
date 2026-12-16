@@ -11,7 +11,7 @@ def _stub_llm(monkeypatch, text):
     """call_llm 桩:固定返回文本,记录 messages 供上下文断言"""
     captured = {}
 
-    def fake(messages):
+    def fake(messages, **kwargs):  # 兼容 run_id/category 归属 kwargs
         captured["messages"] = messages
         return text
 

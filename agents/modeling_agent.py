@@ -76,7 +76,8 @@ class ModelingAgent(BaseTool):
             "禁止你自行计算或编造任何新数值;仅基于给定数值产出中文文本超参/特征调整建议,简洁分条。\n"
             f"跨 trial 特征漂移汇总(mean_share_delta 降序):{json.dumps(res['cross_trial'], ensure_ascii=False)}\n"
             f"逐 trial 漂移摘要:{json.dumps(brief, ensure_ascii=False)}")
-        text = llm_client.call_llm([{"role": "user", "content": prompt}])
+        text = llm_client.call_llm([{"role": "user", "content": prompt}],
+                                   run_id=run_id, category="node_infer", node="shap_contrib_analysis")
         res["llm_advice"] = {"text": text, "note": "仅参考建议，不构成决策"}
         write_artifact(run_id, "shap_contrib_analysis", env["tool"], params=env["params"],
                        status="success", results=res, summary=env["summary"])

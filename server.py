@@ -524,7 +524,7 @@ def _chat_turn(sess, run_id, query, q):
                     sess.rerun_peek = True  # 信封已存在又新登记窥探文件:放行轮强制重执行数据窥探(data_peek)
         elif not release:
             parsed = parse_query(query, locate_next(run_id), PARAM_TEMPLATES, REQUIRED_PARAMS,
-                                 [d["content"] for d in sess.display[-6:]])
+                                 [d["content"] for d in sess.display[-6:]], run_id=run_id)
             if parsed["intent"] == "params":
                 p, reroute_dir, rejects, peek_queue = _vet_params(parsed["params"])
                 if rejects:
@@ -614,7 +614,7 @@ def chat(run_id: str, query: str = Body(..., embed=True)):
     if not sess.lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="本 run 正在推进中,等待当前轮完成")
     if sess.bot is None:
-        sess.bot = build_main_agent(LLM_config)
+        sess.bot = build_main_agent(LLM_config, run_id=run_id)  # run 归属:主 Agent usage 逐次落盘
     q = queue.Queue()
     threading.Thread(target=_chat_turn, args=(sess, run_id, query, q), daemon=True).start()
 
@@ -650,6 +650,40 @@ def run_events(run_id: str, request: Request, last_id: int = 0):
                 last = e["id"]
 
     return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+#============== token 用量聚合(LLM 页签数据源) ===============
+
+# 固定序:4 大类(主图 X 轴)与节点推理 4 节点(明细图 X 轴,按工作流先后);键与 llm_client.record_token_usage 同源
+_TOKEN_CATEGORIES = ("param_parse", "tools_call", "node_infer", "other")
+_TOKEN_NODES = ("column_role_infer", "fst_pre_analysis", "final_pre_analysis", "shap_contrib_analysis")
+
+
+@app.get("/api/runs/{run_id}/tokens")
+def run_tokens(run_id: str):
+    """run 级 token 用量聚合:事实源 workspace/{run_id}/token_usage.json(逐次真实 API 调用记录),
+    文件缺失视为零用量(mock_mode/未对话);返回总量+4 大类+节点推理 4 节点明细"""
+    _check_run_id(run_id)
+    path = ROOT / "workspace" / run_id / "token_usage.json"
+    records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+    def _zero():
+        return {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+
+    total = _zero()
+    cats = {c: _zero() for c in _TOKEN_CATEGORIES}
+    nodes = {n: _zero() for n in _TOKEN_NODES}
+    for r in records:
+        buckets = [total, cats[r["category"]]]
+        if r.get("node"):
+            buckets.append(nodes[r["node"]])
+        for b in buckets:
+            b["prompt_tokens"] += r["prompt_tokens"]
+            b["completion_tokens"] += r["completion_tokens"]
+            b["calls"] += 1
+    return {"run_id": run_id, "total": total,
+            "categories": [{"category": c, **cats[c]} for c in _TOKEN_CATEGORIES],
+            "nodes": [{"node": n, **nodes[n]} for n in _TOKEN_NODES]}
 
 
 #============== 决策确认与失败重试(T5,契约见 AGENT/main_agent.md「决策点结构化确认契约」) ===============

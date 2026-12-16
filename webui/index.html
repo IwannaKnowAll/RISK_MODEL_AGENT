@@ -255,6 +255,10 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .canvas-legend .chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px;
   border: 1px solid; vertical-align: -2px; margin-right: 3px; }
 #canvas-svg-wrap { overflow: auto; padding: 0 8px; }
+/* LLM 页签:token 统计双堆叠柱状图 */
+.llm-section-title { font-weight: 600; padding: 8px 8px 2px; }
+.llm-note { font-size: 12px; color: #555; padding: 2px 8px 6px; }
+.llm-svg-wrap { overflow: auto; padding: 0 8px; }
 </style>
 </head>
 <body>
@@ -293,6 +297,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
         <button data-view="runs">任务列表</button>
         <button data-view="detail">详情</button>
         <button data-view="canvas">画布</button>
+        <button data-view="llm">LLM</button>
       </div>
       <span class="spacer"></span>
       <button id="explorer-restore" hidden>显示资源管理器</button>
@@ -310,6 +315,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
       <div id="view-runs" class="view"><div id="runs-body"><div class="placeholder">加载中…</div></div></div>
       <div id="view-detail" class="view"><div id="detail-body"><div class="placeholder">加载中…</div></div></div>
       <div id="view-canvas" class="view"><div id="canvas-body"><div class="placeholder">加载中…</div></div></div>
+      <div id="view-llm" class="view"><div id="llm-body"><div class="placeholder">加载中…</div></div></div>
     </div>
   </div>
   <div id="split-2" class="splitter"></div>
@@ -502,9 +508,11 @@ document.querySelectorAll("#preview-tabs button").forEach((b) =>
     const v = b.dataset.view;
     switchView(v);
     if (v === "runs") renderRunsView();
-    else if (v === "detail" || v === "canvas") {
+    else if (v === "detail" || v === "canvas" || v === "llm") {
       if (!store.viewRunId) store.viewRunId = store.runId;
-      if (v === "detail") renderDetail(); else renderCanvasView();
+      if (v === "detail") renderDetail();
+      else if (v === "canvas") renderCanvasView();
+      else renderLlmView();
     }
   }));
 
@@ -2207,6 +2215,7 @@ function refreshRunViews(runs) {
   if (v === "runs") { if (runs) renderRunsTable(runs); else renderRunsView(); }
   else if (v === "detail") renderDetail();
   else if (v === "canvas") renderCanvasView();
+  else if (v === "llm") renderLlmView();
 }
 function stateBadge(state) {
   const m = STATE_META[state];
@@ -2599,6 +2608,106 @@ async function renderCanvasView() {
   legend.appendChild(auxItem);
   body.appendChild(legend);
   body.appendChild(buildCanvasSvg(st));
+}
+
+/* ---- LLM 页签:run 级 token 统计(事实源 GET /api/runs/{rid}/tokens;双堆叠柱状图) ---- */
+const TOKEN_CAT_LABELS = { param_parse: "入参解析", tools_call: "tools Call", node_infer: "节点推理", other: "其他" };
+const TOKEN_NODE_LABELS = { column_role_infer: "列角色推断", fst_pre_analysis: "初筛前置分析",
+  final_pre_analysis: "终筛前置分析", shap_contrib_analysis: "SHAP贡献分析" };
+const TOKEN_COLORS = { prompt: "#1a66cc", completion: "#8db8e8" };
+/* 堆叠柱状图:prompt 下段/completion 上段,柱顶标总量;X 轴按传入顺序(调用方保证固定序) */
+function buildTokenBarSvg(items) {
+  const W = 460, H = 250, PAD_L = 46, PAD_T = 22, PAD_B = 34;
+  const plotW = W - PAD_L - 12, plotH = H - PAD_T - PAD_B;
+  const maxV = Math.max(1, ...items.map(d => d.prompt + d.completion));
+  const band = plotW / items.length, bw = Math.min(64, band * 0.5);
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("width", W); svg.setAttribute("height", H);
+  const el = (tag, attrs, text) => {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    svg.appendChild(e);
+  };
+  for (const f of [0, 0.5, 1]) {  // Y 轴 0/半/满刻度与网格线
+    const y = PAD_T + plotH * (1 - f);
+    el("line", { x1: PAD_L, y1: y, x2: W - 12, y2: y, stroke: f === 0 ? "#999" : "#e5e5e5" });
+    el("text", { x: PAD_L - 6, y: y + 4, "text-anchor": "end", "font-size": 11, fill: "#666" },
+      String(Math.round(maxV * f)));
+  }
+  items.forEach((d, i) => {
+    const cx = PAD_L + band * i + band / 2, yBase = PAD_T + plotH;
+    const hP = plotH * d.prompt / maxV, hC = plotH * d.completion / maxV;
+    if (hP > 0) el("rect", { x: cx - bw / 2, y: yBase - hP, width: bw, height: hP, fill: TOKEN_COLORS.prompt });
+    if (hC > 0) el("rect", { x: cx - bw / 2, y: yBase - hP - hC, width: bw, height: hC, fill: TOKEN_COLORS.completion });
+    el("text", { x: cx, y: yBase - hP - hC - 5, "text-anchor": "middle", "font-size": 11, fill: "#333" },
+      String(d.prompt + d.completion));
+    el("text", { x: cx, y: yBase + 16, "text-anchor": "middle", "font-size": 11, fill: "#333" }, d.label);
+  });
+  const wrap = document.createElement("div");
+  wrap.className = "llm-svg-wrap";
+  wrap.appendChild(svg);
+  return wrap;
+}
+async function renderLlmView() {
+  const rid = store.viewRunId;
+  const body = $("llm-body");
+  if (!rid) {
+    body.innerHTML = '<div class="placeholder">请先在任务列表选择 run(或在 CHAT 顶部切换 run)</div>';
+    return;
+  }
+  body.innerHTML = '<div class="placeholder">加载中…</div>';
+  const data = await (await fetch("/api/runs/" + rid + "/tokens")).json();
+  body.innerHTML = "";
+  const t = data.total;
+  const head = document.createElement("div");
+  head.className = "run-view-head";
+  head.textContent = "run: " + rid + " · 总 token " + (t.prompt_tokens + t.completion_tokens) +
+    "(prompt " + t.prompt_tokens + " / completion " + t.completion_tokens + ") · 真实 API 调用 " + t.calls + " 次";
+  body.appendChild(head);
+  const legend = document.createElement("div");
+  legend.className = "canvas-legend";
+  for (const [key, label] of [["prompt", "prompt(输入)"], ["completion", "completion(输出)"]]) {
+    const item = document.createElement("span");
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    chip.style.background = TOKEN_COLORS[key];
+    chip.style.borderColor = TOKEN_COLORS[key];
+    item.appendChild(chip);
+    item.appendChild(document.createTextNode(label));
+    legend.appendChild(item);
+  }
+  body.appendChild(legend);
+  const sec1 = document.createElement("div");
+  sec1.className = "llm-section-title";
+  sec1.textContent = "按调用类别(4 大类)";
+  body.appendChild(sec1);
+  body.appendChild(buildTokenBarSvg(data.categories.map(c => ({
+    label: TOKEN_CAT_LABELS[c.category], prompt: c.prompt_tokens, completion: c.completion_tokens }))));
+  const note1 = document.createElement("div");
+  note1.className = "llm-note";
+  note1.textContent = "注:「其他」为主 Agent 纯对话消耗(每步解读/确认卡呈现/开场白/重试/回退应答);" +
+    "「tools Call」为输入含工具结果或输出含工具调用的 API 调用。";
+  body.appendChild(note1);
+  const sec2 = document.createElement("div");
+  sec2.className = "llm-section-title";
+  sec2.textContent = "节点推理明细(4 节点,按工作流先后)";
+  body.appendChild(sec2);
+  body.appendChild(buildTokenBarSvg(data.nodes.map(n => ({
+    label: TOKEN_NODE_LABELS[n.node], prompt: n.prompt_tokens, completion: n.completion_tokens }))));
+  const note2 = document.createElement("div");
+  note2.className = "llm-note";
+  note2.textContent = "注:全流程耗 token 的工作流步骤:列角色推断(column_role_infer)、规则初筛(fst_var_select)前置分析、" +
+    "指标终筛(final_var_select)前置分析、SHAP贡献分析(shap_contrib_analysis);" +
+    "另每条自然语言入参解析各计一次(归入「入参解析」类)。mock 模式零真实调用、零记录。";
+  body.appendChild(note2);
+  if (t.calls === 0) {
+    const empty = document.createElement("div");
+    empty.className = "placeholder";
+    empty.textContent = "本 run 暂无 token 记录(mock 模式或未发生真实 API 调用)";
+    body.appendChild(empty);
+  }
 }
 
 /* md 围栏块复制:document 级委托覆盖动态渲染块;块原文覆盖写入输入框不自动发送 */

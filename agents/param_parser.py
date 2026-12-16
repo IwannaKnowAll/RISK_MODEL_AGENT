@@ -24,16 +24,16 @@ intent 判定:
 - intent 非 params/list_files 时 params 必须为 {}"""
 
 
-def parse_query(query, locate, templates, required, history):
+def parse_query(query, locate, templates, required, history, run_id=None):
     """解析一轮自然语言,返回 {"intent", "params"}。
     locate=状态机定位(locate_next 结果);templates=命令模板注册表;required=必填键表;
-    history=近期对话文本列表(含文件清单,供指代解析)。
+    history=近期对话文本列表(含文件清单,供指代解析);run_id 非空则 token 用量记入该 run。
     LLM 输出非 JSON 或 schema 非法 → 抛 ValueError,错误直接呈现,不做兜底"""
     ctx = {"用户原话": query, "状态机定位": locate,
            "命令模板注册表": templates, "必填键表": required, "近期对话": history}
     messages = [{"role": "system", "content": SYSTEM},
                 {"role": "user", "content": json.dumps(ctx, ensure_ascii=False)}]
-    text = call_llm(messages).strip()
+    text = call_llm(messages, run_id=run_id, category="param_parse").strip()
     if text.startswith("```"):  # 剥离 markdown 代码围栏(LLM 常见输出形态归一化)
         text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
     p = json.loads(text)

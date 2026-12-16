@@ -7,6 +7,7 @@ from qwen_agent.agents import Assistant
 
 import agents  # noqa: F401 触发五个工具 Agent 注册(供 scheduler 直调)
 import agents.llm_oai  # noqa: F401 注册 oai_toolfix(工具结果消息字段修正)
+from agents.llm_client import record_token_usage
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,12 +28,19 @@ def build_system_message():
     ])
 
 
-def build_main_agent(llm_cfg):
-    """装配主 Agent:纯对话 Assistant(function_list 置空,工具 Agent 注册机制保留供 scheduler 直调)"""
-    return Assistant(
+def build_main_agent(llm_cfg, run_id=None):
+    """装配主 Agent:纯对话 Assistant(function_list 置空,工具 Agent 注册机制保留供 scheduler 直调)。
+    run_id 非空则挂 usage 回调逐次落盘:输入含工具结果或输出含工具调用→tools_call,否则 other;
+    CLI 无 run 归属上下文不传不记录"""
+    bot = Assistant(
         llm=llm_cfg,
         function_list=[],
         system_message=build_system_message(),
         name="建模调度器",
         description="风控建模全流程对话:流程性解读与决策点呈现,推进由代码状态机负责,不做数值计算",
     )
+    if run_id:
+        bot.llm.on_usage = lambda usage, hti, hto: record_token_usage(
+            run_id, "tools_call" if (hti or hto) else "other", None,
+            llm_cfg["model"], usage["prompt_tokens"], usage["completion_tokens"])
+    return bot

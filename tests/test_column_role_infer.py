@@ -46,7 +46,7 @@ def _fake_llm(monkeypatch, replies):
     """按序返回 replies 文本;记录调用次数与 messages 供断言"""
     calls = []
 
-    def fake(messages):
+    def fake(messages, **kwargs):  # 兼容 run_id/category/node 归属 kwargs
         calls.append(messages)
         return replies[min(len(calls) - 1, len(replies) - 1)]
 

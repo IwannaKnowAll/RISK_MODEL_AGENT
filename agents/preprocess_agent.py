@@ -154,7 +154,7 @@ class PreprocessAgent(BaseTool):
             pending = [{"file_key": fk, "column": col}
                        for fk in data_x + [data_y] for col in peek[fk]["columns"]
                        if self._deterministic_role(col, fk, data_y, d, dict_map) is None]
-            llm_ans = self._llm_roles(cfg, peek, dict_map, history, pending) if pending else {}
+            llm_ans = self._llm_roles(cfg, peek, dict_map, history, pending, run_id) if pending else {}
             roles = []
             for fk in data_x + [data_y]:
                 for col in peek[fk]["columns"]:
@@ -244,9 +244,9 @@ class PreprocessAgent(BaseTool):
         return history
 
     @staticmethod
-    def _llm_roles(cfg, peek, dict_map, history, pending):
+    def _llm_roles(cfg, peek, dict_map, history, pending, run_id=None):
         """填充 run 级 prompt 模板调内部 LLM,输出 (file_key,column)→行 映射;
-        解析失败重试 ≤ max_retries,重试尽 → business_error"""
+        解析失败重试 ≤ max_retries,重试尽 → business_error;run_id 非空则 token 用量记入该 run"""
         d = cfg["data"]
         prompt = cfg["prompts"]["column_role_infer"]
         for ph, val in (
@@ -260,7 +260,8 @@ class PreprocessAgent(BaseTool):
         max_retries = int(cfg.get("max_retries", 2))
         last_err = None
         for _ in range(max_retries + 1):
-            text = llm_client.call_llm([{"role": "user", "content": prompt}])
+            text = llm_client.call_llm([{"role": "user", "content": prompt}],
+                                       run_id=run_id, category="node_infer", node="column_role_infer")
             try:
                 # 容忍代码围栏等包裹:截取首个 [ 到末个 ] 的 JSON 数组
                 rows = json.loads(text[text.find("["):text.rfind("]") + 1])
