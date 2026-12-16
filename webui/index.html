@@ -131,8 +131,22 @@ select { font: inherit; max-width: 100%; }
   border-bottom: 1px solid var(--border); background: var(--bg); position: sticky; top: 0; }
 #file-preview-name { font-weight: 600; word-break: break-all; }
 
-/* csv/表格预览:横向滚动 + 首列 sticky */
-.table-wrap { overflow: auto; max-height: calc(100% - 40px); }
+/* csv/表格预览:横向滚动 + 首列 sticky;maxHeight 由 renderCsvTable 内联(父高 auto,% 无效) */
+.table-wrap { overflow: auto; }
+/* 文件 shape 行:标题与预览数据之间,展示总行数/列数 */
+#file-preview-shape { padding: 4px 8px; font-size: 12px; color: #555;
+  border-bottom: 1px solid var(--border); background: var(--bg); }
+/* 表格下方操作条:显示100行数据按钮 + 提示 */
+.table-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }
+.table-bar .hint { font-size: 12px; color: var(--muted); }
+/* 右键菜单:fixed 定位,白底边框阴影,纵排按钮 */
+#fs-ctx-menu { position: fixed; z-index: 60; background: #fff; border: 1px solid var(--border);
+  border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,.15); display: flex; flex-direction: column; padding: 4px; }
+#fs-ctx-menu[hidden] { display: none; }
+#fs-ctx-menu button { border: none; text-align: left; padding: 4px 12px; border-radius: 3px; }
+#fs-ctx-menu button:hover { background: #dce9fb; }
+/* 行内重命名输入框:与 label 同位替换 */
+.tree-rename-input { font: inherit; width: 100%; padding: 0 2px; border: 1px solid var(--accent); border-radius: 2px; }
 table.preview-table { border-collapse: separate; border-spacing: 0; white-space: nowrap; }
 .preview-table th, .preview-table td { border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border); padding: 3px 8px; text-align: left; }
@@ -316,6 +330,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
           <span class="spacer"></span>
           <button id="json-view-toggle" hidden>切换表格视图</button>
         </div>
+        <div id="file-preview-shape" hidden></div>
         <div id="file-preview-body"><div class="placeholder">单击右侧资源管理器中的文件预览</div></div>
       </div>
       <div id="view-confirm" class="view"><div id="confirm-cards"><div class="placeholder">暂无确认卡</div></div></div>
@@ -369,6 +384,11 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
     <div class="qr-del-text" id="qr-del-text"></div>
     <div class="cc-actions"><button id="qr-del-ok">确认</button><button id="qr-del-cancel">取消</button></div>
   </div>
+</div>
+<!-- 资源管理器右键菜单:重命名/复制路径(文件与目录行均可触发) -->
+<div id="fs-ctx-menu" hidden>
+  <button id="fs-ctx-rename">重命名</button>
+  <button id="fs-ctx-copy">复制路径</button>
 </div>
 
 <script>
@@ -491,17 +511,110 @@ function renderTree(nodes, container) {
       row.addEventListener("click", () => previewFile(n.path));
       wrap.appendChild(row);
     }
+    row.addEventListener("contextmenu", (e) => openCtxMenu(e, n, row));
     container.appendChild(wrap);
   }
 }
 let treeCache = null;
+let treeRoot = null; // 项目根绝对路径(复制路径用,来自 /api/fs/tree)
 async function refreshTree() {
   const resp = await fetch("/api/fs/tree");
   const data = await resp.json();
   treeCache = data.children;
+  treeRoot = data.root;
   renderTree(treeCache, $("fs-tree"));
 }
 $("tree-refresh").addEventListener("click", refreshTree);
+
+/* ============ 右键菜单:重命名/复制路径(文件与目录行均可) ============ */
+let ctxNode = null, ctxRow = null;
+function openCtxMenu(e, node, row) {
+  e.preventDefault();
+  ctxNode = node; ctxRow = row;
+  const menu = $("fs-ctx-menu");
+  menu.hidden = false;
+  // 夹取防出屏:菜单宽高以实际渲染为准
+  const x = Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 4);
+  const y = Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 4);
+  menu.style.left = Math.max(0, x) + "px";
+  menu.style.top = Math.max(0, y) + "px";
+}
+function closeCtxMenu() { $("fs-ctx-menu").hidden = true; ctxNode = null; ctxRow = null; }
+document.addEventListener("click", closeCtxMenu);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeCtxMenu(); });
+document.addEventListener("contextmenu", (e) => {
+  if (!e.target.closest(".tree-row")) closeCtxMenu();
+});
+$("fs-tree").addEventListener("scroll", closeCtxMenu);
+
+/* 复制路径:绝对路径插入对话框光标处,前后文本逐字保留;不抢焦点不发送 */
+$("fs-ctx-copy").addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (!ctxNode) return;
+  const abs = treeRoot + "/" + ctxNode.path;
+  const input = $("chat-input");
+  const s = input.selectionStart, t = input.selectionEnd;
+  input.value = input.value.slice(0, s) + abs + input.value.slice(t);
+  input.setSelectionRange(s + abs.length, s + abs.length);
+  closeCtxMenu();
+});
+
+/* 重命名:行内输入框替换 label,Enter 提交/Esc 或失焦取消;禁改扩展名(后端校验) */
+$("fs-ctx-rename").addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (!ctxNode || !ctxRow) return;
+  const node = ctxNode, row = ctxRow;
+  closeCtxMenu();
+  const label = row.lastElementChild;
+  const input = document.createElement("input");
+  input.className = "tree-rename-input";
+  input.value = node.name;
+  row.replaceChild(input, label);
+  input.focus();
+  input.select();
+  let settled = false;
+  const restore = () => { if (!settled) { settled = true; row.replaceChild(label, input); } };
+  input.addEventListener("click", (ev) => ev.stopPropagation());
+  input.addEventListener("keydown", async (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Escape") { restore(); return; }
+    if (ev.key !== "Enter" || ev.isComposing) return;
+    const newName = input.value.trim();
+    if (!newName || newName === node.name) { restore(); return; }
+    settled = true;
+    const resp = await fetch("/api/fs/rename", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ old_path: node.path, new_name: newName }),
+    });
+    if (!resp.ok) {
+      const err = await resp.json();
+      alert(err.detail || "重命名失败");
+      row.replaceChild(label, input);
+      return;
+    }
+    const { new_path } = await resp.json();
+    if (node.type === "dir") {
+      // 展开态键前缀迁移(含子孙目录)
+      const oldPrefix = node.path + "/", newPrefix = new_path + "/";
+      for (const key of [...store.expanded]) {
+        if (key === node.path) { store.expanded.delete(key); store.expanded.add(new_path); }
+        else if (key.startsWith(oldPrefix)) {
+          store.expanded.delete(key);
+          store.expanded.add(newPrefix + key.slice(oldPrefix.length));
+        }
+      }
+    }
+    // 预览选中路径跟随:自身或位于被改名目录下→前缀替换后重新预览
+    if (store.selectedPath === node.path) {
+      previewFile(new_path);
+    } else if (node.type === "dir" && store.selectedPath &&
+               store.selectedPath.startsWith(node.path + "/")) {
+      previewFile(new_path + store.selectedPath.slice(node.path.length));
+    }
+    refreshTree();
+  });
+  input.addEventListener("blur", restore);
+});
 
 /* ============ 文件预览(csv/xlsx 前 5 行;json 整棵,树/表格切换;其余 utf-8 全文滚动) ============ */
 function switchView(name) {
@@ -529,6 +642,7 @@ async function previewFile(path) {
   switchView("file");
   const body = $("file-preview-body");
   body.innerHTML = '<div class="placeholder">加载中…</div>';
+  $("file-preview-shape").hidden = true;
   const resp = await fetch("/api/fs/preview?path=" + encodeURIComponent(path));
   $("file-preview-head").hidden = false;
   $("file-preview-name").textContent = path;
@@ -546,7 +660,11 @@ async function previewFile(path) {
   const data = await resp.json();
   if (data.kind === "table") {
     $("json-view-toggle").hidden = true;
+    const shapeEl = $("file-preview-shape");
+    shapeEl.textContent = "行数:" + data.shape[0] + ",列数:" + data.shape[1];
+    shapeEl.hidden = false;
     renderCsvTable(data, body);
+    appendTableBar(path, body);
   } else if (data.kind === "text") {
     $("json-view-toggle").hidden = true;
     body.innerHTML = "";
@@ -564,6 +682,8 @@ function renderCsvTable(data, body) {
   body.innerHTML = "";
   const wrap = document.createElement("div");
   wrap.className = "table-wrap";
+  // 表格内部滚动(父高 auto,% maxHeight 无效):限高留出标题/shape/操作条空间
+  wrap.style.maxHeight = "calc(100vh - 170px)";
   const table = document.createElement("table");
   table.className = "preview-table";
   const thead = document.createElement("thead");
@@ -588,6 +708,32 @@ function renderCsvTable(data, body) {
   table.appendChild(tbody);
   wrap.appendChild(table);
   body.appendChild(wrap);
+}
+/* 表格下操作条:显示100行数据(全量渲染几十万行必卡,降级 100 行+表格内滚动) */
+function appendTableBar(path, body) {
+  const bar = document.createElement("div");
+  bar.className = "table-bar";
+  const btn = document.createElement("button");
+  btn.textContent = "显示100行数据";
+  const hint = document.createElement("span");
+  hint.className = "hint";
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    const resp = await fetch("/api/fs/preview?path=" + encodeURIComponent(path) + "&rows=100");
+    if (!resp.ok) {
+      const err = await resp.json();
+      alert(err.detail || "加载失败");
+      btn.disabled = false;
+      return;
+    }
+    const data = await resp.json();
+    renderCsvTable(data, body); // body 被清空,操作条重新挂回
+    body.appendChild(bar);
+    hint.textContent = "已展示前 " + data.rows.length + " 行";
+  });
+  bar.appendChild(btn);
+  bar.appendChild(hint);
+  body.appendChild(bar);
 }
 /* json:默认树视图;顶层为 list[dict] 时可切换表格(前 5 行) */
 let jsonCache = null;
@@ -2174,9 +2320,13 @@ $("chat-input").addEventListener("mousedown", (e) => {
   topDragging = true;
   $("chat-input").style.cursor = "ns-resize";
   const startY = e.clientY, startH = $("chat-input").offsetHeight;
+  // 拖动前消息区已贴底→拖动中持续贴底,回复文字随输入框上移/下移;未贴底不打扰
+  const box = $("chat-messages");
+  const followBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= 1;
   const move = (ev) => {
     const max = Math.round(window.innerHeight * 0.4); /* 与 CSS max-height 40vh 同口径 */
     $("chat-input").style.height = Math.max(32, Math.min(max, startH + (startY - ev.clientY))) + "px";
+    if (followBottom) box.scrollTop = box.scrollHeight;
   };
   const up = () => {
     topDragging = false;

@@ -20,6 +20,7 @@ os.chdir(ROOT)
 sys.path.insert(0, str(ROOT / "tools"))
 
 import pandas as pd
+from openpyxl import load_workbook
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from qwen_agent.tools.base import TOOL_REGISTRY
@@ -1363,22 +1364,37 @@ def _safe_path(rel_path: str):
 
 
 @app.get("/api/fs/preview")
-def fs_preview(path: str):
-    """文件预览:csv/xlsx 表头+前 5 行表格(utf-8/逗号,空单元格→null);
+def fs_preview(path: str, rows: int = 5):
+    """文件预览:csv/xlsx 表头+前 rows 行表格(默认 5,上限 100;utf-8/逗号,空单元格→null),
+    附 shape=[总数据行数,总列数](不含表头);
     json 信封整棵返回,前端树视图/表格切换;其余类型 utf-8 全文 text,前端滚动展示"""
+    if not 1 <= rows <= 100:
+        raise HTTPException(status_code=400, detail=f"非法 rows:{rows}(取值 1..100)")
     p = _safe_path(path)
     suffix = p.suffix.lower()
     if suffix in (".csv", ".xlsx"):
         try:
             if suffix == ".csv":
-                df = pd.read_csv(p, nrows=5, encoding="utf-8")
+                df = pd.read_csv(p, nrows=rows, encoding="utf-8")
             else:
-                df = pd.read_excel(p, nrows=5)
+                df = pd.read_excel(p, nrows=rows)
         except pd.errors.EmptyDataError:
             raise HTTPException(status_code=400, detail=f"CSV 文件为空(无表头):{path}")
-        # to_json 统一处理 numpy 类型与 NaN→null,行数=min(5, 数据行数)
-        rows = json.loads(df.to_json(orient="values", force_ascii=False))
-        return {"kind": "table", "name": p.name, "columns": [str(c) for c in df.columns], "rows": rows}
+        # 总行数:csv 分块只读首列计数;xlsx read_only 模式取 max_row(减表头,下限 0)
+        if suffix == ".csv":
+            total_rows = sum(len(chunk) for chunk in
+                             pd.read_csv(p, usecols=[0], chunksize=200000, encoding="utf-8"))
+        else:
+            wb = load_workbook(p, read_only=True)
+            ws = wb.active
+            total_rows = max(0, (ws.max_row or 0) - 1)
+            total_cols = ws.max_column or 0
+            wb.close()
+        # to_json 统一处理 numpy 类型与 NaN→null,行数=min(rows, 数据行数)
+        rows_out = json.loads(df.to_json(orient="values", force_ascii=False))
+        shape = [total_rows, df.shape[1] if suffix == ".csv" else total_cols]
+        return {"kind": "table", "name": p.name, "columns": [str(c) for c in df.columns],
+                "rows": rows_out, "shape": shape}
     if suffix == ".json":
         return {"kind": "json", "name": p.name, "data": json.loads(p.read_text(encoding="utf-8"))}
     try:
@@ -1386,6 +1402,27 @@ def fs_preview(path: str):
     except UnicodeDecodeError:
         raise HTTPException(status_code=400, detail=f"非 utf-8 文本,无法预览:{path}")
     return {"kind": "text", "name": p.name, "text": text}
+
+
+@app.post("/api/fs/rename")
+def fs_rename(payload: dict = Body(...)):
+    """文件/目录重命名:仅限项目根内;新名非空、禁路径分隔符与 . / ..、禁改扩展名;目标已存在拒绝"""
+    old_path = payload.get("old_path", "")
+    new_name = (payload.get("new_name") or "").strip()
+    src = (ROOT / old_path).resolve()
+    if not src.is_relative_to(ROOT) or src == ROOT:
+        raise HTTPException(status_code=403, detail="路径越界:仅允许项目根内文件或目录")
+    if not src.exists():
+        raise HTTPException(status_code=404, detail=f"文件或目录不存在:{old_path}")
+    if not new_name or new_name in (".", "..") or "/" in new_name or "\\" in new_name:
+        raise HTTPException(status_code=400, detail=f"非法新名称:{new_name}")
+    if Path(new_name).suffix != src.suffix:
+        raise HTTPException(status_code=400, detail="禁止修改扩展名")
+    dst = src.with_name(new_name)
+    if dst.exists():
+        raise HTTPException(status_code=409, detail=f"目标已存在:{new_name}")
+    os.rename(src, dst)
+    return {"old_path": str(src.relative_to(ROOT)), "new_path": str(dst.relative_to(ROOT))}
 
 
 #============== 入口 ===============
