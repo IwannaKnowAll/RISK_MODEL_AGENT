@@ -10,7 +10,7 @@ import pytest
 
 from conftest import ROOT, RUN
 from data_clean import clean
-from common.artifact import BusinessError, InvalidDataError
+from common.artifact import BusinessError, InvalidDataError, write_artifact
 
 # 金样本 X:5 行;f01 特殊值 2 处(-999/-1111),score_a 特殊值 3 处(0),note 非指标列含特殊值但不动
 # ds 混合两种源格式:整型 20241031 与字符串 2024-10-31,统一转 %Y%m%d
@@ -29,8 +29,9 @@ Y_CSV = (
     "2,2024-11-01,1\n"
     "3,20241102,0\n"
 )
-RULES = [{"col_pattern": "f0", "values": [-999, -1111]},
-         {"col_pattern": "score", "values": [0]}]
+# 指标级规则 {file_key,col,values,fill}:col=映射后列名精确匹配,fill=null 转 nan
+RULES = [{"file_key": "x1", "col": "f01", "values": [-999, -1111], "fill": None},
+         {"file_key": "x1", "col": "score_a", "values": [0], "fill": None}]
 
 
 def _roles(fk, cols):
@@ -59,12 +60,20 @@ def _cfg(sandbox, **data_overrides):
     return {"data": d}
 
 
-def _setup(sandbox, envelope, confirmed=True, roles=None):
-    """写金样本 CSV + 预置已确认角色信封,返回 cfg dict"""
+def _analysis_env(confirmed=True):
+    """预置清洗前置分析信封(执行门控):最小 results,仅 user_confirmed"""
+    write_artifact(RUN, "pre_join_clean", "tests/manual", params={}, status="success",
+                   results={"user_confirmed": confirmed}, summary={},
+                   name=f"{RUN}_analysis_pre_join_clean.json")
+
+
+def _setup(sandbox, envelope, confirmed=True, roles=None, analysis_confirmed=True):
+    """写金样本 CSV + 预置已确认角色信封与已确认分析信封,返回 cfg dict"""
     _write_csv(sandbox, "x1.csv", X1_CSV)
     _write_csv(sandbox, "y.csv", Y_CSV)
     envelope("column_role_infer", {"user_confirmed": confirmed,
                                    "column_roles": roles if roles is not None else X1_ROLES + Y_ROLES})
+    _analysis_env(analysis_confirmed)
     return _cfg(sandbox)
 
 
@@ -73,31 +82,33 @@ def _read_out(sandbox, name, **kw):
 
 
 def test_mapping_rename(sandbox, envelope):
-    """列名映射:f01→f001,规则匹配基于改名后列名,命中数不变"""
+    """列名映射:f01→f001,规则 col 用映射后列名精确匹配,命中数不变"""
     roles = _roles("x1", [("id", "id_number", "id"), ("ds", "ds", "ds"),
                           ("f01", "feature", "f001"), ("score_a", "feature", "score_a"),
                           ("note", "exclude", "note")]) + Y_ROLES
     cfg = _setup(sandbox, envelope, roles=roles)
     cfg["data"]["column_mapping"] = {"x1": {"f01": "f001"}}
+    cfg["data"]["clean_rules"] = [{"file_key": "x1", "col": "f001", "values": [-999, -1111], "fill": None},
+                                  {"file_key": "x1", "col": "score_a", "values": [0], "fill": None}]
     results, _ = clean(cfg, RUN)
     df = _read_out(sandbox, "X_Cleanedx1")
     assert "f001" in df.columns and "f01" not in df.columns
-    assert results["files"]["x1"]["rules_hit"]["f0"] == 2
+    assert results["files"]["x1"]["rules_hit"]["f001"] == 2
     assert df["f001"].isna().sum() == 2
     assert results["files"]["x1"]["details"][0] == {
         "action": "rename", "col": "f01", "rule": "f01 → f001", "n_rows": 5}
 
 
 def test_rules_only_feature(sandbox, envelope):
-    """特殊值转 nan 仅命中指标列:f01=2、score_a=3;非指标列 note 原值不动"""
+    """特殊值替换仅命中指标列:f01=2、score_a=3;非指标列 note 原值不动;rules_hit 按 col 键"""
     cfg = _setup(sandbox, envelope)
     results, summary = clean(cfg, RUN)
     df = _read_out(sandbox, "X_Cleanedx1")
     assert df["f01"].isna().sum() == 2 and df["score_a"].isna().sum() == 3
     assert df["note"].tolist() == [-999, 0, 7, -1111, 1]
-    assert results["files"]["x1"]["rules_hit"] == {"f0": 2, "score": 3}
-    assert results["files"]["y"]["rules_hit"] == {"f0": 0, "score": 0}
-    assert summary["special_to_nan"] == 5 and summary["files"] == 2
+    assert results["files"]["x1"]["rules_hit"] == {"f01": 2, "score_a": 3}
+    assert results["files"]["y"]["rules_hit"] == {}
+    assert summary["special_replace"] == 5 and summary["files"] == 2
 
 
 def test_details_golden(sandbox, envelope):
@@ -106,10 +117,10 @@ def test_details_golden(sandbox, envelope):
     cfg = _setup(sandbox, envelope)
     results, _ = clean(cfg, RUN)
     assert results["files"]["x1"]["details"] == [
-        {"action": "special_to_nan", "col": "f01",
-         "rule": "值 [-999, -1111] → nan(列名含「f0」)", "n_rows": 2},
-        {"action": "special_to_nan", "col": "score_a",
-         "rule": "值 [0] → nan(列名含「score」)", "n_rows": 3},
+        {"action": "special_replace", "col": "f01",
+         "rule": "值 [-999, -1111] → nan", "n_rows": 2},
+        {"action": "special_replace", "col": "score_a",
+         "rule": "值 [0] → nan", "n_rows": 3},
         {"action": "ds_format", "col": "ds", "rule": "日期 → %Y%m%d", "n_rows": 5}]
     assert results["files"]["y"]["details"] == [
         {"action": "ds_format", "col": "ds", "rule": "日期 → %Y%m%d", "n_rows": 3},
@@ -166,17 +177,34 @@ def test_roles_envelope_missing(sandbox):
         clean(_cfg(sandbox), RUN)
 
 
+def test_analysis_envelope_missing(sandbox, envelope):
+    """执行门控:角色已确认但清洗前置分析信封缺失 → BusinessError"""
+    _write_csv(sandbox, "x1.csv", X1_CSV)
+    _write_csv(sandbox, "y.csv", Y_CSV)
+    envelope("column_role_infer", {"user_confirmed": True, "column_roles": X1_ROLES + Y_ROLES})
+    with pytest.raises(BusinessError, match="分析信封缺失"):
+        clean(_cfg(sandbox), RUN)
+
+
+def test_analysis_unconfirmed(sandbox, envelope):
+    """执行门控:分析信封 user_confirmed=false → BusinessError"""
+    cfg = _setup(sandbox, envelope, analysis_confirmed=False)
+    with pytest.raises(BusinessError, match="未确认"):
+        clean(cfg, RUN)
+
+
 def test_multi_x(sandbox, envelope):
     """多 X 文件逐文件产出清洗 csv,摘要按 file_key 分组"""
     x2_roles = _roles("x2", [("id", "id_number", "id"), ("ds", "ds", "ds"), ("f02", "feature", "f02")])
     cfg = _setup(sandbox, envelope, roles=X1_ROLES + x2_roles + Y_ROLES)
     p2 = _write_csv(sandbox, "x2.csv", "id,ds,f02\n1,20241031,-999\n2,20241101,6\n")
     cfg["data"]["data_x"].append(p2)
+    cfg["data"]["clean_rules"] = RULES + [{"file_key": "x2", "col": "f02", "values": [-999], "fill": None}]
     results, summary = clean(cfg, RUN)
     assert set(results["files"]) == {"x1", "x2", "y"} and summary["files"] == 3
-    assert results["files"]["x2"]["rules_hit"]["f0"] == 1
+    assert results["files"]["x2"]["rules_hit"] == {"f02": 1}
     assert (sandbox / "data" / f"{RUN}_X_Cleanedx2.csv").exists()
-    assert summary["special_to_nan"] == 6
+    assert summary["special_replace"] == 6
 
 
 def test_no_derive_when_null(sandbox, envelope):
@@ -225,7 +253,7 @@ def test_cli_success(sandbox, envelope, cfg):
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 0 and s["status"] == "success"
     assert s["out"] == f"artifacts/{RUN}/{RUN}_pre_join_clean.json"
-    assert s["summary"] == {"files": 2, "special_to_nan": 5}
+    assert s["summary"] == {"files": 2, "special_replace": 5}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["run_id"] == RUN and env["step"] == "pre_join_clean" and env["tool"] == "tools/data_clean.py"
     assert set(env["params"]) == {"data.data_x", "data.data_y", "data.column_mapping",
@@ -244,8 +272,8 @@ def test_cli_error_envelope(sandbox, envelope, cfg):
 
 
 def test_all_nan_and_constant_passthrough(sandbox, envelope):
-    """AGENTS 8.1 边界:全缺失列 f_nan 与单一值列 f_const(不命中任何规则)→ 原样透传,
-    命中数不变,special_to_nan 仍为 5"""
+    """AGENTS 8.1 边界:全缺失列 f_nan 与单一值列 f_const(无对应规则)→ 原样透传,
+    命中数不变,special_replace 总数不变"""
     roles = X1_ROLES + _roles("x1", [("f_nan", "feature", "f_nan"),
                                      ("f_const", "feature", "f_const")]) + Y_ROLES
     cfg = _setup(sandbox, envelope, roles=roles)
@@ -256,5 +284,5 @@ def test_all_nan_and_constant_passthrough(sandbox, envelope):
     df = _read_out(sandbox, "X_Cleanedx1")
     assert df["f_nan"].isna().all()
     assert df["f_const"].tolist() == [5] * 5
-    assert results["files"]["x1"]["rules_hit"] == {"f0": 2, "score": 3}
-    assert summary["special_to_nan"] == 5
+    assert results["files"]["x1"]["rules_hit"] == {"f01": 2, "score_a": 3}
+    assert summary["special_replace"] == 5

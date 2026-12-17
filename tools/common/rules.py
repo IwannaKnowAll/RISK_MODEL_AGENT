@@ -48,6 +48,37 @@ def validate_rules(cfg):
             _bad("value 须为数值")
 
 
+def validate_suggested_clean(suggested, clean_values, feature_stats, presets):
+    """LLM suggested_clean 校验(清洗前置分析,AGENTS.md 3.1 例外三):
+    逐行 {file_key,col,values,fill};(file_key,col) 须属预填 clean_values 指标集;
+    values 元素须取自该列候选(topN 高频值)∪匹配预设值;fill 为 null 或数值;
+    返回错误信息,合法返回 None"""
+    if not isinstance(suggested, list):
+        return "suggested_clean 须为列表"
+    valid_cols = {(r["file_key"], r["col"]) for r in clean_values}
+    cand = {}
+    for row in feature_stats:
+        allowed = {v["value"] for v in row.get("top_values", [])}
+        for p in presets:
+            if p["col_pattern"] in row["col"]:
+                allowed |= set(p["values"])
+        cand[(row["file_key"], row["col"])] = allowed
+    for i, s in enumerate(suggested):
+        if not isinstance(s, dict) or not {"file_key", "col", "values", "fill"} <= set(s):
+            return f"suggested_clean[{i}] 须为含 file_key/col/values/fill 四键的对象"
+        key = (s["file_key"], s["col"])
+        if key not in valid_cols:
+            return f"suggested_clean[{i}] 指标不属于 feature 列:{key}"
+        if not isinstance(s["values"], list):
+            return f"suggested_clean[{i}] values 须为列表"
+        if any(v not in cand.get(key, set()) for v in s["values"]):
+            return f"suggested_clean[{i}] values 须取自该列高频值候选或预设值"
+        fill = s["fill"]
+        if fill is not None and (isinstance(fill, bool) or not isinstance(fill, (int, float))):
+            return f"suggested_clean[{i}] fill 须为 null 或数值"
+    return None
+
+
 def validate_suggested_rules(suggested, base_rules, sensitivity):
     """LLM suggested_rules 校验(初筛前置分析,AGENTS.md 3.1 例外):
     与 config screen_rules 逐项对应(stat/op/level 一致);exclude 级且敏感性覆盖的统计量

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # tests/test_l2_real_workflow.py — L2 真实全链路集成测试(mock_mode=false,AGENTS.md 8.1)
 # 1000 行合成数据(固定 seed,6 个月份),真实工具执行 WORKFLOW 全部 19 步;
-# LLM 节点(列角色推断的 cust_no 语义推断、终筛前置分析的删除建议、SHAP贡献分析的 LLM 调整建议)以测试桩替换,零真实网络。
-# 断言取结构性(18 步骤信封 + 2 前置分析文件、信封 schema、特征数单调不增、模型/报告产物),
+# LLM 节点(列角色推断的 cust_no 语义推断、清洗/初筛/终筛前置分析建议、SHAP贡献分析的 LLM 调整建议)以测试桩替换,零真实网络。
+# 断言取结构性(18 步骤信封 + 3 前置分析文件、信封 schema、特征数单调不增、模型/报告产物),
 # 不断言具体特征集合与统计数值(真实统计结果随数据分布,与 mock 版不同)。
 import json
 from pathlib import Path
@@ -42,6 +42,15 @@ def _update_cfg(**data_updates):
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+# 指标级清洗规则:对应 gen_synth_data 特殊值注入(f0 列 -999/-1111,score 列 0),noise 列不清洗
+_CLEAN_RULES = (
+    [{"file_key": "synth_X1", "col": f"f0_{i:02d}", "values": [-999, -1111], "fill": None} for i in range(1, 5)]
+    + [{"file_key": "synth_X1", "col": c, "values": [0], "fill": None} for c in ("score_01", "score_02")]
+    + [{"file_key": "synth_X2", "col": c, "values": [0], "fill": None} for c in ("score_03", "score_04")]
+    + [{"file_key": "synth_X2", "col": f"noise_{i:02d}", "values": [], "fill": None} for i in range(1, 5)]
+)
+
+
 def _drive(**kw):
     """单步推进驱动:逐次放行执行一步,直至非 await_dispatch 终态(paused/done/stopped/need_params)"""
     while True:
@@ -58,7 +67,7 @@ def _run_analysis(step):
 
 
 def test_l2_real_end_to_end(sandbox, monkeypatch):
-    """真实全链路:data_peek 逐文件 → 四决策点确认(含初筛/终筛前置分析门控) → done,18 步骤信封 + 2 分析文件 + 模型/报告文件"""
+    """真实全链路:data_peek 逐文件 → 五决策点确认(含清洗/初筛/终筛前置分析门控) → done,18 步骤信封 + 3 分析文件 + 模型/报告文件"""
     # LLM 测试桩:cust_no 非规范名走 pending→LLM,桩返回 test_id 角色;
     # 初筛/终筛前置分析 prompt 分流返回建议桩,零真实网络
     stub_rows = [{"file_key": fk, "column": "cust_no", "role": "test_id", "basis": "测试桩"}
@@ -66,6 +75,12 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
 
     def _llm_stub(messages, **kwargs):  # 兼容 run_id/category/node 归属 kwargs
         content = messages[-1]["content"]
+        if "清洗前置分析助手" in content:
+            # 清洗建议桩:直接采纳预填替换值(预设命中值 → nan),必过 validate_suggested_clean
+            env = json.loads(Path("artifacts", RUN, f"{RUN}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
+            cv = env["results"]["clean_values"]
+            return json.dumps({"text": "测试桩:清洗替换建议", "suggested_clean": [dict(r) for r in cv]},
+                              ensure_ascii=False)
         if "指标终筛分析助手" in content:
             return json.dumps({"text": "测试桩:终筛删除建议", "suggested_drop": []}, ensure_ascii=False)
         if "初筛阈值分析助手" in content:
@@ -130,6 +145,23 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
                 id_cols=["TEST_ID_COL"], ds_cols=["DS_COL"],
                 target_col="TARGET_COL", month_col="MONTH_COL")
 
+    # 推进至拼表前清洗(pre_join_clean)前置分析决策暂停:指标统计 + 预填替换值 + 桩 LLM 建议
+    r = _drive()
+    assert r["state"] == "paused" and r["step"] == "pre_join_clean" and r["analysis_pending"] is True
+    _run_analysis("pre_join_clean")  # 分析异步辅助:先产分析信封(桩 LLM),再推进取决策暂停
+    r = _drive()
+    assert r["state"] == "paused" and r["step"] == "pre_join_clean"
+    assert r["results"]["user_confirmed"] is False
+    assert len(r["results"]["feature_stats"]) == 12
+    cv = r["results"]["clean_values"]
+    assert {(x["file_key"], x["col"]) for x in cv} == {(x["file_key"], x["col"]) for x in _CLEAN_RULES}
+    advice = r["results"]["llm_advice"]
+    assert advice["text"] == "测试桩:清洗替换建议" and advice["note"] == "仅参考建议，不构成决策"
+    assert advice["suggested_clean"] == cv
+    # 模拟确认:清洗确认卡写回 + config 登记指标级清洗规则
+    _confirm("analysis_pre_join_clean")
+    _update_cfg(clean_rules=_CLEAN_RULES)
+
     # 推进至规则初筛(fst_var_select)前置分析决策暂停:三表 + 桩 LLM 阈值建议
     r = _drive()
     assert r["state"] == "paused" and r["step"] == "fst_var_select" and r["analysis_pending"] is True
@@ -181,12 +213,12 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     r = _drive()
     assert r["state"] == "done"
 
-    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛/终筛前置分析文件 = 20)
+    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加清洗/初筛/终筛前置分析文件 = 21)
     files = sorted(Path("artifacts", RUN).glob(f"{RUN}_*.json"))
-    assert len(files) == 20
+    assert len(files) == 21
     assert {f.stem.removeprefix(f"{RUN}_") for f in files} == (
         {s["step"] for s in WORKFLOW} - {"fst_var_select"}
-        | {"analysis_fst_var_select", "analysis_final_var_select"})
+        | {"analysis_pre_join_clean", "analysis_fst_var_select", "analysis_final_var_select"})
 
     # 断言 2:信封 schema 合法(协议 5.2 字段齐全,run_id/step 与文件名一致,全 success;分析文件名带 analysis_ 前缀,step 仍为步骤英文名)
     for f in files:

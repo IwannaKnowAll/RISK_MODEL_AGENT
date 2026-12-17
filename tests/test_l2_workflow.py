@@ -2,7 +2,7 @@
 # tests/test_l2_workflow.py — L2 流程集成测试(AGENTS.md 8.1):全链路 Mock 闭环端到端
 # 1000 行合成数据(固定 seed,6 个月份,split_col 可切 base_data/test_data),
 # 执行 WORKFLOW 全部步骤:断言 artifact 全生成(命名注册表)、信封 schema 合法、特征数单调不增、
-# 四决策点(含初筛/终筛前置分析门控)paused→模拟确认→推进,最终 done。测试只用合成数据(8.2),全落 pytest 临时沙箱
+# 五决策点(含清洗/初筛/终筛前置分析门控)paused→模拟确认→推进,最终 done。测试只用合成数据(8.2),全落 pytest 临时沙箱
 import json
 from pathlib import Path
 
@@ -39,6 +39,15 @@ def _update_cfg(**data_updates):
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+# 指标级清洗规则:对应 gen_synth_data 特殊值注入(f0 列 -999/-1111,score 列 0),noise 列不清洗
+_CLEAN_RULES = (
+    [{"file_key": "synth_X1", "col": f"f0_{i:02d}", "values": [-999, -1111], "fill": None} for i in range(1, 5)]
+    + [{"file_key": "synth_X1", "col": c, "values": [0], "fill": None} for c in ("score_01", "score_02")]
+    + [{"file_key": "synth_X2", "col": c, "values": [0], "fill": None} for c in ("score_03", "score_04")]
+    + [{"file_key": "synth_X2", "col": f"noise_{i:02d}", "values": [], "fill": None} for i in range(1, 5)]
+)
+
+
 def _drive(**kw):
     """单步推进驱动:逐次放行执行一步,直至非 await_dispatch 终态(paused/done/stopped/need_params)"""
     while True:
@@ -55,7 +64,7 @@ def _run_analysis(step):
 
 
 def test_l2_mock_end_to_end(sandbox):
-    """全链路 Mock 闭环:data_peek 逐文件 → 四决策点确认 → done,18 步骤信封 + 2 分析文件 + 模型文件"""
+    """全链路 Mock 闭环:data_peek 逐文件 → 五决策点确认 → done,18 步骤信封 + 3 分析文件 + 模型文件"""
     # 起 run:default_config 全量复制 + mock_mode 开关 + 合成数据登记
     from tools.mocks.gen_synth_data import generate
     paths = generate()
@@ -87,6 +96,22 @@ def test_l2_mock_end_to_end(sandbox):
     _confirm("column_role_infer", phase="confirmed")
     _update_cfg(column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
                 x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
+
+    # 推进至拼表前清洗(pre_join_clean)前置分析决策暂停:指标统计 + 预填替换值 + mock 确定性 LLM 建议
+    r = _drive()
+    assert r["state"] == "paused" and r["step"] == "pre_join_clean" and r["analysis_pending"] is True
+    _run_analysis("pre_join_clean")  # 分析异步辅助:先产分析信封,再推进取决策暂停
+    r = _drive()
+    assert r["state"] == "paused" and r["step"] == "pre_join_clean"
+    assert r["results"]["user_confirmed"] is False
+    assert len(r["results"]["feature_stats"]) == 12
+    cv = r["results"]["clean_values"]
+    assert {(x["file_key"], x["col"]) for x in cv} == {(x["file_key"], x["col"]) for x in _CLEAN_RULES}
+    advice = r["results"]["llm_advice"]
+    assert advice["note"] == "仅参考建议，不构成决策" and advice["suggested_clean"] == cv
+    # 模拟确认:清洗确认卡写回 + config 登记指标级清洗规则
+    _confirm("analysis_pre_join_clean")
+    _update_cfg(clean_rules=_CLEAN_RULES)
 
     # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产分位总览/阈值敏感性/方案对比三表
     r = _drive()
@@ -140,12 +165,12 @@ def test_l2_mock_end_to_end(sandbox):
     r = _drive()
     assert r["state"] == "done"
 
-    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛/终筛前置分析文件 = 20)
+    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加清洗/初筛/终筛前置分析文件 = 21)
     files = sorted(Path("artifacts", RUN).glob(f"{RUN}_*.json"))
-    assert len(files) == 20
+    assert len(files) == 21
     assert {f.stem.removeprefix(f"{RUN}_") for f in files} == (
         {s["step"] for s in WORKFLOW} - {"fst_var_select"}
-        | {"analysis_fst_var_select", "analysis_final_var_select"})
+        | {"analysis_pre_join_clean", "analysis_fst_var_select", "analysis_final_var_select"})
 
     # 断言 2:信封 schema 合法(协议 5.2 字段齐全,run_id/step 与文件名一致,全 success;分析文件名带 analysis_ 前缀,step 仍为步骤英文名)
     for f in files:

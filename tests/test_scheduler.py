@@ -17,9 +17,10 @@ def test_locate_empty_run(envelope):
 
 
 def test_locate_progress(envelope):
-    """预置前两步信封(决策步已确认):定位到拼表前清洗(pre_join_clean)"""
+    """预置前两步信封(决策步已确认)+清洗前置分析已确认:定位到拼表前清洗(pre_join_clean)"""
     envelope("data_peek")
     envelope("column_role_infer", {"user_confirmed": True})
+    envelope("analysis_pre_join_clean", {"user_confirmed": True})
     loc = locate_next(RUN)
     assert loc["state"] == "pending" and loc["step"] == "pre_join_clean"
 
@@ -32,7 +33,28 @@ def test_decision_pause_and_resume(envelope):
     assert loc["state"] == "paused" and loc["step"] == "column_role_infer"
     envelope("column_role_infer", {"user_confirmed": True})
     loc = locate_next(RUN)
-    assert loc["state"] == "pending" and loc["step"] == "pre_join_clean"
+    assert loc["state"] == "paused" and loc["step"] == "pre_join_clean"
+    assert loc["analysis_pending"] is True  # 清洗前置分析异步辅助,确认卡立即产出
+
+
+def test_pre_join_clean_pre_gate(envelope):
+    """拼表前清洗(pre_join_clean)前置门:分析信封缺失 → paused+analysis_pending(分析异步辅助);
+    user_confirmed=false → paused;true → 路由预处理 Agent;
+    执行后工具信封 user_confirmed 恒 False 也不再判暂停(门控在分析信封)"""
+    envelope("data_peek")
+    envelope("column_role_infer", {"user_confirmed": True})
+    loc = locate_next(RUN)
+    assert loc["state"] == "paused" and loc["step"] == "pre_join_clean" and loc["agent"] == "preprocess_agent"
+    assert loc["analysis_pending"] is True
+    envelope("analysis_pre_join_clean", {"user_confirmed": False})
+    loc = locate_next(RUN)
+    assert loc["state"] == "paused" and loc["step"] == "pre_join_clean"
+    envelope("analysis_pre_join_clean", {"user_confirmed": True})
+    loc = locate_next(RUN)
+    assert loc["state"] == "pending" and loc["step"] == "pre_join_clean" and loc["agent"] == "preprocess_agent"
+    envelope("pre_join_clean", {"user_confirmed": False})
+    loc = locate_next(RUN)
+    assert loc["state"] == "pending" and loc["step"] == "data_join"
 
 
 def test_fst_var_select_special_case(envelope):

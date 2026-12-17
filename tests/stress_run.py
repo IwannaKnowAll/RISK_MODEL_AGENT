@@ -57,13 +57,29 @@ def main():
     os.chdir(workdir)
     (Path("config") / "runs").mkdir(parents=True)
 
-    # LLM 桩:cust_no → test_id;终筛前置分析 prompt 分流返回 {text, suggested_drop} 建议桩,零真实网络
+    # LLM 桩:cust_no → test_id;清洗/初筛/终筛前置分析与 SHAP prompt 分流返回合法建议桩,零真实网络
     stub = json.dumps([{"file_key": fk, "column": "cust_no", "role": "test_id", "basis": "压测桩"}
                        for fk in ("synth_X1", "synth_X2", "synth_Y")], ensure_ascii=False)
 
     def _llm_stub(messages, **kwargs):  # 兼容 run_id/category/node 归属 kwargs
+        if "清洗前置分析助手" in messages[-1]["content"]:
+            env = _read_env(run_id, "analysis_pre_join_clean")
+            cv = env["results"]["clean_values"]
+            return json.dumps({"text": "压测桩:清洗替换建议", "suggested_clean": [dict(r) for r in cv]},
+                              ensure_ascii=False)
+        if "初筛阈值分析助手" in messages[-1]["content"]:
+            # 初筛建议桩:exclude 级阈值取敏感性候选中位,其余沿用 config,必过 validate_suggested_rules
+            env = _read_env(run_id, "analysis_fst_var_select")
+            cand = {s["stat"]: [c["threshold"] for c in s.get("candidates", [])]
+                    for s in env["results"]["sensitivity"]}
+            base = json.loads(Path(cfg_rel).read_text(encoding="utf-8"))["screen_rules"]
+            suggested = [dict(r, value=cand[r["stat"]][len(cand[r["stat"]]) // 2])
+                         if r["level"] == "exclude" and r["stat"] in cand else dict(r) for r in base]
+            return json.dumps({"text": "压测桩:初筛阈值建议", "suggested_rules": suggested}, ensure_ascii=False)
         if "指标终筛分析助手" in messages[-1]["content"]:
             return json.dumps({"text": "压测桩:终筛删除建议", "suggested_drop": []}, ensure_ascii=False)
+        if "SHAP 贡献漂移分析助手" in messages[-1]["content"]:
+            return "压测桩:SHAP 漂移调整建议(纯文本,无结构化校验)"
         return stub
 
     llm_client.call_llm = _llm_stub
@@ -100,6 +116,14 @@ def main():
             break
         if loc["state"] == "paused":
             step = loc["step"]
+            if loc.get("analysis_pending"):
+                # 清洗/初筛/终筛前置分析异步辅助:先产分析信封(LLM 桩),下一轮再确认
+                t0 = time.perf_counter()
+                st = json.loads(TOOL_REGISTRY["analysis_agent"]().call(json.dumps(
+                    {"step": step, "run_id": run_id, "config": cfg_rel}, ensure_ascii=False)))
+                assert st["status"] == "success", st
+                timings.append((f"analysis_{step}", time.perf_counter() - t0, _peak_mb()))
+                continue
             if step == "column_role_infer":
                 _confirm(run_id, step, phase="confirmed")
                 # 重读磁盘 cfg:column_role_infer 已写回 data_x/data_y 文件登记,禁用旧内存副本覆盖
@@ -107,6 +131,12 @@ def main():
                 cfg["data"].update(
                     column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
                     x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
+                Path(cfg_rel).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            elif step == "pre_join_clean":
+                # 清洗决策门在执行前:确认写回前置分析信封,预填替换值登记为指标级清洗规则
+                _confirm(run_id, "analysis_pre_join_clean")
+                cfg = json.loads(Path(cfg_rel).read_text(encoding="utf-8"))
+                cfg["data"]["clean_rules"] = _read_env(run_id, "analysis_pre_join_clean")["results"]["clean_values"]
                 Path(cfg_rel).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
             elif step in ("fst_var_select", "final_var_select"):
                 # 初筛/终筛决策门在执行前:确认写回前置分析信封(口径同 tests/test_l2_real_workflow.py)
@@ -125,15 +155,16 @@ def main():
             print(json.dumps({"failed_step": step, "status": st, "workdir": workdir}, ensure_ascii=False))
             sys.exit(1)
         label = (f"analysis_{step}"
-                 if loc["agent"] == "analysis_agent" and step in ("fst_var_select", "final_var_select") else step)
+                 if loc["agent"] == "analysis_agent"
+                 and step in ("pre_join_clean", "fst_var_select", "final_var_select") else step)
         timings.append((label, sec, _peak_mb()))
 
-    # 验收断言:18 步骤信封 + 2 前置分析文件全 success、模型/报告产物存在
+    # 验收断言:18 步骤信封 + 3 前置分析文件全 success、模型/报告产物存在
     files = sorted(Path("artifacts", run_id).glob(f"{run_id}_*.json"))
-    assert len(files) == 20, f"artifact 数 {len(files)} != 20"
+    assert len(files) == 21, f"artifact 数 {len(files)} != 21"
     assert {f.stem.removeprefix(f"{run_id}_") for f in files} == (
         {s["step"] for s in WORKFLOW} - {"fst_var_select"}
-        | {"analysis_fst_var_select", "analysis_final_var_select"})
+        | {"analysis_pre_join_clean", "analysis_fst_var_select", "analysis_final_var_select"})
     for f in files:
         assert json.loads(f.read_text(encoding="utf-8"))["status"] == "success"
     assert (Path("models") / f"{run_id}_model.txt").exists()

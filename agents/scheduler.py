@@ -15,7 +15,7 @@ import agents  # noqa: F401 触发五个工具 Agent 注册,供 TOOL_REGISTRY �
 WORKFLOW = [
     {"step": "data_peek",            "agent": "preprocess_agent", "decision": False},
     {"step": "column_role_infer",    "agent": "preprocess_agent", "decision": True},
-    {"step": "pre_join_clean",       "agent": "preprocess_agent", "decision": False},
+    {"step": "pre_join_clean",       "agent": "preprocess_agent", "decision": True},
     {"step": "data_join",            "agent": "preprocess_agent", "decision": False},
     {"step": "missing_single_stats", "agent": "stats_agent",      "decision": False},
     {"step": "iv_decay_stats",       "agent": "stats_agent",      "decision": False},
@@ -63,21 +63,21 @@ def locate_next(run_id):
     - 全部完成 → {"state": "done"}
     - 决策步信封 success 但 results.user_confirmed=false → {"state": "paused", ...}(等用户确认写回)
     - 否则首个无 success 信封的步骤 → {"state": "pending", ...}
-    特判:规则初筛(fst_var_select)与指标终筛(final_var_select)决策门在执行前——
+    特判:拼表前清洗(pre_join_clean)、规则初筛(fst_var_select)与指标终筛(final_var_select)决策门在执行前——
     前置分析已改异步辅助,不再经调度路由;分析信封缺失 → paused+analysis_pending
     (确认卡立即产出,分析由 server 后台异步执行);分析信封 user_confirmed=false → paused
-    等用户确认(初筛定阈值/终筛标记删除);确认后才路由筛选 Agent 执行筛选"""
+    等用户确认(清洗逐列确认替换值/初筛定阈值/终筛标记删除);确认后才路由执行 Agent"""
     for s in WORKFLOW:
         step = s["step"]
         if _step_done(run_id, step):
-            # 初筛/终筛确认在执行前(门控在分析信封),完成后不再判暂停
-            if s["decision"] and step not in ("fst_var_select", "final_var_select"):
+            # 清洗/初筛/终筛确认在执行前(门控在分析信封),完成后不再判暂停
+            if s["decision"] and step not in ("pre_join_clean", "fst_var_select", "final_var_select"):
                 env = _read_envelope(run_id, step)
                 if not (env.get("results") or {}).get("user_confirmed", False):
                     return {"state": "paused", "step": step, "agent": s["agent"],
                             "summary": env.get("summary", {}), "results": env.get("results", {})}
             continue
-        if step in ("fst_var_select", "final_var_select"):
+        if step in ("pre_join_clean", "fst_var_select", "final_var_select"):
             # 前置门:分析信封仅作决策门控,不作任何步骤的数据输入依赖(AGENTS 2.4)
             aenv = _read_envelope(run_id, f"analysis_{step}")
             if aenv is None:
@@ -155,6 +155,7 @@ STEP_CN = {
     "model_train_eval": "正式建模评估",
     "model_save": "模型保存",
     "final_report": "最终报告",
+    "analysis_pre_join_clean": "清洗前置分析",  # 不入 WORKFLOW,清洗决策门控分析文件
     "analysis_fst_var_select": "初筛前置分析",  # 不入 WORKFLOW,初筛决策门控分析文件
     "analysis_final_var_select": "终筛前置分析",  # 不入 WORKFLOW,终筛决策门控分析文件
 }

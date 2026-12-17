@@ -326,6 +326,8 @@ def test_confirm_mapping_feeds_clean(client, tmp_path, stub_advance):
     assert resp.status_code == 200
     _wait_bg(rid)
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    # 预置已确认清洗前置分析信封(清洗执行门控;T4 起由确认卡写回)
+    _mk_env(tmp_path, rid, "analysis_pre_join_clean", {"user_confirmed": True})
     clean(cfg, rid)
     header = pd.read_csv(tmp_path / "data" / f"{rid}_X_Cleanedu_x.csv", nrows=0).columns.tolist()
     assert "TEST_ID_COL" in header, "清洗 csv 未改名:confirm 写回 column_mapping 格式与 data_clean 期望不符"
@@ -358,6 +360,71 @@ def test_fst_confirm_invalid_op_400(client, tmp_path, stub_advance):
     resp = client.post(f"/api/runs/{rid}/confirm",
                        json={"step": "fst_var_select", "decisions": {"screen_rules": rules}})
     assert resp.status_code == 400
+
+
+def _clean_rows():
+    return [{"file_key": "data_x_1", "col": "f0", "values": [-999, -1111], "fill": None},
+            {"file_key": "data_x_1", "col": "f1", "values": [], "fill": None}]
+
+
+def _pause_clean(tmp_path, rid, with_analysis=True):
+    """清洗确认暂停态:角色确认信封含两 feature 列(f0/f1),分析信封未确认"""
+    _mk_env(tmp_path, rid, "data_peek")
+    _mk_env(tmp_path, rid, "column_role_infer",
+            {"phase": "confirmed", "user_confirmed": True, "column_roles": [
+                {"file_key": "data_x_1", "column": c, "role": "feature", "join_key": "not_key", "new_name": c}
+                for c in ("f0", "f1")]})
+    if with_analysis:
+        _mk_env(tmp_path, rid, "analysis_pre_join_clean",
+                {"clean_values": _clean_rows(), "user_confirmed": False})
+
+
+def test_clean_confirm_writeback(client, tmp_path, stub_advance):
+    """清洗门前置特例:写回 analysis_pre_join_clean 信封 user_confirmed=true,
+    config data.clean_rules 整体替换;写回后后台 advance 被触发"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _pause_clean(tmp_path, rid)
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "pre_join_clean", "decisions": {"clean_values": _clean_rows()}})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
+    assert env["results"]["user_confirmed"] is True
+    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    assert cfg["data"]["clean_rules"] == _clean_rows()
+    assert stub_advance == [rid]
+
+
+def test_clean_confirm_missing_analysis_envelope_ok(client, tmp_path, stub_advance):
+    """分析异步辅助:分析信封缺失也可确认,建最小合法信封 user_confirmed=true"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _pause_clean(tmp_path, rid, with_analysis=False)
+    resp = client.post(f"/api/runs/{rid}/confirm",
+                       json={"step": "pre_join_clean", "decisions": {"clean_values": _clean_rows()}})
+    assert resp.status_code == 200
+    _wait_bg(rid)
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
+    assert env["status"] == "success" and env["results"]["user_confirmed"] is True
+
+
+@pytest.mark.parametrize("dec", [
+    {"clean_values": [_clean_rows()[0]]},  # 未覆盖全部 feature 列
+    {"clean_values": _clean_rows() + [_clean_rows()[0]]},  # 重复行
+    {"clean_values": [{"file_key": "data_x_1", "col": "f9", "values": [], "fill": None}]},  # 非 feature 列
+    {"clean_values": [{"file_key": "data_x_1", "col": "f0", "values": [-999], "fill": "x"},
+                      {"file_key": "data_x_1", "col": "f1", "values": [], "fill": None}]},  # fill 非法
+    {"clean_values": [{"file_key": "data_x_1", "col": "f0", "values": -999, "fill": None},
+                      {"file_key": "data_x_1", "col": "f1", "values": [], "fill": None}]},  # values 非列表
+    {}])
+def test_clean_confirm_invalid_400(client, tmp_path, stub_advance, dec):
+    """clean_values 覆盖/重复/列归属/values/fill 校验失败 → 400,信封不写回"""
+    rid = client.post("/api/runs").json()["run_id"]
+    _pause_clean(tmp_path, rid)
+    resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "pre_join_clean", "decisions": dec})
+    assert resp.status_code == 400
+    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
+    assert env["results"]["user_confirmed"] is False
+    assert not stub_advance
 
 
 def _pause_final(tmp_path, rid):
@@ -455,7 +522,7 @@ def test_retry_gate(client, tmp_path, stub_advance):
     assert client.post(f"/api/runs/{rid2}/retry").status_code == 409
 
 
-@pytest.mark.parametrize("step", ["fst_var_select", "final_var_select"])
+@pytest.mark.parametrize("step", ["pre_join_clean", "fst_var_select", "final_var_select"])
 @pytest.mark.parametrize("with_error", [False, True])
 def test_analysis_endpoint_triggers_bg(client, tmp_path, monkeypatch, step, with_error):
     """异步前置分析入口:无分析 success 信封(有/无失败信封)→ 200 analyzing;
@@ -491,7 +558,7 @@ def test_analysis_endpoint_triggers_bg(client, tmp_path, monkeypatch, step, with
     assert env["status"] == "success"
 
 
-@pytest.mark.parametrize("step", ["fst_var_select", "final_var_select"])
+@pytest.mark.parametrize("step", ["pre_join_clean", "fst_var_select", "final_var_select"])
 def test_run_status_analysis_failure(client, tmp_path, stub_advance, step):
     """分析失败不阻塞确认:前置分析失败信封存在 → run 状态=待确认(paused),
     失败详情经 /steps analysis_error_envelope 下发(确认卡呈现)"""
