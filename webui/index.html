@@ -234,6 +234,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .tree-row:hover { background: var(--bg-head); }
 .tree-row.selected { background: #dce9fb; }
 .tree-arrow { width: 12px; flex: none; color: var(--muted); }
+.tree-size { flex: none; font-size: 11px; color: var(--muted); } /* 文件名右侧体积次要小字 */
 .tree-children { padding-left: 14px; }
 .ftype { flex: none; font-size: 10px; padding: 0 3px; border-radius: 2px; color: #fff; }
 .ftype-csv { background: #2e8b57; } .ftype-json { background: #b8860b; }
@@ -385,8 +386,9 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
     <div class="cc-actions"><button id="qr-del-ok">确认</button><button id="qr-del-cancel">取消</button></div>
   </div>
 </div>
-<!-- 资源管理器右键菜单:重命名/复制路径(文件与目录行均可触发) -->
+<!-- 资源管理器右键菜单:打开/重命名/复制路径(文件与目录行均可触发) -->
 <div id="fs-ctx-menu" hidden>
+  <button id="fs-ctx-open">打开</button>
   <button id="fs-ctx-rename">重命名</button>
   <button id="fs-ctx-copy">复制路径</button>
 </div>
@@ -471,6 +473,13 @@ function ftypeLabel(name) {
   const ext = name.split(".").pop().toLowerCase();
   return ext.length <= 4 && ext !== name.toLowerCase() ? ext : "file";
 }
+/* 文件体积:1024 进制,>=1024 升单位(B/KB/MB/GB),整体保留 1 位小数,舍入不进位 */
+function fmtSize(bytes) {
+  const units = ["B", "KB", "MB", "GB"];
+  let v = bytes, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return v.toFixed(1) + units[i];
+}
 function renderTree(nodes, container) {
   container.textContent = "";
   for (const n of nodes) {
@@ -486,6 +495,7 @@ function renderTree(nodes, container) {
       const open = store.expanded.has(n.path);
       arrow.textContent = open ? "▾" : "▸";
       const label = document.createElement("span");
+      label.className = "tree-label";
       label.textContent = n.name;
       row.appendChild(label);
       wrap.appendChild(row);
@@ -505,8 +515,13 @@ function renderTree(nodes, container) {
       badge.textContent = ftypeLabel(n.name);
       row.appendChild(badge);
       const label = document.createElement("span");
+      label.className = "tree-label";
       label.textContent = n.name;
       row.appendChild(label);
+      const size = document.createElement("span");
+      size.className = "tree-size";
+      size.textContent = fmtSize(n.size);
+      row.appendChild(size);
       if (n.path === store.selectedPath) row.classList.add("selected");
       row.addEventListener("click", () => previewFile(n.path));
       wrap.appendChild(row);
@@ -526,11 +541,13 @@ async function refreshTree() {
 }
 $("tree-refresh").addEventListener("click", refreshTree);
 
-/* ============ 右键菜单:重命名/复制路径(文件与目录行均可) ============ */
+/* ============ 右键菜单:打开/重命名/复制路径(文件与目录行均可) ============ */
 let ctxNode = null, ctxRow = null;
 function openCtxMenu(e, node, row) {
   e.preventDefault();
   ctxNode = node; ctxRow = row;
+  // 打开按钮文字分型:文件=默认应用打开,目录=Finder 打开
+  $("fs-ctx-open").textContent = node.type === "dir" ? "在Finder中打开" : "打开";
   const menu = $("fs-ctx-menu");
   menu.hidden = false;
   // 夹取防出屏:菜单宽高以实际渲染为准
@@ -546,6 +563,22 @@ document.addEventListener("contextmenu", (e) => {
   if (!e.target.closest(".tree-row")) closeCtxMenu();
 });
 $("fs-tree").addEventListener("scroll", closeCtxMenu);
+
+/* 打开:文件用 macOS 默认应用、目录在 Finder 打开(后端 open 命令) */
+$("fs-ctx-open").addEventListener("click", async (e) => {
+  e.stopPropagation();
+  if (!ctxNode) return;
+  const node = ctxNode;
+  closeCtxMenu();
+  const resp = await fetch("/api/fs/open", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: node.path }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json();
+    alert(err.detail || "打开失败");
+  }
+});
 
 /* 复制路径:绝对路径插入对话框光标处,前后文本逐字保留;不抢焦点不发送 */
 $("fs-ctx-copy").addEventListener("click", (e) => {
@@ -565,7 +598,7 @@ $("fs-ctx-rename").addEventListener("click", (e) => {
   if (!ctxNode || !ctxRow) return;
   const node = ctxNode, row = ctxRow;
   closeCtxMenu();
-  const label = row.lastElementChild;
+  const label = row.querySelector(".tree-label");
   const input = document.createElement("input");
   input.className = "tree-rename-input";
   input.value = node.name;

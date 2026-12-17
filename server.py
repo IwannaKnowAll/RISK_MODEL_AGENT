@@ -8,6 +8,7 @@ import os
 import queue
 import re
 import shutil
+import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
@@ -1343,7 +1344,7 @@ def _tree(p: Path):
                 continue
             children.append({"name": c.name, "path": rel, "type": "dir", "children": _tree(c)})
         else:
-            children.append({"name": c.name, "path": rel, "type": "file"})
+            children.append({"name": c.name, "path": rel, "type": "file", "size": c.stat().st_size})
     return children
 
 
@@ -1423,6 +1424,21 @@ def fs_rename(payload: dict = Body(...)):
         raise HTTPException(status_code=409, detail=f"目标已存在:{new_name}")
     os.rename(src, dst)
     return {"old_path": str(src.relative_to(ROOT)), "new_path": str(dst.relative_to(ROOT))}
+
+
+@app.post("/api/fs/open")
+def fs_open(payload: dict = Body(...)):
+    """打开文件/目录:仅限项目根内;macOS open 命令——文件用默认应用、目录在 Finder 打开"""
+    rel_path = payload.get("path", "")
+    p = (ROOT / rel_path).resolve()
+    if not p.is_relative_to(ROOT):
+        raise HTTPException(status_code=403, detail="路径越界:仅允许项目根内文件或目录")
+    if not p.exists():
+        raise HTTPException(status_code=404, detail=f"文件或目录不存在:{rel_path}")
+    r = subprocess.run(["open", str(p)])
+    if r.returncode != 0:
+        raise HTTPException(status_code=500, detail=f"打开失败:{rel_path}")
+    return {"path": str(p.relative_to(ROOT))}
 
 
 #============== 入口 ===============
