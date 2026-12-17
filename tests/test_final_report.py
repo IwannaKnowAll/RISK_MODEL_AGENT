@@ -116,12 +116,12 @@ def _sheet_rows(path, idx):
 
 
 def test_xlsx_sheets_and_charts(sandbox, envelope):
-    """xlsx 生成,7 sheet 名与顺序固定(6 数据 sheet+口径);模型稳定性 1 图+分箱排序 1 图+分布统计 5 图(spread+图1全群体叠加+三纯kde折线图)"""
+    """xlsx 生成,7 sheet 名与顺序固定(口径置首+6 数据 sheet);模型稳定性 1 图+分箱排序 1 图+分布统计 5 图(spread+图1全群体叠加+三纯kde折线图)"""
     envelope("model_train_eval", _results())
     results, _ = final_report({}, RUN)
     path = sandbox / results["xlsx_path"]
     assert path.exists()
-    assert _sheet_names(path) == SHEETS == ["参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息", "口径"]
+    assert _sheet_names(path) == ["口径"] + SHEETS == ["口径", "参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息"]
     assert _chart_count(path) == 7
 
 
@@ -131,7 +131,7 @@ def test_results_summary_schema(sandbox, envelope):
     results, summary = final_report({}, RUN)
     assert set(results) == {"xlsx_path", "sheets", "source_artifacts"}
     assert results["xlsx_path"] == XLSX
-    assert results["sheets"] == SHEETS
+    assert results["sheets"] == ["口径"] + SHEETS
     assert results["source_artifacts"] == [f"artifacts/{RUN}/{RUN}_model_train_eval.json"]
     assert summary == {"sheets": 7, "xlsx_path": XLSX}
 
@@ -143,12 +143,12 @@ def test_table_contents(sandbox, envelope):
     final_report({}, RUN)
     path = sandbox / XLSX
     # 参数与特征:参数/值两列 + 特征清单
-    rows = _sheet_rows(path, 1)
+    rows = _sheet_rows(path, 2)
     assert rows[0] == {"A": "参数", "B": "值"}
     assert rows[1] == {"A": "num_leaves", "B": "4"}
     assert {"A": "特征清单"} in rows and {"A": "f_signal"} in rows and {"A": "f_noise"} in rows
     # 模型效果:模块1 effect_overall 单行表(A1 表头+行1 数据),模块2 逐月效果
-    rows = _sheet_rows(path, 2)
+    rows = _sheet_rows(path, 3)
     assert list(rows[0].values()) == list(res["effect_overall"].keys())
     assert rows[1]["A"] == "100" and float(rows[1]["D"]) == 0.5
     i = next(j for j, r in enumerate(rows) if r.get("A") == "逐月效果")
@@ -156,7 +156,7 @@ def test_table_contents(sandbox, envelope):
     assert [rows[i + 2 + j]["A"] for j in range(3)] == ["Total", "202511", "202512"]
     assert rows[i + 2]["B"] == "200" and rows[i + 3]["B"] == "100"
     # 模型稳定性:PSI 3 行表 + 三月度模块
-    rows = _sheet_rows(path, 3)
+    rows = _sheet_rows(path, 4)
     assert [r["A"] for r in rows[1:4]] == ["psi_train_test", "psi_train_oot", "psi_test_oot"]
     assert float(rows[1]["B"]) == 0.01
     i = next(j for j, r in enumerate(rows) if r.get("A") == "相邻月份PSI(上一月为base)")
@@ -166,11 +166,11 @@ def test_table_contents(sandbox, envelope):
     assert rows[j + 2] == {"A": "202512", "B": "202511", "C": "100", "D": "100", "E": "0.05"}
     assert {"A": "各月相对首月PSI(首月为base)"} in rows
     # 入模变量信息:纯表 rank 升序,null 透传
-    rows = _sheet_rows(path, 6)
+    rows = _sheet_rows(path, 7)
     assert rows[1]["A"] == "1" and rows[1]["B"] == "f_signal" and rows[1]["C"] == "120.5"
     assert rows[2]["B"] == "f_noise" and rows[2]["G"] == "null"
     # 分布统计:图数据块转置 2 行(仅 kde_x/kde_y,首列字段名,数据横排),不再展示直方图边界/计数
-    rows = _sheet_rows(path, 5)
+    rows = _sheet_rows(path, 6)
     i = next(j for j, r in enumerate(rows) if r.get("A") == "total分布图数据")
     assert rows[i + 1] == {"A": "kde_x", "B": "0", "C": "1", "D": "2"}
     assert rows[i + 2] == {"A": "kde_y", "B": "1", "C": "2", "D": "1"}
@@ -186,7 +186,7 @@ def test_table_contents(sandbox, envelope):
                    if nf.attrib["formatCode"] == "0.0")
         score_style = {str(i) for i, xf in enumerate(styles.find(NS + "cellXfs"))
                        if xf.attrib.get("numFmtId") == fid}
-        cells = {c.attrib["r"]: c for c in ET.fromstring(z.read("xl/worksheets/sheet5.xml")).iter(NS + "c")}
+        cells = {c.attrib["r"]: c for c in ET.fromstring(z.read("xl/worksheets/sheet6.xml")).iter(NS + "c")}
         assert cells["B2"].attrib.get("s") in score_style  # q_low 1 位
         assert cells["E2"].attrib.get("s") not in score_style  # skew 仍 4 位
         assert cells["B24"].attrib.get("s") in score_style  # total 块 kde_x(行 24)1 位
@@ -212,16 +212,16 @@ def test_oot_null(sandbox, envelope):
     results, summary = final_report({}, RUN)
     assert summary["sheets"] == 7
     path = sandbox / results["xlsx_path"]
-    assert _sheet_names(path) == SHEETS
+    assert _sheet_names(path) == ["口径"] + SHEETS
     assert _chart_count(path) == 6  # PSI + bad_rate + spread + 图1(total/train/test) + train/test 两纯kde折线图
-    eff = _sheet_rows(path, 2)
+    eff = _sheet_rows(path, 3)
     assert eff[1]["A"] == "60"
-    psi = _sheet_rows(path, 3)
+    psi = _sheet_rows(path, 4)
     assert psi[2]["B"] == "null" and psi[3]["B"] == "null"
-    bins = _sheet_rows(path, 4)
+    bins = _sheet_rows(path, 5)
     assert "oot" not in [r.get("A") for r in bins[1:]]
     assert [r["A"] for r in bins[1:]].count("train") == 3
-    dist = _sheet_rows(path, 5)
+    dist = _sheet_rows(path, 6)
     assert dist[3]["A"] == "oot" and all(dist[3][c] == "null" for c in "BCDEFGH")
     assert {"A": "oot分布图数据"} not in dist
     titles = [r["A"] for r in dist if "分布图数据" in str(r.get("A", ""))]
@@ -229,22 +229,27 @@ def test_oot_null(sandbox, envelope):
 
 
 def test_notes_sheet(sandbox, envelope):
-    """口径汇总 sheet:4 列(所属sheet/表头名/含义/备注),六表按原 sheet 顺序、各组末行=该 sheet 最后一个指标;
-    lift 多分位归并一行;数据 sheet 不再含口径表"""
+    """口径汇总 sheet 置首:4 列(表头名/含义/备注/所属sheet),六表按原 sheet 顺序、各组末行=该 sheet 最后一个指标;
+    lift 多分位归并一行;所属sheet 列逐行内部超链接;正文黑字不斜体;数据 sheet 不再含口径表"""
     envelope("model_train_eval", _results())
     final_report({}, RUN)
     path = sandbox / XLSX
-    rows = _sheet_rows(path, 7)
-    assert rows[0] == {"A": "所属sheet", "B": "表头名", "C": "含义", "D": "备注"}
+    rows = _sheet_rows(path, 1)
+    assert rows[0] == {"A": "表头名", "B": "含义", "C": "备注", "D": "所属sheet"}
     body = rows[1:]
-    assert all(set(r) <= {"A", "B", "C", "D"} and r.get("B") for r in body)  # 仅 4 列且表头名非空
+    assert all(set(r) <= {"A", "B", "C", "D"} and r.get("A") for r in body)  # 仅 4 列且表头名非空
     order = ["参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息"]
-    got = [r["A"] for r in body]
+    got = [r["D"] for r in body]
     assert got == sorted(got, key=order.index) and set(got) == set(order)  # 按原 sheet 顺序分组
     last_key = dict(zip(order, ["特征清单", "lift_5pct/lift_10pct/lift_20pct", "psi", "cum_sample_ratio", "kde_y", "iv_decay_rate"]))
     for name in order:
-        assert [r["B"] for r in body if r["A"] == name][-1] == last_key[name]
-    for idx in range(1, 7):
+        assert [r["A"] for r in body if r["D"] == name][-1] == last_key[name]
+    with zipfile.ZipFile(path) as z:
+        x = z.read("xl/worksheets/sheet1.xml").decode()
+        assert x.count("<hyperlink ") == len(body)  # 所属sheet 逐行内部超链接
+        assert "'参数与特征'!A1" in x and "'入模变量信息'!A1" in x  # 跳转目标=对应 sheet A1
+        assert b"<i/>" not in z.read("xl/styles.xml")  # 全书无斜体(口径正文黑字不斜体)
+    for idx in range(2, 8):
         assert all("表头名" not in r.values() for r in _sheet_rows(path, idx))
 
 

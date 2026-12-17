@@ -11,7 +11,8 @@
 # 口径表斜体深灰、含义/备注固定宽换行;lift 多分位归并一行;
 # bad_rate 数据条按群体独立刻度(逐月红/train蓝/test红/oot红);PSI 红白绿色阶中点绝对值 0.1;图表统一美化;
 # kde 分布图横轴标签旋转 45°、每 10 点显示 1 标签,图宽 1200 高 320(拉长防横轴挤压);
-# 样式三轮裁决(2026-12-17):口径表只解释 sheet 内实际展示的表头,分箱排序 lift 列不展示、口径行移除
+# 样式三轮裁决(2026-12-17):口径表只解释 sheet 内实际展示的表头,分箱排序 lift 列不展示、口径行移除;
+# 样式四轮裁决(2026-12-17):口径 sheet 置首,列序=表头名/含义/备注/所属sheet,所属sheet 列超链接跳转对应 sheet A1,正文黑字不斜体
 # 本步零 config 键(param_keys=[]);依赖 xlsxwriter,缺失 → tool_missing 信封(退出码 3,hint 给安装命令)
 import sys
 from pathlib import Path
@@ -22,7 +23,8 @@ from common.artifact import cli_main, print_status, read_latest, write_artifact
 
 STEP = "final_report"
 TOOL = "tools/final_report.py"
-SHEETS = ["参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息", "口径"]
+SHEETS = ["参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息"]  # 数据 sheet 注册表
+NOTE_SHEET = "口径"  # 口径汇总 sheet,置首(四轮裁决);信封 sheets=[NOTE_SHEET]+SHEETS
 SPLITS = ("train", "test", "oot")
 BIN_COLS = ["bin", "range", "total", "bad", "bad_rate", "cum_sample_ratio", "lift"]
 DIST_COLS = ["q_low", "q_high", "spread", "skew", "pile_ratio", "shape", "rank"]
@@ -37,11 +39,10 @@ FLOAT_FMT = "0.0000"  # float 显示 4 位小数,单元格值全精度不变
 SCORE_FMT = "0.0"  # 分数列(q_low/q_high/spread/kde_x)显示 1 位小数,单元格值全精度不变
 AXIS_PAD = 0.1  # bad_rate 折线图 y 轴:上界 min(全局最大+0.1,1),下界 max(全局最小-0.1,0)
 DIST_COLORS = {"total": "#FF0000", "train": "#00B050", "test": "#0070C0", "oot": "#FFC000"}  # 红绿蓝黄
-NOTE_HEADER = ["所属sheet", "表头名", "含义", "备注"]  # 口径 sheet 表头(二轮:六表汇总,增所属sheet列)
+NOTE_HEADER = ["表头名", "含义", "备注", "所属sheet"]  # 口径 sheet 表头(四轮:所属sheet 移末列并加超链接)
 # 显示样式常量(裁决 2026-12-17:纯显示层,不入 config)
 BORDER_COLOR = "#D9D9D9"  # 二维表淡灰所有框线
 HDR_BG = "#1F4E79"  # 数据表头深蓝底白字加粗
-NOTE_GRAY = "#595959"  # 口径表斜体深灰
 NOTE_WIDTHS = (45, 70)  # 口径 sheet 含义/备注列固定宽+自动换行
 BAR_COLORS = {"train": "#0070C0", "test": "#FF0000", "oot": "#FF0000"}  # 分箱排序 bad_rate 数据条按群体
 MONTH_BAR = "#FF0000"  # 逐月效果 bad_rate 数据条红
@@ -172,7 +173,7 @@ def _style_kde_chart(chart):
 
 
 def final_report(cfg, run_id):
-    """读 model_train_eval 信封,6 数据 sheet + 口径 sheet 固定顺序整合评估表与图,返回 (results, summary)"""
+    """读 model_train_eval 信封,口径 sheet 置首 + 6 数据 sheet 固定顺序整合评估表与图,返回 (results, summary)"""
     try:
         import xlsxwriter
     except ImportError as e:
@@ -188,17 +189,19 @@ def final_report(cfg, run_id):
     xlsx_path = Path("reports") / f"{run_id}_final_report.xlsx"
     xlsx_path.parent.mkdir(parents=True, exist_ok=True)
     wb = xlsxwriter.Workbook(str(xlsx_path))
-    # 格式族:全二维表居中+淡灰所有框线;数据表头深蓝白字加粗;口径表斜体深灰
+    # 格式族:全二维表居中+淡灰所有框线;数据表头深蓝白字加粗;口径正文黑字不斜体(四轮裁决)
     base = {"align": "center", "valign": "vcenter", "border": 1, "border_color": BORDER_COLOR}
-    note_base = {**base, "italic": True, "font_color": NOTE_GRAY}
     F = {"num": wb.add_format({**base, "num_format": FLOAT_FMT}),
          "score": wb.add_format({**base, "num_format": SCORE_FMT}),
          "txt": wb.add_format(base),
          "hdr": wb.add_format({**base, "bold": True, "font_color": "#FFFFFF", "bg_color": HDR_BG}),
          "title": wb.add_format({"bold": True, "border": 1, "border_color": BORDER_COLOR}),
-         "note": wb.add_format(note_base),
-         "note_wrap": wb.add_format({**note_base, "text_wrap": True})}
-    note_rows = []  # 口径行汇总:(所属sheet, 表头名, 含义, 备注),按数据 sheet 顺序
+         "note": wb.add_format(base),
+         "note_wrap": wb.add_format({**base, "text_wrap": True})}
+    note_rows = []  # 口径行汇总:(表头名, 含义, 备注, 所属sheet),按数据 sheet 顺序
+    # 口径 sheet 最先创建=tab 置首(内容待六数据 sheet 收集完后写入)
+    ws_note = wb.add_worksheet(NOTE_SHEET)
+    ws_note.hide_gridlines(2)
 
     # a. 参数与特征:chosen_params 参数/值两列表 + features 清单
     ws = wb.add_worksheet(SHEETS[0])
@@ -209,7 +212,7 @@ def final_report(cfg, run_id):
     for i, f in enumerate(res["features"], start=n + 3):
         ws.write(i, 0, f, F["txt"])
         widths[0] = max(widths.get(0, 0), _disp_len(f))
-    note_rows += [(SHEETS[0], *row) for row in NOTE_PARAMS]
+    note_rows += [(*row, SHEETS[0]) for row in NOTE_PARAMS]
     _apply_widths(ws, widths)
 
     # b. 模型效果:纯表两模块零计算纯抽取,无图
@@ -227,7 +230,7 @@ def final_report(cfg, run_id):
         _write_row(ws, i, [_cell(r[c]) for c in header], F["num"], F["txt"], widths)
     bc = header.index("bad_rate")
     ws.conditional_format(5, bc, 4 + len(monthly), bc, {"type": "data_bar", "bar_color": MONTH_BAR})
-    note_rows += [(SHEETS[1], *row) for row in _effect_notes(header)]
+    note_rows += [(*row, SHEETS[1]) for row in _effect_notes(header)]
     _apply_widths(ws, widths)
 
     # c. 模型稳定性:PSI 3 行表 + 柱状图 + 三月度明细表(五列 base/test/base_sample/test_sample/psi,带模块标题)
@@ -253,7 +256,7 @@ def final_report(cfg, run_id):
             ws.conditional_format(r + 2, 4, r + 1 + len(rows), 4, {"type": "3_color_scale", **PSI_SCALE})
         last = r + 1 + len(rows)
         r = last + 2
-    note_rows += [(SHEETS[2], *row) for row in NOTE_STABILITY]
+    note_rows += [(*row, SHEETS[2]) for row in NOTE_STABILITY]
     _apply_widths(ws, widths)
 
     # d. 分箱排序:bin_tables 三群体堆叠,oot 为 None 跳过该群体,附 bad_rate 折线图
@@ -284,7 +287,7 @@ def final_report(cfg, run_id):
     chart.set_y_axis({"min": max(min(rates) - AXIS_PAD, 0.0),
                       "max": min(max(rates) + AXIS_PAD, 1.0)})
     ws.insert_chart(0, len(BIN_COLS) + 2, chart)
-    note_rows += [(SHEETS[3], *row) for row in NOTE_BIN]
+    note_rows += [(*row, SHEETS[3]) for row in NOTE_BIN]
     _apply_widths(ws, widths)
 
     # e. 分布统计:distribution_stats 三群体表 + spread 柱状图;
@@ -345,7 +348,7 @@ def final_report(cfg, run_id):
     cmp_chart.set_title({"name": "/".join(avail) + " score分布"})
     _style_kde_chart(cmp_chart)
     ws.insert_chart(cmp_row, 0, cmp_chart)
-    note_rows += [(SHEETS[4], *row) for row in NOTE_DIST]
+    note_rows += [(*row, SHEETS[4]) for row in NOTE_DIST]
     _apply_widths(ws, widths)
 
     # f. 入模变量信息:feature_info 纯表(rank 升序),无图
@@ -354,28 +357,28 @@ def final_report(cfg, run_id):
     widths = {}
     info = res["feature_info"]
     _table(ws, INFO_COLS, [[_cell(d[c]) for c in INFO_COLS] for d in info], F, widths)
-    note_rows += [(SHEETS[5], *row) for row in NOTE_INFO]
+    note_rows += [(*row, SHEETS[5]) for row in NOTE_INFO]
     _apply_widths(ws, widths)
 
-    # g. 口径:六数据 sheet 口径表汇总(所属sheet/表头名/含义/备注),按原 sheet 顺序;斜体深灰,含义/备注固定宽换行
-    ws = wb.add_worksheet(SHEETS[6])
-    ws.hide_gridlines(2)
-    _write_row(ws, 0, NOTE_HEADER, F["hdr"], F["hdr"], {})
+    # g. 口径(sheet 已置首创建):六数据 sheet 口径表汇总(表头名/含义/备注/所属sheet),按原 sheet 顺序;
+    # 黑字不斜体,含义/备注固定宽换行;所属sheet 列内部超链接跳转对应 sheet A1
+    _write_row(ws_note, 0, NOTE_HEADER, F["hdr"], F["hdr"], {})
     for i, row in enumerate(note_rows, start=1):
-        for c, v in enumerate(row):
-            ws.write(i, c, v, F["note_wrap"] if c >= 2 else F["note"])
-        lines = max((_disp_len(row[2]) + NOTE_WIDTHS[0] - 1) // NOTE_WIDTHS[0],
-                    (_disp_len(row[3]) + NOTE_WIDTHS[1] - 1) // NOTE_WIDTHS[1], 1)
-        ws.set_row(i, 15 * lines)
-    ws.set_column(0, 0, 16)
-    ws.set_column(1, 1, 34)  # 表头名列:容纳 lift 归并行最长列名
-    ws.set_column(2, 2, NOTE_WIDTHS[0])
-    ws.set_column(3, 3, NOTE_WIDTHS[1])
+        for c, v in enumerate(row[:3]):
+            ws_note.write(i, c, v, F["note_wrap"] if c in (1, 2) else F["note"])
+        ws_note.write_url(i, 3, f"internal:'{row[3]}'!A1", F["note"], string=row[3])
+        lines = max((_disp_len(row[1]) + NOTE_WIDTHS[0] - 1) // NOTE_WIDTHS[0],
+                    (_disp_len(row[2]) + NOTE_WIDTHS[1] - 1) // NOTE_WIDTHS[1], 1)
+        ws_note.set_row(i, 15 * lines)
+    ws_note.set_column(0, 0, 34)  # 表头名列:容纳 lift 归并行最长列名
+    ws_note.set_column(1, 1, NOTE_WIDTHS[0])
+    ws_note.set_column(2, 2, NOTE_WIDTHS[1])
+    ws_note.set_column(3, 3, 16)
 
     wb.close()
-    results = {"xlsx_path": str(xlsx_path), "sheets": SHEETS,
+    results = {"xlsx_path": str(xlsx_path), "sheets": [NOTE_SHEET] + SHEETS,
                "source_artifacts": [f"artifacts/{run_id}/{run_id}_model_train_eval.json"]}
-    summary = {"sheets": len(SHEETS), "xlsx_path": str(xlsx_path)}
+    summary = {"sheets": len(SHEETS) + 1, "xlsx_path": str(xlsx_path)}
     return results, summary
 
 
