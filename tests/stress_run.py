@@ -57,7 +57,7 @@ def main():
     os.chdir(workdir)
     (Path("config") / "runs").mkdir(parents=True)
 
-    # LLM 桩:cust_no → test_id;终筛前置分析 prompt 分流返回 {text, suggested_drop} 建议桩,零真实网络
+    # LLM 桩:cust_no → test_id;清洗/初筛/终筛前置分析与 SHAP prompt 分流返回合法建议桩,零真实网络
     stub = json.dumps([{"file_key": fk, "column": "cust_no", "role": "test_id", "basis": "压测桩"}
                        for fk in ("synth_X1", "synth_X2", "synth_Y")], ensure_ascii=False)
 
@@ -67,8 +67,19 @@ def main():
             cv = env["results"]["clean_values"]
             return json.dumps({"text": "压测桩:清洗替换建议", "suggested_clean": [dict(r) for r in cv]},
                               ensure_ascii=False)
+        if "初筛阈值分析助手" in messages[-1]["content"]:
+            # 初筛建议桩:exclude 级阈值取敏感性候选中位,其余沿用 config,必过 validate_suggested_rules
+            env = _read_env(run_id, "analysis_fst_var_select")
+            cand = {s["stat"]: [c["threshold"] for c in s.get("candidates", [])]
+                    for s in env["results"]["sensitivity"]}
+            base = json.loads(Path(cfg_rel).read_text(encoding="utf-8"))["screen_rules"]
+            suggested = [dict(r, value=cand[r["stat"]][len(cand[r["stat"]]) // 2])
+                         if r["level"] == "exclude" and r["stat"] in cand else dict(r) for r in base]
+            return json.dumps({"text": "压测桩:初筛阈值建议", "suggested_rules": suggested}, ensure_ascii=False)
         if "指标终筛分析助手" in messages[-1]["content"]:
             return json.dumps({"text": "压测桩:终筛删除建议", "suggested_drop": []}, ensure_ascii=False)
+        if "SHAP 贡献漂移分析助手" in messages[-1]["content"]:
+            return "压测桩:SHAP 漂移调整建议(纯文本,无结构化校验)"
         return stub
 
     llm_client.call_llm = _llm_stub
