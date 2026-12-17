@@ -656,15 +656,16 @@ def run_events(run_id: str, request: Request, last_id: int = 0):
 
 #============== token 用量聚合(LLM 页签数据源) ===============
 
-# 固定序:4 大类(主图 X 轴)与节点推理 4 节点(明细图 X 轴,按工作流先后);键与 llm_client.record_token_usage 同源
+# 固定序:4 大类(主图 X 轴)与节点推理 5 节点(明细图 X 轴,按工作流先后);键与 llm_client.record_token_usage 同源
 _TOKEN_CATEGORIES = ("param_parse", "tools_call", "node_infer", "other")
-_TOKEN_NODES = ("column_role_infer", "fst_pre_analysis", "final_pre_analysis", "shap_contrib_analysis")
+_TOKEN_NODES = ("column_role_infer", "clean_pre_analysis", "fst_pre_analysis", "final_pre_analysis",
+                "shap_contrib_analysis")
 
 
 @app.get("/api/runs/{run_id}/tokens")
 def run_tokens(run_id: str):
     """run 级 token 用量聚合:事实源 workspace/{run_id}/token_usage.json(逐次真实 API 调用记录),
-    文件缺失视为零用量(mock_mode/未对话);返回总量+4 大类+节点推理 4 节点明细"""
+    文件缺失视为零用量(mock_mode/未对话);返回总量+4 大类+节点推理 5 节点明细"""
     _check_run_id(run_id)
     path = ROOT / "workspace" / run_id / "token_usage.json"
     records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []

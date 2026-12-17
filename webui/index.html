@@ -1115,6 +1115,7 @@ const STEP_CN = {
   stat_wide_complete: "统计量宽表补齐", final_var_select: "指标终筛", bayes_search: "贝叶斯寻参",
   shap_contrib_analysis: "SHAP贡献分析", hyperparam_choose: "超参挑选",
   model_train_eval: "正式建模评估", model_save: "模型保存", final_report: "最终报告",
+  analysis_pre_join_clean: "清洗前置分析",
   analysis_fst_var_select: "初筛前置分析",
   analysis_final_var_select: "终筛前置分析",
 };
@@ -1314,6 +1315,7 @@ function ccSubmit(card, label, onClick) {
 function renderConfirmCard(step, results, analysisError) {
   if (activeCard(step)) return; // 事件与 locate 补渲染去重
   if (step === "column_role_infer") renderRoleCard(results);
+  else if (step === "pre_join_clean") renderCleanCard(results, analysisError);
   else if (step === "fst_var_select") renderFstCard(results, analysisError);
   else if (step === "final_var_select") renderFinalCard(results, analysisError);
   else if (step === "hyperparam_choose") renderHyperCard(results);
@@ -1506,6 +1508,143 @@ function triggerAnalysis(step) {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ step }),
   }).catch(() => {});
+}
+
+/* 拼表前清洗:主表逐 feature 列(所属文件/指标/替换值/填充值,源自角色确认信封,永不重建)
+   + 搜索筛选 + 批量应用;参考区=指标统计表 + LLM 清洗建议块(【复制建议】预填替换值/填充值);
+   异步分析到达只刷参考区,卡已 disable(已确认)则跳过重建 */
+async function renderCleanCard(results, analysisError) {
+  const card = cardShell("pre_join_clean", "替换确认 " + stepLabel("pre_join_clean"));
+  const refBox = document.createElement("div"); // 参考区容器:异步分析到达时可重建
+  card.appendChild(refBox);
+  // 主表行源=角色确认信封 feature 列(col=映射后新列名);预填替换值取分析信封 clean_values
+  const st = await fetchSteps(store.runId);
+  const roleEnv = (st.steps.find((x) => x.step === "column_role_infer") || {}).envelope;
+  const feats = ((roleEnv || {}).results || {}).column_roles || [];
+  const prefill = {};
+  for (const r of results.clean_values || []) prefill[r.file_key + "|" + r.col] = r;
+  const bar = document.createElement("div");
+  bar.className = "cc-toolbar";
+  const search = inp("text", "");
+  search.placeholder = "搜索文件/指标";
+  const bulkVals = inp("text", "");
+  bulkVals.placeholder = "批量替换值(逗号分隔)";
+  const bulkFill = inp("text", "");
+  bulkFill.placeholder = "批量填充值(空=nan)";
+  const bulkBtn = document.createElement("button");
+  bulkBtn.textContent = "批量应用";
+  bar.append(search, bulkVals, bulkFill, bulkBtn);
+  card.appendChild(bar);
+  const tbody = ccTable(card, ["所属文件", "指标", "替换值(逗号分隔,空=不清洗)", "填充值(空=nan)"]);
+  const trs = [];
+  for (const r of feats.filter((x) => x.role === "feature")) {
+    const p = prefill[r.file_key + "|" + r.new_name] || { values: [], fill: null };
+    const tr = document.createElement("tr");
+    const tdF = document.createElement("td");
+    tdF.textContent = r.file_key;
+    const tdC = document.createElement("td");
+    tdC.textContent = r.new_name;
+    const valsInp = inp("text", (p.values || []).join(","));
+    const fillInp = inp("text", p.fill === null || p.fill === undefined ? "" : String(p.fill));
+    tr.append(tdF, tdC, tdOf(valsInp), tdOf(fillInp));
+    tbody.appendChild(tr);
+    trs.push({ tr, file_key: r.file_key, col: r.new_name, valsInp, fillInp, visible: true });
+  }
+  const applyFilter = () => {
+    const q = search.value.trim().toLowerCase();
+    for (const t of trs) {
+      t.visible = !q || [t.file_key, t.col].some((v) => String(v).toLowerCase().includes(q));
+      t.tr.style.display = t.visible ? "" : "none";
+    }
+  };
+  search.addEventListener("input", applyFilter);
+  bulkBtn.addEventListener("click", () => {
+    for (const t of trs) if (t.visible) {
+      t.valsInp.value = bulkVals.value;
+      t.fillInp.value = bulkFill.value;
+    }
+  });
+  /* 参考区:指标统计表(top_values/preset_hits 展平为文本) + LLM 清洗建议块 */
+  const renderRefs = (res) => {
+    refBox.textContent = "";
+    const rows = (res.feature_stats || []).map((r) => {
+      const out = { file_key: r.file_key, col: r.col, count: r.count, null_count: r.null_count,
+        top_values: (r.top_values || []).map((v) => v.value + "×" + v.count +
+          "(" + (v.ratio * 100).toFixed(2) + "%)").join(", ") };
+      for (const k of Object.keys(r)) if (/^P\d+$/.test(k)) out[k] = r[k];
+      out.preset_hits = (r.preset_hits || []).map((p) => p.col_pattern + ":" + p.count).join(", ");
+      return out;
+    });
+    if (rows.length) {
+      const det = document.createElement("details");
+      det.className = "cc-ref";
+      const sum = document.createElement("summary");
+      sum.textContent = "指标统计表(参考," + rows.length + " 行)";
+      det.appendChild(sum);
+      const wrap = document.createElement("div");
+      wrap.className = "cc-table-wrap";
+      const keys = Object.keys(rows[0]);
+      const floatSet = new Set(keys.filter((k) => rows.some((r) => typeof r[k] === "number" && !Number.isInteger(r[k]))));
+      wrap.appendChild(simpleTable(keys, rows.map((r) => Object.values(r)),
+        (i, v) => v === null || v === undefined ? "" :
+          (floatSet.has(keys[i]) && typeof v === "number" ? v.toFixed(6) : String(v))));
+      det.appendChild(wrap);
+      refBox.appendChild(det);
+    }
+    const advice = res.llm_advice;
+    if (advice && advice.text) {
+      const det = document.createElement("details");
+      det.className = "cc-ref";
+      det.open = true;
+      const sum = document.createElement("summary");
+      sum.textContent = "LLM 清洗建议(" + (advice.note || "仅参考建议，不构成决策") + ")";
+      det.appendChild(sum);
+      const txt = document.createElement("div");
+      txt.className = "cc-hint";
+      txt.style.whiteSpace = "pre-wrap";
+      txt.textContent = advice.text;
+      det.appendChild(txt);
+      const copyBtn = document.createElement("button");
+      copyBtn.textContent = "复制建议";
+      copyBtn.title = "预填建议替换值/填充值到主表,点【确认】才生效";
+      copyBtn.addEventListener("click", () => {
+        for (const s of advice.suggested_clean || []) {
+          const t = trs.find((x) => x.file_key === s.file_key && x.col === s.col);
+          if (!t) continue;
+          t.valsInp.value = (s.values || []).join(",");
+          t.fillInp.value = s.fill === null || s.fill === undefined ? "" : String(s.fill);
+        }
+      });
+      det.appendChild(copyBtn);
+      refBox.appendChild(det);
+    }
+  };
+  /* 异步分析状态更新:已确认跳过重建;成功 → 重建参考区;失败/无结果 → 状态区(不动主表) */
+  card._updateAnalysis = (res, error) => {
+    if (card.classList.contains("done")) return;
+    if (res && Object.keys(res).length) renderRefs(res);
+    else renderAnalysisState(refBox, "pre_join_clean", error, card);
+  };
+  if (results && Object.keys(results).length) renderRefs(results);
+  else {
+    renderAnalysisState(refBox, "pre_join_clean", analysisError || null, card);
+    if (!analysisError) triggerAnalysis("pre_join_clean"); // 初始无分析信封:触发异步前置分析
+  }
+  const parseVals = (s) => s.split(/[,，]/).map((x) => x.trim()).filter((x) => x !== "")
+    .map((x) => /^-?\d+(\.\d+)?$/.test(x) ? Number(x) : x);
+  ccSubmit(card, "确认", () => {
+    const clean_values = [];
+    for (const t of trs) {
+      const fillRaw = t.fillInp.value.trim();
+      if (fillRaw !== "" && !/^-?\d+(\.\d+)?$/.test(fillRaw)) {
+        addLine("填充值须为空(nan)或数值:" + t.file_key + "/" + t.col, "msg-error");
+        return;
+      }
+      clean_values.push({ file_key: t.file_key, col: t.col, values: parseVals(t.valsInp.value),
+        fill: fillRaw === "" ? null : Number(fillRaw) });
+    }
+    submitConfirm("pre_join_clean", { clean_values }, card);
+  });
 }
 
 /* 规则初筛:三张参考表(分位总览/阈值敏感性/方案对比) + screen_rules 编辑表(预填当前 config 值)
@@ -2235,7 +2374,8 @@ async function switchRun(runId) {
   const st = await (await fetch("/api/runs/" + runId + "/steps")).json();
   if (st.locate.state === "paused") {
     const s = st.steps.find((x) => x.step === st.locate.step);
-    const results = (st.locate.step === "fst_var_select" || st.locate.step === "final_var_select")
+    const results = (st.locate.step === "pre_join_clean" || st.locate.step === "fst_var_select"
+      || st.locate.step === "final_var_select")
       ? ((s || {}).analysis_envelope || {}).results : ((s || {}).envelope || {}).results;
     renderConfirmCard(st.locate.step, results || {}, (s || {}).analysis_error_envelope);
   } else if (st.locate.state === "pending") {
@@ -2381,11 +2521,11 @@ const STATE_META = {
   todo:           { label: "未执行",     fill: "#f5f5f5", stroke: "#bbbbbb" },
 };
 /* 节点状态仅由信封字段推导,与 locate_next 同口径。优先序:已完成/待确认→失败→断点→未执行;
-   两筛选步(fst_var_select/final_var_select)特例:决策门在执行前,
+   清洗/初筛/终筛(pre_join_clean/fst_var_select/final_var_select)特例:决策门在执行前,
    分析信封缺失→待分析,分析信封 user_confirmed=false→待确认;
    初筛完成=统计量宽表合并(stat_wide_merge)信封 results.waterfall(s.done) */
 function stepState(s, locate) {
-  if (s.step === "fst_var_select" || s.step === "final_var_select") {
+  if (s.step === "pre_join_clean" || s.step === "fst_var_select" || s.step === "final_var_select") {
     if (s.done) return "done";
     if (!s.analysis_envelope) return "await_analysis";
     if (!s.user_confirmed) return "paused";
@@ -2512,7 +2652,8 @@ function stepArtifacts(rid, s, files) {
   const out = [];
   const add = (p) => { if (files.has(p) && !out.includes(p)) out.push(p); };
   if (s.envelope) add("artifacts/" + rid + "/" + rid + "_" + s.step + ".json");
-  const preStep = (s.step === "fst_var_select" || s.step === "final_var_select") ? "analysis_" + s.step : s.step;
+  const preStep = (s.step === "pre_join_clean" || s.step === "fst_var_select" || s.step === "final_var_select")
+    ? "analysis_" + s.step : s.step;
   if (s.error_envelope) add("errors/" + rid + "/" + rid + "_" + preStep + ".json");
   if (preStep !== s.step && s.analysis_envelope)
     add("artifacts/" + rid + "/" + rid + "_" + preStep + ".json");
@@ -2554,19 +2695,22 @@ function stepDetailItem(rid, s, locate, files) {
     d.textContent = text;
     return d;
   };
-  if (s.step === "fst_var_select" || s.step === "final_var_select") {
+  if (s.step === "pre_join_clean" || s.step === "fst_var_select" || s.step === "final_var_select") {
     const isFst = s.step === "fst_var_select";
+    const gateName = { pre_join_clean: "清洗前置分析(analysis_pre_join_clean)",
+      fst_var_select: "初筛前置分析(analysis_fst_var_select)",
+      final_var_select: "终筛前置分析(analysis_final_var_select)" }[s.step];
     det.appendChild(note(isFst
-      ? "无自身信封:完成判定=统计量宽表合并(stat_wide_merge)信封 results.waterfall;决策门=初筛前置分析(analysis_fst_var_select)信封 user_confirmed"
-      : "决策门=终筛前置分析(analysis_final_var_select)信封 user_confirmed;自身信封(final_var_select)保留透传"));
+      ? "无自身信封:完成判定=统计量宽表合并(stat_wide_merge)信封 results.waterfall;决策门=" + gateName + "信封 user_confirmed"
+      : "决策门=" + gateName + "信封 user_confirmed;自身信封(" + s.step + ")保留透传"));
     if (s.analysis_envelope) {
-      det.appendChild(sub((isFst ? "初筛" : "终筛") + "前置分析(analysis_" + s.step + ")信封 · user_confirmed: " + s.user_confirmed));
+      det.appendChild(sub(gateName + "信封 · user_confirmed: " + s.user_confirmed));
       det.appendChild(envFields(s.analysis_envelope));
     } else {
       det.appendChild(note("分析信封缺失(待分析)"));
     }
     if (!isFst && s.envelope) {
-      det.appendChild(sub("自身信封(final_var_select)"));
+      det.appendChild(sub("自身信封(" + s.step + ")"));
       det.appendChild(envFields(s.envelope));
     }
   } else if (s.envelope) {
@@ -2697,6 +2841,8 @@ function buildCanvasSvg(st) {
   }
   /* 前置分析辅助节点(虚线框,非 WORKFLOW):虚线折线关联对应筛选步,无箭头 */
   const AUX = [
+    { step: "analysis_pre_join_clean", host: "pre_join_clean", x: 404, y: 124,
+      pts: [[479, 124], [479, 104]] },
     { step: "analysis_fst_var_select", host: "fst_var_select", x: 226, y: 124,
       pts: [[301, 184], [301, 224]] },
     { step: "analysis_final_var_select", host: "final_var_select", x: 782, y: 304,
@@ -2802,8 +2948,8 @@ async function renderCanvasView() {
 
 /* ---- LLM 页签:run 级 token 统计(事实源 GET /api/runs/{rid}/tokens;双堆叠柱状图) ---- */
 const TOKEN_CAT_LABELS = { param_parse: "入参解析", tools_call: "tools Call", node_infer: "节点推理", other: "其他" };
-const TOKEN_NODE_LABELS = { column_role_infer: "列角色推断", fst_pre_analysis: "初筛前置分析",
-  final_pre_analysis: "终筛前置分析", shap_contrib_analysis: "SHAP贡献分析" };
+const TOKEN_NODE_LABELS = { column_role_infer: "列角色推断", clean_pre_analysis: "清洗前置分析",
+  fst_pre_analysis: "初筛前置分析", final_pre_analysis: "终筛前置分析", shap_contrib_analysis: "SHAP贡献分析" };
 const TOKEN_COLORS = { prompt: "#1a66cc", completion: "#8db8e8" };
 /* 堆叠柱状图:prompt 下段/completion 上段,柱顶标总量;X 轴按传入顺序(调用方保证固定序) */
 function buildTokenBarSvg(items) {
@@ -2954,14 +3100,14 @@ async function renderLlmView() {
   body.appendChild(note1);
   const sec2 = document.createElement("div");
   sec2.className = "llm-section-title";
-  sec2.textContent = "节点推理明细(4 节点,按工作流先后)";
+  sec2.textContent = "节点推理明细(5 节点,按工作流先后)";
   body.appendChild(sec2);
   body.appendChild(buildTokenBarSvg(data.nodes.map(n => ({
     label: TOKEN_NODE_LABELS[n.node], prompt: n.prompt_tokens, completion: n.completion_tokens }))));
   const note2 = document.createElement("div");
   note2.className = "llm-note";
-  note2.textContent = "注:全流程耗 token 的工作流步骤:列角色推断(column_role_infer)、规则初筛(fst_var_select)前置分析、" +
-    "指标终筛(final_var_select)前置分析、SHAP贡献分析(shap_contrib_analysis);" +
+  note2.textContent = "注:全流程耗 token 的工作流步骤:列角色推断(column_role_infer)、拼表前清洗(pre_join_clean)前置分析、" +
+    "规则初筛(fst_var_select)前置分析、指标终筛(final_var_select)前置分析、SHAP贡献分析(shap_contrib_analysis);" +
     "另每条自然语言入参解析各计一次(归入「入参解析」类)。mock 模式零真实调用、零记录。";
   body.appendChild(note2);
   if (t.calls === 0) {

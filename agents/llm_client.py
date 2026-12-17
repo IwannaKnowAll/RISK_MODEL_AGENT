@@ -28,6 +28,7 @@ LLM_UNITS = ("main_agent", "preprocess", "analysis", "modeling", "param_parse") 
 
 _UNIT_BY_NODE = {  # node_infer 节点键 → 单位(与调用方 node 打标同源)
     "column_role_infer": "preprocess",
+    "clean_pre_analysis": "analysis",
     "fst_pre_analysis": "analysis",
     "final_pre_analysis": "analysis",
     "shap_contrib_analysis": "modeling",
