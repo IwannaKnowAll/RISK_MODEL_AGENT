@@ -87,10 +87,10 @@ def _read_error_envelope(run_id, step):
 
 
 def _err_step(loc):
-    """失败信封步名单源:初筛/终筛前置分析(analysis_pending 且步为两筛选步)
+    """失败信封步名单源:清洗/初筛/终筛前置分析(analysis_pending 且步为三门控步)
     用 analysis_{step},其余用步骤本名(final_report 虽属分析 Agent 仍用本名)"""
     cur = loc.get("step")
-    if loc.get("analysis_pending") and cur in ("fst_var_select", "final_var_select"):
+    if loc.get("analysis_pending") and cur in ("pre_join_clean", "fst_var_select", "final_var_select"):
         return f"analysis_{cur}"
     return cur
 
@@ -138,8 +138,8 @@ def list_runs():
 def run_steps(run_id: str):
     """单 run 步骤级信封浏览:注册表序 19 步,信封全字段透传;
     规则初筛(fst_var_select)特例:完成判定=stat_wide_merge 信封 results.waterfall;
-    初筛/终筛决策门=analysis_{step} 信封 user_confirmed(与 locate_next 同口径),
-    终筛自身信封(final_var_select)保留透传"""
+    清洗/初筛/终筛决策门=analysis_{step} 信封 user_confirmed(与 locate_next 同口径),
+    清洗/终筛自身信封保留透传"""
     _check_run_id(run_id)
     steps = []
     for s in WORKFLOW:
@@ -154,8 +154,8 @@ def run_steps(run_id: str):
             "error_envelope": _read_error_envelope(run_id, step),
             "param_template": PARAM_TEMPLATES.get(step),
         }
-        if step in ("fst_var_select", "final_var_select"):
-            # 门控在分析信封(初筛无自身信封,waterfall 在 stat_wide_merge;终筛自身信封保留)
+        if step in ("pre_join_clean", "fst_var_select", "final_var_select"):
+            # 门控在分析信封(初筛无自身信封,waterfall 在 stat_wide_merge;清洗/终筛自身信封保留)
             aenv = _read_envelope(run_id, f"analysis_{step}")
             item["analysis_envelope"] = aenv
             item["error_envelope"] = _read_error_envelope(run_id, f"analysis_{step}")
@@ -318,10 +318,10 @@ def _emit_step_event(sess, e):
 
 
 def _emit_state(sess, state):
-    """终态 state 事件;两筛选步 analysis_pending 时附分析失败信封并自动触发异步前置分析"""
+    """终态 state 事件;清洗/初筛/终筛 analysis_pending 时附分析失败信封并自动触发异步前置分析"""
     step = state.get("step")
     evt = {"type": "state", **state, "label": step_label(step) if step else None}
-    pending = state.get("analysis_pending") and step in ("fst_var_select", "final_var_select")
+    pending = state.get("analysis_pending") and step in ("pre_join_clean", "fst_var_select", "final_var_select")
     if pending:
         evt["analysis_error"] = _read_error_envelope(sess.run_id, f"analysis_{step}")
     sess.events.emit(evt)
@@ -832,6 +832,43 @@ def _confirm_column_role_infer(run_id, decisions, cfg):
     _write_envelope(run_id, "column_role_infer", env)
 
 
+def _confirm_pre_join_clean(run_id, decisions, cfg):
+    """拼表前清洗(pre_join_clean)门前置特例:decisions.clean_values 逐行 {file_key,col,values,fill},
+    须不重复且恰覆盖全部 feature 列(以 column_role_infer 确认信封为准,col=映射后新列名);
+    values 为数值/字符串列表(空=不清洗),fill 为 null 或数值;
+    写回 analysis_pre_join_clean 信封 user_confirmed=true,config data.clean_rules 整体替换"""
+    rows = decisions.get("clean_values")
+    if not isinstance(rows, list):
+        _bad_param("clean_values 须为列表")
+    renv = _read_envelope(run_id, "column_role_infer")
+    feats = {(r["file_key"], r["new_name"]) for r in renv["results"]["column_roles"] if r["role"] == "feature"}
+    keys = []
+    for r in rows:
+        if not isinstance(r, dict) or not {"file_key", "col", "values", "fill"} <= set(r):
+            _bad_param("clean_values 行须为含 file_key/col/values/fill 四键的对象")
+        keys.append((r["file_key"], r["col"]))
+        if not isinstance(r["values"], list) or any(
+                isinstance(v, bool) or not isinstance(v, (int, float, str)) for v in r["values"]):
+            _bad_param("values 须为数值或字符串列表")
+        fill = r["fill"]
+        if fill is not None and (isinstance(fill, bool) or not isinstance(fill, (int, float))):
+            _bad_param("fill 须为 null 或数值")
+    if len(keys) != len(set(keys)) or set(keys) != feats:
+        _bad_param("clean_values 须不重复且恰覆盖全部 feature 列")
+    # 分析锁内读-改-写:与异步分析写回互斥;信封缺失建最小合法信封(确认不依赖分析返回)
+    with analysis_lock(run_id):
+        env = _read_envelope(run_id, "analysis_pre_join_clean")
+        if env is None:
+            env = {"run_id": run_id, "step": "pre_join_clean", "tool": "server.py",
+                   "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+                   "params": {}, "status": "success",
+                   "results": {"user_confirmed": True}, "summary": {}}
+        else:
+            env["results"]["user_confirmed"] = True
+        _write_envelope(run_id, "analysis_pre_join_clean", env)
+    cfg["data"]["clean_rules"] = rows
+
+
 def _confirm_fst_var_select(run_id, decisions, cfg):
     """规则初筛(fst_var_select)门前置特例:写回 analysis_fst_var_select 信封 user_confirmed=true,
     config screen_rules 整体替换为 decisions.screen_rules"""
@@ -911,6 +948,7 @@ def _confirm_hyperparam_choose(run_id, decisions, cfg):
 
 _CONFIRM_HANDLERS = {
     "column_role_infer": _confirm_column_role_infer,
+    "pre_join_clean": _confirm_pre_join_clean,
     "fst_var_select": _confirm_fst_var_select,
     "final_var_select": _confirm_final_var_select,
     "hyperparam_choose": _confirm_hyperparam_choose,
@@ -1011,12 +1049,12 @@ def retry(run_id: str):
 
 @app.post("/api/runs/{run_id}/analysis")
 def trigger_analysis(run_id: str, step: str = Body(..., embed=True)):
-    """异步辅助前置分析入口(重新分析):仅限两筛选步且 locate=paused+analysis_pending
+    """异步辅助前置分析入口(重新分析):仅限清洗/初筛/终筛且 locate=paused+analysis_pending
     (分析信封缺失);分析进行中或分析信封已存在(含已确认,无 analysis_pending)返 409"""
     _check_run_id(run_id)
     _load_run_config(run_id)
-    if step not in ("fst_var_select", "final_var_select"):
-        _bad_param("step 仅支持 fst_var_select/final_var_select")
+    if step not in ("pre_join_clean", "fst_var_select", "final_var_select"):
+        _bad_param("step 仅支持 pre_join_clean/fst_var_select/final_var_select")
     loc = locate_next(run_id)
     if not (loc["state"] == "paused" and loc.get("step") == step and loc.get("analysis_pending")):
         raise HTTPException(status_code=409,
@@ -1030,14 +1068,16 @@ def trigger_analysis(run_id: str, step: str = Body(..., embed=True)):
 #============== 对话回退(T6,步骤断点级;信封即事实源,scheduler 凭 locate_next 自然重定位) ===============
 
 def _rollback_plan(run_id, step):
-    """作废范围:目标步及下游 artifacts+errors 信封;目标≤初筛/终筛时对应 analysis 信封联删;
+    """作废范围:目标步及下游 artifacts+errors 信封;目标≤清洗/初筛/终筛时对应 analysis 信封联删;
     目标=初筛时 stat_wide_merge 信封本体保留、仅删 results.waterfall 键(完成判定键)。
     csv 派生列与数据文件不清理(重跑时工具覆写)"""
     i = _STEP_ORDER.index(step)
+    clean_i = _STEP_ORDER.index("pre_join_clean")
     fst_i = _STEP_ORDER.index("fst_var_select")
     final_i = _STEP_ORDER.index("final_var_select")
     will_delete, will_modify = [], []
-    targets = (_STEP_ORDER[i:] + (["analysis_fst_var_select"] if i <= fst_i else [])
+    targets = (_STEP_ORDER[i:] + (["analysis_pre_join_clean"] if i <= clean_i else [])
+               + (["analysis_fst_var_select"] if i <= fst_i else [])
                + (["analysis_final_var_select"] if i <= final_i else []))
     for s in targets:
         for d in ("artifacts", "errors"):

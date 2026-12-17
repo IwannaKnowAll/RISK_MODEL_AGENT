@@ -2,7 +2,7 @@
 # tests/test_l2_workflow.py — L2 流程集成测试(AGENTS.md 8.1):全链路 Mock 闭环端到端
 # 1000 行合成数据(固定 seed,6 个月份,split_col 可切 base_data/test_data),
 # 执行 WORKFLOW 全部步骤:断言 artifact 全生成(命名注册表)、信封 schema 合法、特征数单调不增、
-# 四决策点(含初筛/终筛前置分析门控)paused→模拟确认→推进,最终 done。测试只用合成数据(8.2),全落 pytest 临时沙箱
+# 五决策点(含清洗/初筛/终筛前置分析门控)paused→模拟确认→推进,最终 done。测试只用合成数据(8.2),全落 pytest 临时沙箱
 import json
 from pathlib import Path
 
@@ -48,15 +48,6 @@ _CLEAN_RULES = (
 )
 
 
-def _preset_clean_analysis():
-    """预置已确认清洗前置分析信封(清洗执行门控);T3 起改走真实清洗前置分析流程"""
-    env = {"run_id": RUN, "step": "pre_join_clean", "tool": "tests/manual",
-           "timestamp": "2026-01-01T00:00:00+08:00", "params": {}, "status": "success",
-           "results": {"user_confirmed": True}, "summary": {}}
-    p = Path("artifacts") / RUN / f"{RUN}_analysis_pre_join_clean.json"
-    p.write_text(json.dumps(env, ensure_ascii=False), encoding="utf-8")
-
-
 def _drive(**kw):
     """单步推进驱动:逐次放行执行一步,直至非 await_dispatch 终态(paused/done/stopped/need_params)"""
     while True:
@@ -73,7 +64,7 @@ def _run_analysis(step):
 
 
 def test_l2_mock_end_to_end(sandbox):
-    """全链路 Mock 闭环:data_peek 逐文件 → 四决策点确认 → done,18 步骤信封 + 3 分析文件 + 模型文件"""
+    """全链路 Mock 闭环:data_peek 逐文件 → 五决策点确认 → done,18 步骤信封 + 3 分析文件 + 模型文件"""
     # 起 run:default_config 全量复制 + mock_mode 开关 + 合成数据登记
     from tools.mocks.gen_synth_data import generate
     paths = generate()
@@ -104,9 +95,23 @@ def test_l2_mock_end_to_end(sandbox):
     # 模拟确认:角色卡写回 + run 级 config 登记映射与连接键
     _confirm("column_role_infer", phase="confirmed")
     _update_cfg(column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
-                x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[],
-                clean_rules=_CLEAN_RULES)
-    _preset_clean_analysis()
+                x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
+
+    # 推进至拼表前清洗(pre_join_clean)前置分析决策暂停:指标统计 + 预填替换值 + mock 确定性 LLM 建议
+    r = _drive()
+    assert r["state"] == "paused" and r["step"] == "pre_join_clean" and r["analysis_pending"] is True
+    _run_analysis("pre_join_clean")  # 分析异步辅助:先产分析信封,再推进取决策暂停
+    r = _drive()
+    assert r["state"] == "paused" and r["step"] == "pre_join_clean"
+    assert r["results"]["user_confirmed"] is False
+    assert len(r["results"]["feature_stats"]) == 12
+    cv = r["results"]["clean_values"]
+    assert {(x["file_key"], x["col"]) for x in cv} == {(x["file_key"], x["col"]) for x in _CLEAN_RULES}
+    advice = r["results"]["llm_advice"]
+    assert advice["note"] == "仅参考建议，不构成决策" and advice["suggested_clean"] == cv
+    # 模拟确认:清洗确认卡写回 + config 登记指标级清洗规则
+    _confirm("analysis_pre_join_clean")
+    _update_cfg(clean_rules=_CLEAN_RULES)
 
     # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产分位总览/阈值敏感性/方案对比三表
     r = _drive()
