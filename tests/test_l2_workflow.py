@@ -39,6 +39,24 @@ def _update_cfg(**data_updates):
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+# 指标级清洗规则:对应 gen_synth_data 特殊值注入(f0 列 -999/-1111,score 列 0),noise 列不清洗
+_CLEAN_RULES = (
+    [{"file_key": "synth_X1", "col": f"f0_{i:02d}", "values": [-999, -1111], "fill": None} for i in range(1, 5)]
+    + [{"file_key": "synth_X1", "col": c, "values": [0], "fill": None} for c in ("score_01", "score_02")]
+    + [{"file_key": "synth_X2", "col": c, "values": [0], "fill": None} for c in ("score_03", "score_04")]
+    + [{"file_key": "synth_X2", "col": f"noise_{i:02d}", "values": [], "fill": None} for i in range(1, 5)]
+)
+
+
+def _preset_clean_analysis():
+    """预置已确认清洗前置分析信封(清洗执行门控);T3 起改走真实清洗前置分析流程"""
+    env = {"run_id": RUN, "step": "pre_join_clean", "tool": "tests/manual",
+           "timestamp": "2026-01-01T00:00:00+08:00", "params": {}, "status": "success",
+           "results": {"user_confirmed": True}, "summary": {}}
+    p = Path("artifacts") / RUN / f"{RUN}_analysis_pre_join_clean.json"
+    p.write_text(json.dumps(env, ensure_ascii=False), encoding="utf-8")
+
+
 def _drive(**kw):
     """单步推进驱动:逐次放行执行一步,直至非 await_dispatch 终态(paused/done/stopped/need_params)"""
     while True:
@@ -55,7 +73,7 @@ def _run_analysis(step):
 
 
 def test_l2_mock_end_to_end(sandbox):
-    """全链路 Mock 闭环:data_peek 逐文件 → 四决策点确认 → done,18 步骤信封 + 2 分析文件 + 模型文件"""
+    """全链路 Mock 闭环:data_peek 逐文件 → 四决策点确认 → done,18 步骤信封 + 3 分析文件 + 模型文件"""
     # 起 run:default_config 全量复制 + mock_mode 开关 + 合成数据登记
     from tools.mocks.gen_synth_data import generate
     paths = generate()
@@ -86,7 +104,9 @@ def test_l2_mock_end_to_end(sandbox):
     # 模拟确认:角色卡写回 + run 级 config 登记映射与连接键
     _confirm("column_role_infer", phase="confirmed")
     _update_cfg(column_mapping={fk: {"cust_no": "test_id"} for fk in ("synth_X1", "synth_X2", "synth_Y")},
-                x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[])
+                x_join_x_keys=["test_id"], y_join_x_keys=["test_id"], id_cols=["test_id"], ds_cols=[],
+                clean_rules=_CLEAN_RULES)
+    _preset_clean_analysis()
 
     # 推进至规则初筛(fst_var_select)前置分析决策暂停:分析 Agent 产分位总览/阈值敏感性/方案对比三表
     r = _drive()
@@ -140,12 +160,12 @@ def test_l2_mock_end_to_end(sandbox):
     r = _drive()
     assert r["state"] == "done"
 
-    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加初筛/终筛前置分析文件 = 20)
+    # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加清洗/初筛/终筛前置分析文件 = 21)
     files = sorted(Path("artifacts", RUN).glob(f"{RUN}_*.json"))
-    assert len(files) == 20
+    assert len(files) == 21
     assert {f.stem.removeprefix(f"{RUN}_") for f in files} == (
         {s["step"] for s in WORKFLOW} - {"fst_var_select"}
-        | {"analysis_fst_var_select", "analysis_final_var_select"})
+        | {"analysis_pre_join_clean", "analysis_fst_var_select", "analysis_final_var_select"})
 
     # 断言 2:信封 schema 合法(协议 5.2 字段齐全,run_id/step 与文件名一致,全 success;分析文件名带 analysis_ 前缀,step 仍为步骤英文名)
     for f in files:

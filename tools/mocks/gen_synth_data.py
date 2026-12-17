@@ -2,7 +2,7 @@
 # tools/mocks/gen_synth_data.py — 合成数据生成器(仅供 mock 闭环与 L2 测试,不入 WORKFLOW)
 # 默认 1000 行、seed 42、6 个月(202510-202603),split_col=202601 可切 base_data/test_data
 # 产出:X 两 csv + Y csv + 指标字典 csv;关联键 cust_no,标签 label,月份 month
-# 特殊值注入与 default_config clean_rules 对应:f0 列 -999/-1111,score 列 0
+# 特殊值注入与 default_config clean_presets 对应:f0 列 -999/-1111,score 列 0
 import argparse
 import json
 from pathlib import Path

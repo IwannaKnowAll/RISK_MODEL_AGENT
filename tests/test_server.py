@@ -326,6 +326,8 @@ def test_confirm_mapping_feeds_clean(client, tmp_path, stub_advance):
     assert resp.status_code == 200
     _wait_bg(rid)
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    # 预置已确认清洗前置分析信封(清洗执行门控;T4 起由确认卡写回)
+    _mk_env(tmp_path, rid, "analysis_pre_join_clean", {"user_confirmed": True})
     clean(cfg, rid)
     header = pd.read_csv(tmp_path / "data" / f"{rid}_X_Cleanedu_x.csv", nrows=0).columns.tolist()
     assert "TEST_ID_COL" in header, "清洗 csv 未改名:confirm 写回 column_mapping 格式与 data_clean 期望不符"
