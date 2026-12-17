@@ -229,11 +229,11 @@ def test_oot_null(sandbox, envelope):
 
 
 def test_note_after_last_data_row(sandbox, envelope):
-    """每 sheet 全部数据之后写 3 列口径表(表头名/含义/备注,1 指标 1 行),末行=该 sheet 最后一个指标"""
+    """每 sheet 全部数据之后写 3 列口径表(表头名/含义/备注,1 指标 1 行;lift 多分位归并一行),末行=该 sheet 最后一个指标"""
     envelope("model_train_eval", _results())
     final_report({}, RUN)
     path = sandbox / XLSX
-    last_key = ["特征清单", "lift_20pct", "psi", "lift", "kde_y", "iv_decay_rate"]
+    last_key = ["特征清单", "lift_5pct/lift_10pct/lift_20pct", "psi", "lift", "kde_y", "iv_decay_rate"]
     for idx in range(1, 7):
         rows = _sheet_rows(path, idx)
         i = next(j for j, r in enumerate(rows) if r.get("A") == "表头名")
