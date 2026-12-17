@@ -113,11 +113,11 @@ def final_report_mock(p):
         read_latest(run_id, "model_train_eval")
     except BusinessError as e:
         return _upstream_error(p, "final_report", e)
-    from tools.final_report import SHEETS  # sheet 清单单一事实源,避免与真实实现漂移
+    from tools.final_report import NOTE_SHEET, SHEETS  # sheet 清单单一事实源,避免与真实实现漂移
     xlsx_path = f"reports/{run_id}_final_report.xlsx"
-    results = {"xlsx_path": xlsx_path, "sheets": SHEETS,
+    results = {"xlsx_path": xlsx_path, "sheets": [NOTE_SHEET] + SHEETS,
                "source_artifacts": [f"artifacts/{run_id}/{run_id}_model_train_eval.json"]}
-    summary = {"sheets": len(SHEETS), "xlsx_path": xlsx_path}
+    summary = {"sheets": len(SHEETS) + 1, "xlsx_path": xlsx_path}
     out = write_artifact(run_id, "final_report", TOOL, params=p, status="success",
                          results=results, summary=summary)
     return _line(out, "success", summary)
