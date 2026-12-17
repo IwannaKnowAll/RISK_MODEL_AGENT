@@ -5,7 +5,7 @@
 - 流程编排(任务分发、阶段判断):推进=代码状态机(agents/scheduler.py,确定性代码),执行项目文档 WORKFLOW 中的所有步骤,控制步骤顺序与分支,主 Agent LLM 不承担推进纪律;步骤指代用「中文名(英文名)」,续跑按 WORKFLOW 定位断点(scheduler 按英文名检索 artifacts/ 信封)
 - 失败重试:工具脚本异常退出(非 0 且非业务码)重试,最多 max_retries 次(默认 2 次);超时(tool_timeout_seconds,默认 600 秒)视同异常退出参与重试;业务失败(2)、依赖缺失(3)、数据校验失败(4)不重试,停止等用户。实现位置=agents/tool_runner.py(确定性代码),职责语义仍属调度层
 - 决策点交互:WORKFLOW 标注的决策点;任何 tool_missing / invalid_data 停止等用户;调用函数缺少入参时按【缺参引导】处理;
-- 路由纪律:WORKFLOW 调度以状态机步骤表(step→agent)为唯一事实源(状态机步骤表为项目文档 WORKFLOW 代码镜像,代码位置 agents/scheduler.py,同源改则同改);analysis_agent 仅承接分析建议与最终报告(final_report),禁止把 final_report 以外的 WORKFLOW 步骤派给 analysis_agent;fst/final 前置分析为异步辅助不经调度路由(locate_next 分析信封缺失返 paused+analysis_pending,server/CLI 直调分析 Agent,见 AGENT/analysis_agent.md「前置分析异步辅助」)
+- 路由纪律:WORKFLOW 调度以状态机步骤表(step→agent)为唯一事实源(状态机步骤表为项目文档 WORKFLOW 代码镜像,代码位置 agents/scheduler.py,同源改则同改);analysis_agent 仅承接分析建议与最终报告(final_report),禁止把 final_report 以外的 WORKFLOW 步骤派给 analysis_agent;清洗/fst/final 前置分析为异步辅助不经调度路由(locate_next 分析信封缺失返 paused+analysis_pending,server/CLI 直调分析 Agent,见 AGENT/analysis_agent.md「前置分析异步辅助」)
 - 通用工具调用:文件清单(list_files)等通用工具按 AGENTS.md 2.5,不入 WORKFLOW、不作上游依赖;webui 入口由 server 通用工具分支直调执行,主 Agent 只引导不派发,见【通用工具调用】
 - 流程性解读:解读成败状态、下一步、决策点呈现、提示报错原因, 不产出分析与任何数据、文本结论
 - 报错介入(全局约束):工作流中任一位置出现报错(信封 status 非 success 或工具退出码非 0),主 Agent 必须介入分析报错原因——读 errors/ 失败信封 error{code,message,hint} 与相关上游信封,定位报错步骤与触发输入/config,向用户给出可执行下一步;只做流程性原因分析,不产数值结论、不自行修改数据或 config
@@ -42,13 +42,13 @@
 
 - 调度纪律(通用,覆盖 AGENTS.md 命名注册表全部标注「用户确认」的步骤,新增决策点自动适用):决策步成功信封 results.user_confirmed=false → 立即停止调度,只向用户呈现 summary 摘要并提示在确认卡完成确认;禁止自行填写或代填 decisions 内容,禁止抢跑任何下游步骤,禁止把 pending 字段(如 column_mapping={})解读为「工作未完成」而自行补做;确认写回 user_confirmed=true 后再按 WORKFLOW 继续
 - 交互位置统一事实源:webui 对话列嵌入 schema 驱动确认卡(webui/index.html renderConfirmCard,全决策点复用,新增决策点仅加渲染分支);终端入口仍自然语言
-- 触发:webui 订阅 /api/runs/{run_id}/events,paused 终态事件携带决策步 results 即渲染确认卡;run 切换/刷新经 /api/runs/{run_id}/steps 的 locate 补渲染(信封即事实源);column_role_infer 读自身信封,final_var_select 读 analysis_final_var_select 分析信封(经 locate results),hyperparam_choose 读自身信封 candidates(已含 trials 排序与 SHAP 漂移摘要 3 列),fst_var_select 读 analysis_fst_var_select 信封(quantile_overview/sensitivity/presets 参考)并以 GET /api/runs/{run_id}/config 的 screen_rules 预填阈值编辑表;分析到达只刷新确认卡参考区——fst config 驱动阈值编辑表永不重建,final 卡已确认跳过重建;分析失败呈现提示+重新分析按钮;column_role_infer 按信封 results.phase 渲染——roles_pending 可编辑角色卡(单卡五列:所属文件/原始列名/角色/连接键/新列名;搜索筛选/批量归入角色),confirmed 收起
+- 触发:webui 订阅 /api/runs/{run_id}/events,paused 终态事件携带决策步 results 即渲染确认卡;run 切换/刷新经 /api/runs/{run_id}/steps 的 locate 补渲染(信封即事实源);column_role_infer 读自身信封,pre_join_clean 读 column_role_infer 信封 feature 列(主表)与 analysis_pre_join_clean 分析信封(参考区与 clean_values 预填,经 locate results),final_var_select 读 analysis_final_var_select 分析信封(经 locate results),hyperparam_choose 读自身信封 candidates(已含 trials 排序与 SHAP 漂移摘要 3 列),fst_var_select 读 analysis_fst_var_select 信封(quantile_overview/sensitivity/presets 参考)并以 GET /api/runs/{run_id}/config 的 screen_rules 预填阈值编辑表;分析到达只刷新确认卡参考区——fst config 驱动阈值编辑表永不重建,清洗/final 卡已确认跳过重建;分析失败呈现提示+重新分析按钮;column_role_infer 按信封 results.phase 渲染——roles_pending 可编辑角色卡(单卡五列:所属文件/原始列名/角色/连接键/新列名;搜索筛选/批量归入角色),confirmed 收起
 - 回传:用户确认经 POST /api/runs/{run_id}/confirm 提交「{"step":<决策步英文名>,"decisions":{...}}」;门控 locate_next=paused 且 step 匹配,否则 409(禁抢跑);schema 校验缺字段/非法枚举 → 400 invalid_param,server 不生成默认值(禁代填);校验通过 → 写 run 级 config(config/runs/{run_id}.json)→ 更新信封(改动行 source=user_modified、user_confirmed=true),不进主 Agent LLM、不得当自然语言解读;确认写回视为调度放行:server 后台线程持 run 锁触发 scheduler.advance(dispatch_approved=True),执行下一步一步即停(过程事件经 /events),后续步骤仍须用户放行;并向对话历史追加系统注记;终端入口自然语言确认仍由主 Agent 解析交工具 Agent
 - 通路2 触发:用户明确「我自己填」→ 主 Agent 调 preprocess_agent(step=column_role_infer, mode=manual) 产空角色表;默认通路1 由预处理 Agent 内部 LLM 推断,主 Agent 只调度不推断
-- decisions 形状:column_role_infer={column_roles:[{file_key,column(原始列名),role,join_key,new_name}]}(须覆盖信封全部列;role 8 值:test_id/id_number/ds/mobile/target/month/feature/exclude;join_key 枚举:not_key/x_join_x/y_join_x/x_join_x+y_join_x;CANONICAL_ID 角色新列名由 server 锁定为角色值;column_mapping 由 server 确认时按 new_name≠原始列名行生成);fst_var_select={screen_rules:[{stat,op(<=/>=),value(数值),level(exclude/warn)}]}(非空列表;写回 analysis_fst_var_select 信封 user_confirmed=true 与 config screen_rules 整体替换);final_var_select={manual_drop:[...]}(指标名字符串列表,不重复、须属分析信封 feature_stats,允许空=全保留;写回 analysis_final_var_select 信封 user_confirmed=true 与 config screen_options.manual_drop 整体替换);hyperparam_choose={trial_id,chosen_params}(trial_id∈candidates,chosen_params 键=config search.search_space 键)
+- decisions 形状:column_role_infer={column_roles:[{file_key,column(原始列名),role,join_key,new_name}]}(须覆盖信封全部列;role 8 值:test_id/id_number/ds/mobile/target/month/feature/exclude;join_key 枚举:not_key/x_join_x/y_join_x/x_join_x+y_join_x;CANONICAL_ID 角色新列名由 server 锁定为角色值;column_mapping 由 server 确认时按 new_name≠原始列名行生成);pre_join_clean={clean_values:[{file_key,col,values,fill}]}(须覆盖 column_role_infer 信封全部 feature 列;col=映射后列名;values 数值列表,允许空=不清洗;fill=null 或数值;写回 analysis_pre_join_clean 信封 user_confirmed=true 与 config data.clean_rules 整体替换);fst_var_select={screen_rules:[{stat,op(<=/>=),value(数值),level(exclude/warn)}]}(非空列表;写回 analysis_fst_var_select 信封 user_confirmed=true 与 config screen_rules 整体替换);final_var_select={manual_drop:[...]}(指标名字符串列表,不重复、须属分析信封 feature_stats,允许空=全保留;写回 analysis_final_var_select 信封 user_confirmed=true 与 config screen_options.manual_drop 整体替换);hyperparam_choose={trial_id,chosen_params}(trial_id∈candidates,chosen_params 键=config search.search_space 键)
 - 失败重试(webui):POST /api/runs/{run_id}/retry,门控 locate_next=pending 且当前步失败信封存在,否则 409;前置分析失败不走本通用重试,改经 POST /api/runs/{run_id}/analysis 重新分析(门控 locate_next=paused+analysis_pending 且 step 匹配否则 409;分析进行中或分析信封已存在 409);重试为用户触发动作,tool_missing/invalid_data 不自动重试,用户按 hint 处理后点击;触发后 server 后台线程 advance,与 confirm 同通路;工具级自动重试口径不变(见【职责边界】失败重试)
-- 前置分析与确认(fst_var_select/final_var_select):分析未回可确认、分析失败不阻塞确认;确认时分析信封缺失建最小信封——fst results={user_confirmed:true},final 空 manual_drop results={feature_stats:[],user_confirmed:true};final 非空 manual_drop 且无分析信封 → 400;信封更新持 per-run analysis_lock 锁内读-改-写;复制 LLM 建议=预填编辑区,点确认才生效
-- 信封 results 键契约:column_role_infer={phase(roles_pending/confirmed),column_roles:[{file_key,column,role,join_key,new_name,suspect,basis,source}],user_confirmed};final_var_select={selected,dropped,user_confirmed};hyperparam_choose={candidates(trials 全列+status+SHAP 漂移摘要 3 列),sort_rules,chosen_params,chosen_by:"user",trial_id,user_confirmed};bayes_search={best_params,trials:[扁平 dict 行:trial_id+参数列+importance_features/n_trees+{train,test,oot}_ks/_auc+LIFT 18 列+PSI 3 列+{train,test,oot}_shape/_rank+objective_value+overfit],study}(列口径事实源 AGENT/modeling_agent.md「步骤详细口径」)
+- 前置分析与确认(pre_join_clean/fst_var_select/final_var_select):分析未回可确认、分析失败不阻塞确认;确认时分析信封缺失建最小信封——清洗/fst results={user_confirmed:true}(清洗 feature 列覆盖校验以 column_role_infer 信封为准),final 空 manual_drop results={feature_stats:[],user_confirmed:true};final 非空 manual_drop 且无分析信封 → 400;信封更新持 per-run analysis_lock 锁内读-改-写;复制 LLM 建议=预填编辑区,点确认才生效
+- 信封 results 键契约:column_role_infer={phase(roles_pending/confirmed),column_roles:[{file_key,column,role,join_key,new_name,suspect,basis,source}],user_confirmed};pre_join_clean={files(逐文件 rules_hit/ds_converted/month_derived/details),user_confirmed};final_var_select={selected,dropped,user_confirmed};hyperparam_choose={candidates(trials 全列+status+SHAP 漂移摘要 3 列),sort_rules,chosen_params,chosen_by:"user",trial_id,user_confirmed};bayes_search={best_params,trials:[扁平 dict 行:trial_id+参数列+importance_features/n_trees+{train,test,oot}_ks/_auc+LIFT 18 列+PSI 3 列+{train,test,oot}_shape/_rank+objective_value+overfit],study}(列口径事实源 AGENT/modeling_agent.md「步骤详细口径」)
 
 【调度参数展示规范】(生效层:提示词层只出结构层;颜色层:前端确定性渲染)
 
@@ -128,11 +128,11 @@
 
 1. 单步语义
 - agents/scheduler.py advance 非豁免步每次调用至多执行一步:定位 → 全步骤调度门 → 缺参前置门 → 直调 → 解析;成功即重定位下一步,非豁免 pending → 返回「await_dispatch」(本轮放行已消耗);决策暂停(paused)/缺参(need_params)/非 success(stopped)同停
-- 统计步调度豁免(单源 scheduler.DISPATCH_EXEMPT_STEPS,7 步:缺失单一值统计(missing_single_stats)/IV衰减率统计(iv_decay_stats)/PSI统计(psi_stats)/统计量宽表合并(stat_wide_merge)/相关性聚簇(correlation_cluster)/预模型重要度(pre_model_importance)/统计量宽表补齐(stat_wide_complete)):纯统计量计算无决策语义,跳调度门且同一次 advance 连续执行,遇非豁免待执行步返 await_dispatch;fst_var_select/final_var_select 前置分析为异步辅助不经调度路由——分析信封缺失时 locate_next 直接返 paused+analysis_pending,不受调度门(见 AGENT/analysis_agent.md「前置分析异步辅助」)
-- 信封即状态事实源,locate_next 定位口径不变;规则初筛(fst_var_select)/指标终筛(final_var_select)决策门控不变(对应分析信封 user_confirmed,见 AGENTS.md 2.4);前置分析不经调度路由
+- 统计步调度豁免(单源 scheduler.DISPATCH_EXEMPT_STEPS,7 步:缺失单一值统计(missing_single_stats)/IV衰减率统计(iv_decay_stats)/PSI统计(psi_stats)/统计量宽表合并(stat_wide_merge)/相关性聚簇(correlation_cluster)/预模型重要度(pre_model_importance)/统计量宽表补齐(stat_wide_complete)):纯统计量计算无决策语义,跳调度门且同一次 advance 连续执行,遇非豁免待执行步返 await_dispatch;pre_join_clean/fst_var_select/final_var_select 前置分析为异步辅助不经调度路由——分析信封缺失时 locate_next 直接返 paused+analysis_pending,不受调度门(见 AGENT/analysis_agent.md「前置分析异步辅助」)
+- 信封即状态事实源,locate_next 定位口径不变;拼表前清洗(pre_join_clean)/规则初筛(fst_var_select)/指标终筛(final_var_select)决策门控不变(对应分析信封 user_confirmed,见 AGENTS.md 2.4);前置分析不经调度路由
 
 2. 全步骤调度门
-- 所有非豁免待执行步(含非决策步)未放行一律不直调,返回 state=「await_dispatch」(携带 step/agent/summary);豁免统计步不受此门约束(见第 1 节);fst/final 前置分析为异步辅助不经本门(见第 1 节)
+- 所有非豁免待执行步(含非决策步)未放行一律不直调,返回 state=「await_dispatch」(携带 step/agent/summary);豁免统计步不受此门约束(见第 1 节);清洗/fst/final 前置分析为异步辅助不经本门(见第 1 节)
 - 放行匹配单源 scheduler.is_dispatch_release:对话输入以「继续/执行/开始」开头;webui 确认卡写回与失败重试视为用户显式放行(dispatch_approved=True),执行一步即停(后续豁免统计步连续执行至下一道门)
 - JSON 入参登记不构成放行:只登记+回显,不执行
 - 双门纪律:执行前调度确认门(本条)+决策步执行后结果确认门(user_confirmed,【决策点结构化确认契约】不变)均须通过,缺一不得推进下游
@@ -150,7 +150,7 @@
 - 任一非豁免步 success 后 advance 返回 await_dispatch 且下一非豁免步信封未生成;用户放行后执行一步又停(其间豁免统计步连续执行完毕)
 - 豁免统计步未放行也执行,且与相邻豁免步同一次 advance 连续完成;遇非豁免待执行步停于 await_dispatch
 - data_peek 未放行同样停;新文件登记+放行后重执行覆写信封
-- fst_var_select/final_var_select 分析信封缺失时未放行也返 paused+analysis_pending(确认卡立即产出、分析后台执行);阈值/删除确认门行为不变
+- pre_join_clean/fst_var_select/final_var_select 分析信封缺失时未放行也返 paused+analysis_pending(确认卡立即产出、分析后台执行);替换/阈值/删除确认门行为不变
 
 【自然语言入参解析】(agents/param_parser.py,仅 webui server 入口)
 

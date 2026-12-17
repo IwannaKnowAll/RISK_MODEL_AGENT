@@ -30,13 +30,13 @@
 - 2.1 每个步骤/产物有专属中文名 + 英文名,全流程唯一,注册表见下表;流程顺序事实源为项目文档「WORKFLOW」,全流程 = 执行 WORKFLOW 中的所有步骤
 - 2.2 代码、文件名、信封 step 字段、上游依赖检索一律用英文名;回答用户 query 时用「中文名(英文名)」
 - 2.3 artifact 命名「{run_id}_<英文名>.json」,禁止编号;步骤指代用名称检索,禁止「NN/第N步/编号最大」类表述
-- 2.4 分析文件「{run_id}_analysis_<步骤英文名>.json」,不入 WORKFLOW、不作任何步骤的数据输入依赖;初筛阈值确认与终筛删除确认均以对应前置分析信封的 user_confirmed 作决策门控(决策门控非数据输入依赖,口径见 AGENT/analysis_agent.md「初筛前置分析」「终筛前置分析」);前置分析为异步辅助:确认卡即时产出、分析后台执行、不经调度路由,决策门控语义不变(交互契约见 AGENT/main_agent.md「决策点结构化确认契约」)
+- 2.4 分析文件「{run_id}_analysis_<步骤英文名>.json」,不入 WORKFLOW、不作任何步骤的数据输入依赖;清洗替换确认、初筛阈值确认与终筛删除确认均以对应前置分析信封的 user_confirmed 作决策门控(决策门控非数据输入依赖,口径见 AGENT/analysis_agent.md「清洗前置分析」「初筛前置分析」「终筛前置分析」);前置分析为异步辅助:确认卡即时产出、分析后台执行、不经调度路由,决策门控语义不变(交互契约见 AGENT/main_agent.md「决策点结构化确认契约」)
 
   | 中文名 | 英文名 | 执行 Agent | 产物形态 |
   |---|---|---|---|
   | 数据窥探 | data_peek | 预处理 | artifact |
   | 列角色推断 | column_role_infer | 预处理(用户确认) | artifact |
-  | 拼表前清洗 | pre_join_clean | 预处理 | artifact + data/{run_id}_X_Cleaned<file_key>.csv(逐 X 文件)、data/{run_id}_Y_Cleaned.csv;失败信封落 errors/ |
+  | 拼表前清洗 | pre_join_clean | 预处理(用户确认) | artifact + data/{run_id}_X_Cleaned<file_key>.csv(逐 X 文件)、data/{run_id}_Y_Cleaned.csv;失败信封落 errors/;前置分析文件由分析 Agent 产出 |
   | 宽表连接 | data_join | 预处理 | artifact + data/{run_id}_joined.csv |
   | 缺失单一值统计 | missing_single_stats | 统计 | artifact |
   | IV衰减率统计 | iv_decay_stats | 统计 | artifact |
@@ -69,7 +69,7 @@
 - 3.1 所有涉及数学计算的工作流，只有通过调用tools/下的函数产生的结果才是合法的，禁止模型通过推理产生结论。例外仅以下三处:
   - 例外一:分析 Agent 在最终报告(final_report)分析阶段、由用户请求驱动的临时分析——可新建 tools/ 函数承载计算,数值仍须出自 tools/;LLM 仅产出文本分析结论,结论不落库,输出固定标注「仅临时分析，结论仅作参考」
   - 例外二:SHAP贡献分析(shap_contrib_analysis)的 LLM 调整建议——数值仍须出自 tools/,LLM 仅产出文本调整建议,落库信封 llm_advice 字段,固定标注「仅参考建议，不构成决策」;口径见 AGENT/modeling_agent.md「SHAP贡献分析」
-  - 例外三:初筛/终筛前置分析的 LLM 建议——数值仍须出自 tools/,LLM 仅产出文本建议 text:初筛(规则初筛 fst_var_select 前置)另产建议阈值 suggested_rules(exclude 级 value 取自敏感性候选),终筛(指标终筛 final_var_select 前置)另产建议删除指标 suggested_drop(须属初筛存活指标),落分析信封 llm_advice 字段,固定标注「仅参考建议，不构成决策」;口径见 AGENT/analysis_agent.md「初筛前置分析」「终筛前置分析」
+  - 例外三:清洗/初筛/终筛前置分析的 LLM 建议——数值仍须出自 tools/,LLM 仅产出文本建议 text:清洗(拼表前清洗 pre_join_clean 前置)另产逐列替换建议 suggested_clean(col 须属 feature 列,values 须属该列疑似特殊值候选与预设值并集),初筛(规则初筛 fst_var_select 前置)另产建议阈值 suggested_rules(exclude 级 value 取自敏感性候选),终筛(指标终筛 final_var_select 前置)另产建议删除指标 suggested_drop(须属初筛存活指标),落分析信封 llm_advice 字段,固定标注「仅参考建议，不构成决策」;口径见 AGENT/analysis_agent.md「清洗前置分析」「初筛前置分析」「终筛前置分析」
 - 3.2 禁止模型在计算过程中自行构建轮子。缺工具或缺依赖时,停止并提示用户,不得现场编写替代计算代码(3.1 例外情形除外)
 - 3.3 事实源中要求落库的中间过程必须以 JSON 格式持久化落库到 artifacts/
 - 3.4 代码迭代前必须通过迭代前检查;高危重构前必须完成 Git 备份(见「Git 版本管理规则」),检查或备份失败不得改码

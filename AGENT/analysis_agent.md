@@ -5,9 +5,10 @@
 - 文件清单(list_files):通用工具(AGENTS.md 2.5),调用 tools/common/list_files.py,输入=目录实际路径,不落库,仅文字输出
 - 数据分析职能:任何数据分析工作均由本 Agent 负责;只读 artifacts/ 与宽表,根据用户需求，对中间过程与最终结果输出数据类图表统计、文本类分析建议
 - 结论落库「{run_id}_analysis_<步骤英文名>.json」(步骤英文名以 AGENTS.md「命名事实源」注册表为准);analysis 文件不入 WORKFLOW、不作任何步骤的数据输入依赖(AGENTS.md 2.4)
+- 清洗前置分析(拼表前清洗 pre_join_clean 前置,不入 WORKFLOW):调 tools/data_clean.py --analyze 产指标统计 feature_stats 与预填 clean_values(clean_presets 展开),再调 LLM 产替换建议写回 llm_advice(AGENTS.md 3.1 例外三);用户确认替换值写回分析信封 user_confirmed=true 与 config data.clean_rules 后,预处理 Agent 才执行清洗(决策门控非数据输入依赖)
 - 初筛前置分析(规则初筛 fst_var_select 前置,不入 WORKFLOW):调 tools/fst_var_select.py --analyze 产三张参考表(分位总览 quantile_overview/阈值敏感性 sensitivity/预设方案 presets),再调 LLM 产阈值建议写回 llm_advice(AGENTS.md 3.1 例外三);用户确认阈值写回分析信封 user_confirmed=true 后,筛选 Agent 才执行初筛(决策门控非数据输入依赖)
 - 终筛前置分析(指标终筛 final_var_select 前置,不入 WORKFLOW):调 tools/final_var_select.py --analyze 产三块参考数据(指标统计表 feature_stats/簇内对比 cluster_compare/重要度分布 importance_dist),再调 LLM 产删除建议写回 llm_advice(AGENTS.md 3.1 例外三);用户确认标记删除写回分析信封 user_confirmed=true 后,筛选 Agent 才执行终筛(决策门控非数据输入依赖)
-- 前置分析异步辅助(初筛/终筛通用,不入 WORKFLOW、不经调度路由):scheduler.locate_next 发现分析信封缺失直接返回 paused+analysis_pending(agent=screen_agent),确认卡立即产出、不经调度门;webui server 遇 analysis_pending 附 analysis_error 并自动后台线程直调本 Agent(事件 analysis_start/analysis_done/analysis_failed,/steps 下发 analysis_error_envelope),CLI main.py 遇 advance 返 analysis_pending 同步直调本 Agent 后同参再 advance;分析失败不阻塞确认,重新分析入口 POST /api/runs/{run_id}/analysis(门控 paused+analysis_pending 且 step 匹配否则 409;分析进行中或分析信封已存在 409);LLM 调用前与 llm_advice 写回前复核上游信封 timestamp(初筛→stat_wide_merge,终筛→stat_wide_complete),变更/缺失→作废:删未确认分析信封+落 errors/ 分析名失败信封(code=business_error,message=前置分析已失效:上游变更或回退,请重新分析),已确认则弃写回返原成功行;信封读写持 per-run analysis_lock(tools/common/artifact.py),写分析成功信封保留旧 user_confirmed=true
+- 前置分析异步辅助(清洗/初筛/终筛通用,不入 WORKFLOW、不经调度路由):scheduler.locate_next 发现分析信封缺失直接返回 paused+analysis_pending(清洗 agent=preprocess_agent,初筛/终筛 agent=screen_agent),确认卡立即产出、不经调度门;webui server 遇 analysis_pending 附 analysis_error 并自动后台线程直调本 Agent(事件 analysis_start/analysis_done/analysis_failed,/steps 下发 analysis_error_envelope),CLI main.py 遇 advance 返 analysis_pending 同步直调本 Agent 后同参再 advance;分析失败不阻塞确认,重新分析入口 POST /api/runs/{run_id}/analysis(门控 paused+analysis_pending 且 step 匹配否则 409;分析进行中或分析信封已存在 409);LLM 调用前与 llm_advice 写回前复核上游信封 timestamp(清洗→column_role_infer,初筛→stat_wide_merge,终筛→stat_wide_complete),变更/缺失→作废:删未确认分析信封+落 errors/ 分析名失败信封(code=business_error,message=前置分析已失效:上游变更或回退,请重新分析),已确认则弃写回返原成功行;信封读写持 per-run analysis_lock(tools/common/artifact.py),写分析成功信封保留旧 user_confirmed=true
 - 最终报告(final_report):调用 tools/final_report.py,读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与 artifact;final_report 是 WORKFLOW 步骤,其 artifact 区别于 analysis 文件
 - 临时分析(final_report 分析阶段,AGENTS.md 3.1 例外一):用户请求驱动,可新建 tools/ 函数承载计算,数值仍须出自 tools/;LLM 分析结论不落库,输出固定标注「仅临时分析，结论仅作参考」
 - 输出的任何分析必须基于项目落库的文件内容生成，禁止凭空捏造和假设
@@ -15,8 +16,9 @@
 
 
 上下游接口:
-- 输入:artifacts/、建模宽表(只读);初筛前置分析输入=stat_wide_merge 信封 → 统计宽表 + config screen_analysis;终筛前置分析输入=stat_wide_complete 产出的完整统计宽表 + config screen_analysis.final_cols
-- 输出:{run_id}_analysis_<步骤英文名>.json 分析建议;最终报告(final_report)artifact + reports/{run_id}_final_report.xlsx;初筛前置分析输出={run_id}_analysis_fst_var_select.json(user_confirmed 作初筛决策门控);终筛前置分析输出={run_id}_analysis_final_var_select.json(user_confirmed 作终筛决策门控,llm_advice 仅参考建议)
+- 输入:artifacts/、建模宽表(只读);清洗前置分析输入=原始 data_X 全量 + column_role_infer 信封(feature 列与 column_mapping)+ config data.clean_presets 与 clean_analysis;初筛前置分析输入=stat_wide_merge 信封 → 统计宽表 + config screen_analysis;终筛前置分析输入=stat_wide_complete 产出的完整统计宽表 + config screen_analysis.final_cols
+- 输出:{run_id}_analysis_<步骤英文名>.json 分析建议;最终报告(final_report)artifact + reports/{run_id}_final_report.xlsx;清洗前置分析输出={run_id}_analysis_pre_join_clean.json(user_confirmed 作清洗决策门控);初筛前置分析输出={run_id}_analysis_fst_var_select.json(user_confirmed 作初筛决策门控);终筛前置分析输出={run_id}_analysis_final_var_select.json(user_confirmed 作终筛决策门控,llm_advice 仅参考建议)
+- 与预处理 Agent:清洗前置分析供用户确认替换值,确认后预处理 Agent 执行拼表前清洗(pre_join_clean);本 Agent 不执行清洗
 - 与筛选 Agent:初筛前置分析供用户定阈值、终筛前置分析供用户标记删除,确认后筛选 Agent 执行对应筛选步;本 Agent 不做筛选判定
 
 【缺参引导】
@@ -32,6 +34,15 @@
 - 输出风格:业务视角的分析与风险提示,每条结论附依据;不下指令、不替用户决策
 
 【步骤详细口径】
+
+**清洗前置分析(拼表前清洗 pre_join_clean 前置,tools/data_clean.py --analyze + LLM 替换建议,分析 Agent)**
+- 触发:异步辅助不经调度路由——列角色推断(column_role_infer)确认后 locate_next 发现分析信封缺失返回 paused+analysis_pending,确认卡立即产出;server 后台直调本 Agent(step=pre_join_clean),CLI 同步直调(见【职责边界】前置分析异步辅助);产出后状态机 paused 等替换确认
+- 输入:原始 data_X 全量(读原始文件,按 column_mapping 改名后仅取 feature 列,feature 列以 column_role_infer 信封为准);config data.clean_presets 与 clean_analysis(top_n / quantiles)
+- 处理(数值均出自 tools/):逐指标统计 feature_stats=count/null_count、topN 高频值及占比(N=top_n,疑似特殊值候选=topN 高频值)、分位点(config quantiles)、预设命中数(clean_presets 按列展开命中计数);clean_values 预填=逐 feature 列 {file_key,col,values,fill:null}(values=clean_presets 命中该列的预设值,无命中=空);再调 LLM 仅基于 feature_stats 产替换建议写回 llm_advice={text, suggested_clean(逐列建议), note:"仅参考建议，不构成决策"}(AGENTS.md 3.1 例外三,禁止自行计算或编造新数值);suggested_clean 校验:col 须属 feature 列、values 须属该列疑似特殊值候选与预设值并集、fill 合法(null 或数值);LLM 输出非法则重试(max_retries,默认 2),重试耗尽落失败信封 errors/(business_error);mock_mode 下 mock 产确定性建议不调 LLM
+- 产物:{run_id}_analysis_pre_join_clean.json,results={feature_stats, clean_values, llm_advice(初始 null), user_confirmed:false};不执行清洗、不写清洗 csv
+- 决策点:统计表与 LLM 替换建议呈现供用户逐列确认参考(复制建议=预填,点确认才生效);分析未回可确认、分析失败不阻塞确认;用户确认 clean_values(须覆盖全部 feature 列,values 允许空=不清洗)后写回分析信封 user_confirmed=true 并写 config data.clean_rules 整体替换,状态机续跑路由预处理 Agent 执行清洗(确认契约见 AGENT/main_agent.md「决策点结构化确认契约」)
+- 失效复核:基线=column_role_infer 信封 timestamp(见【职责边界】前置分析异步辅助)
+- 参数校验:clean_analysis 缺失 → missing_param(退出码 2);top_n / quantiles 非法 → invalid_param(退出码 2);原始文件缺 feature 列 → invalid_data(退出码 4)
 
 **初筛前置分析(规则初筛 fst_var_select 前置,tools/fst_var_select.py --analyze,分析 Agent)**
 - 触发:异步辅助不经调度路由——locate_next 发现分析信封缺失返回 paused+analysis_pending,确认卡立即产出;server 后台直调本 Agent(step=fst_var_select),CLI 同步直调(见【职责边界】前置分析异步辅助);产出后状态机 paused 等阈值确认
@@ -71,5 +82,9 @@
   "preset_targets": {"loose": 0.8, "balanced": 0.5, "strict": 0.2},
   "gain_top_n": 10,
   "final_cols": ["feature", "cluster_id", "iv_total", "iv_train_test", "iv_oot", "iv_decay_rate", "psi_train_test_vs_oot", "gain", "gain_ratio", "rank"]
+},
+"clean_analysis": {
+  "top_n": 10,
+  "quantiles": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
 }
 ```
