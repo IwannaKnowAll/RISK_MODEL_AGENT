@@ -10,7 +10,8 @@
 # 不冻结首行;全 sheet 隐藏网格线,有文字单元格(含模块标题)淡灰所有框线;
 # 口径表斜体深灰、含义/备注固定宽换行;lift 多分位归并一行;
 # bad_rate 数据条按群体独立刻度(逐月红/train蓝/test红/oot红);PSI 红白绿色阶中点绝对值 0.1;图表统一美化;
-# kde 分布图横轴标签旋转 45°、每 10 点显示 1 标签,图宽 1200 高 320(拉长防横轴挤压)
+# kde 分布图横轴标签旋转 45°、每 10 点显示 1 标签,图宽 1200 高 320(拉长防横轴挤压);
+# 样式三轮裁决(2026-12-17):口径表只解释 sheet 内实际展示的表头,分箱排序 lift 列不展示、口径行移除
 # 本步零 config 键(param_keys=[]);依赖 xlsxwriter,缺失 → tool_missing 信封(退出码 3,hint 给安装命令)
 import sys
 from pathlib import Path
@@ -94,7 +95,6 @@ NOTE_BIN = [
     ("bad", "箱内坏样本数", ""),
     ("bad_rate", "箱内坏率", "箱内bad/箱内total;bad_rate折线图y轴上界=min(全局最大bad_rate+0.1,1)、下界=max(全局最小bad_rate-0.1,0)"),
     ("cum_sample_ratio", "累计样本占比", "首箱至当前箱累计样本数/群体总样本数"),
-    ("lift", "箱内坏率提升度", "箱内坏率/该群体整体坏率"),
 ]
 NOTE_DIST = [
     ("群体", "群体名", "train/test/oot;null表示oot空集或单类"),
