@@ -116,12 +116,12 @@ def _sheet_rows(path, idx):
 
 
 def test_xlsx_sheets_and_charts(sandbox, envelope):
-    """xlsx 生成,6 sheet 名与顺序固定;模型稳定性 1 图+分箱排序 1 图+分布统计 5 图(spread+图1全群体叠加+三纯kde折线图)"""
+    """xlsx 生成,7 sheet 名与顺序固定(6 数据 sheet+口径);模型稳定性 1 图+分箱排序 1 图+分布统计 5 图(spread+图1全群体叠加+三纯kde折线图)"""
     envelope("model_train_eval", _results())
     results, _ = final_report({}, RUN)
     path = sandbox / results["xlsx_path"]
     assert path.exists()
-    assert _sheet_names(path) == SHEETS == ["参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息"]
+    assert _sheet_names(path) == SHEETS == ["参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息", "口径"]
     assert _chart_count(path) == 7
 
 
@@ -133,7 +133,7 @@ def test_results_summary_schema(sandbox, envelope):
     assert results["xlsx_path"] == XLSX
     assert results["sheets"] == SHEETS
     assert results["source_artifacts"] == [f"artifacts/{RUN}/{RUN}_model_train_eval.json"]
-    assert summary == {"sheets": 6, "xlsx_path": XLSX}
+    assert summary == {"sheets": 7, "xlsx_path": XLSX}
 
 
 def test_table_contents(sandbox, envelope):
@@ -210,7 +210,7 @@ def test_oot_null(sandbox, envelope):
     模型效果纯抽取(effect_overall 退化 test 群体 fixture)"""
     envelope("model_train_eval", _results(oot=False))
     results, summary = final_report({}, RUN)
-    assert summary["sheets"] == 6
+    assert summary["sheets"] == 7
     path = sandbox / results["xlsx_path"]
     assert _sheet_names(path) == SHEETS
     assert _chart_count(path) == 6  # PSI + bad_rate + spread + 图1(total/train/test) + train/test 两纯kde折线图
@@ -228,19 +228,24 @@ def test_oot_null(sandbox, envelope):
     assert titles == ["total分布图数据", "train分布图数据", "test分布图数据"]  # oot null 跳块,图1 仅含可得群体
 
 
-def test_note_after_last_data_row(sandbox, envelope):
-    """每 sheet 全部数据之后写 3 列口径表(表头名/含义/备注,1 指标 1 行;lift 多分位归并一行),末行=该 sheet 最后一个指标"""
+def test_notes_sheet(sandbox, envelope):
+    """口径汇总 sheet:4 列(所属sheet/表头名/含义/备注),六表按原 sheet 顺序、各组末行=该 sheet 最后一个指标;
+    lift 多分位归并一行;数据 sheet 不再含口径表"""
     envelope("model_train_eval", _results())
     final_report({}, RUN)
     path = sandbox / XLSX
-    last_key = ["特征清单", "lift_5pct/lift_10pct/lift_20pct", "psi", "lift", "kde_y", "iv_decay_rate"]
+    rows = _sheet_rows(path, 7)
+    assert rows[0] == {"A": "所属sheet", "B": "表头名", "C": "含义", "D": "备注"}
+    body = rows[1:]
+    assert all(set(r) <= {"A", "B", "C", "D"} and r.get("B") for r in body)  # 仅 4 列且表头名非空
+    order = ["参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息"]
+    got = [r["A"] for r in body]
+    assert got == sorted(got, key=order.index) and set(got) == set(order)  # 按原 sheet 顺序分组
+    last_key = dict(zip(order, ["特征清单", "lift_5pct/lift_10pct/lift_20pct", "psi", "lift", "kde_y", "iv_decay_rate"]))
+    for name in order:
+        assert [r["B"] for r in body if r["A"] == name][-1] == last_key[name]
     for idx in range(1, 7):
-        rows = _sheet_rows(path, idx)
-        i = next(j for j, r in enumerate(rows) if r.get("A") == "表头名")
-        assert rows[i].get("B") == "含义" and rows[i].get("C") == "备注"
-        for r in rows[i + 1:]:
-            assert set(r) <= {"A", "B", "C"} and r.get("A")  # 口径表仅 3 列且表头名非空
-        assert rows[-1]["A"] == last_key[idx - 1]
+        assert all("表头名" not in r.values() for r in _sheet_rows(path, idx))
 
 
 def _zip_members(path):
@@ -273,7 +278,7 @@ def test_cli_success(sandbox, envelope, cfg):
     assert len(r.stdout.strip().splitlines()) == 1
     s = json.loads(r.stdout.strip())
     assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_final_report.json"
-    assert s["summary"] == {"sheets": 6, "xlsx_path": XLSX}
+    assert s["summary"] == {"sheets": 7, "xlsx_path": XLSX}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "final_report" and env["tool"] == "tools/final_report.py"
     assert env["params"] == {}
