@@ -9,7 +9,7 @@ from qwen_agent.tools.base import BaseTool, register_tool
 from agents import llm_client
 from agents.tool_runner import run_tool
 from tools.common.artifact import analysis_lock, write_artifact
-from tools.common.rules import validate_suggested_rules
+from tools.common.rules import validate_suggested_clean, validate_suggested_rules
 
 #============== 前置分析异步辅助:上游失效复核与锁内写回 ===============
 
@@ -54,11 +54,11 @@ def _write_advice_locked(run_id, step, env_path, advice, upstream, baseline_ts, 
 
 @register_tool("analysis_agent")
 class AnalysisAgent(BaseTool):
-    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;初筛前置分析(step=fst_var_select):调 tools/fst_var_select.py --analyze 产分位总览/阈值敏感性/方案对比三表分析文件并调 LLM 产阈值调整建议供用户定阈值参考;终筛前置分析(step=final_var_select):调 tools/final_var_select.py --analyze 产存活指标统计量分析文件并调 LLM 产删除建议,协助用户终筛决策;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与报告 artifact"
+    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;清洗前置分析(step=pre_join_clean):调 tools/data_clean.py --analyze 产指标统计与预填替换值分析文件并调 LLM 产替换建议供用户逐列确认参考;初筛前置分析(step=fst_var_select):调 tools/fst_var_select.py --analyze 产分位总览/阈值敏感性/方案对比三表分析文件并调 LLM 产阈值调整建议供用户定阈值参考;终筛前置分析(step=final_var_select):调 tools/final_var_select.py --analyze 产存活指标统计量分析文件并调 LLM 产删除建议,协助用户终筛决策;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与报告 artifact"
     parameters = {
         "type": "object",
         "properties": {
-            "step": {"type": "string", "description": "待分析的步骤英文名,如 iv_decay_stats、model_train_eval;fst_var_select 执行初筛前置分析;final_var_select 执行终筛前置分析;final_report 执行最终报告"},
+            "step": {"type": "string", "description": "待分析的步骤英文名,如 iv_decay_stats、model_train_eval;pre_join_clean 执行清洗前置分析;fst_var_select 执行初筛前置分析;final_var_select 执行终筛前置分析;final_report 执行最终报告"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
         },
         "required": ["step", "run_id"],
@@ -84,15 +84,89 @@ class AnalysisAgent(BaseTool):
     def analyze(self, p):
         """读取指定步骤 artifact 与宽表,输出分析建议并落库
         {run_id}_analysis_<步骤英文名>.json,供最终报告引用;
-        step=fst_var_select 走初筛前置分析分支;step=final_var_select 走终筛前置分析分支;
-        step=final_report 走最终报告分支。其余待实现"""
+        step=pre_join_clean 走清洗前置分析分支;step=fst_var_select 走初筛前置分析分支;
+        step=final_var_select 走终筛前置分析分支;step=final_report 走最终报告分支。其余待实现"""
         if p["step"] == "final_report":
             return self.final_report(p)
+        if p["step"] == "pre_join_clean":
+            return self.clean_pre_analysis(p)
         if p["step"] == "fst_var_select":
             return self.fst_pre_analysis(p)
         if p["step"] == "final_var_select":
             return self.final_pre_analysis(p)
         return self._stub_return(p, "分析建议待实现", "补齐分析建议实现后再继续")
+
+    def clean_pre_analysis(self, p):
+        """清洗前置分析(口径见 AGENT/analysis_agent.md「清洗前置分析」):
+        调 tools/data_clean.py --analyze 产 {run_id}_analysis_pre_join_clean.json
+        (指标统计 feature_stats 与预填 clean_values),再调 LLM 逐指标推理异常值/特殊值
+        产替换建议写回 llm_advice(AGENTS.md 3.1 例外三:数值只出自 tools/,LLM 仅产文本建议
+        与 suggested_clean,tools/common/rules.py 校验,固定标注不构成决策);
+        用户逐列确认写回 user_confirmed=true 后,预处理 Agent 才执行清洗"""
+        run_id = p["run_id"]
+        cfg_path = p.get("config") or f"config/runs/{run_id}.json"
+        line = run_tool("tools/data_clean.py", run_id, "pre_join_clean", cfg_path,
+                        extra_args=["--analyze"])
+        r = json.loads(line)
+        if r["status"] != "success":
+            return line
+        cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+        if cfg.get("mock_mode"):
+            return line  # MOCK 通路:mock 已产确定性 llm_advice,不调 LLM
+        # 上游失效复核基线:column_role_infer 信封 timestamp(缺失记 None)
+        upstream = "column_role_infer"
+        baseline_ts = _upstream_ts(run_id, upstream)
+        env_path = Path("artifacts") / run_id / f"{run_id}_analysis_pre_join_clean.json"
+        env = json.loads(env_path.read_text(encoding="utf-8"))
+        res = env["results"]
+        clean_values = res.get("clean_values") or []
+        if not clean_values:
+            return line  # 无 feature 指标:llm_advice 保持 null,交决策点裁决
+        if _upstream_ts(run_id, upstream) != baseline_ts:
+            return _invalidate_analysis(run_id, "pre_join_clean", p, line)
+        presets = cfg.get("data", {}).get("clean_presets") or []
+        prompt = (
+            "你是风控建模清洗前置分析助手。以下统计量均由 tools/ 计算产出,"
+            "禁止你自行计算或编造任何新数值;仅基于给定指标统计逐指标推理异常值/特殊值,"
+            "产出中文文本替换建议,简洁分条。\n"
+            f"指标统计(高频值top_values/分位点/预设命中preset_hits):{json.dumps(res['feature_stats'], ensure_ascii=False)}\n"
+            f"清洗预设:{json.dumps(presets, ensure_ascii=False)}\n"
+            f"预填替换值:{json.dumps(clean_values, ensure_ascii=False)}\n"
+            '只输出 JSON 对象,含 text(中文建议文本)与 suggested_clean(建议替换值数组,每元素含 '
+            "file_key/col/values/fill 四键:col 须属预填指标,values 元素须取自该列高频值候选或预设值,"
+            "fill 为 null(转 nan)或自定义数值)两键。不要输出任何其他文本。")
+        max_retries = int(cfg.get("max_retries", 2))
+        advice = None
+        for _ in range(max_retries + 1):
+            text = llm_client.call_llm([{"role": "user", "content": prompt}],
+                                       run_id=run_id, category="node_infer", node="clean_pre_analysis")
+            try:
+                # 容忍代码围栏等包裹:截取首个 { 到末个 } 的 JSON 对象
+                obj = json.loads(text[text.find("{"):text.rfind("}") + 1])
+                if not isinstance(obj, dict) or not isinstance(obj.get("text"), str):
+                    raise ValueError("LLM 输出不符合 {text, suggested_clean} 约定")
+                err = validate_suggested_clean(obj.get("suggested_clean"), clean_values,
+                                               res["feature_stats"], presets)
+                if err:
+                    raise ValueError(err)
+                advice = obj
+                break
+            except (ValueError, TypeError):
+                continue
+        if advice is None:
+            # 协议 4.5:LLM 建议重试耗尽先落失败信封到 errors/ 再返回统一状态行
+            out = write_artifact(
+                run_id, "pre_join_clean", "agents/analysis_agent.py", params=p, status="error",
+                error={"code": "business_error",
+                       "message": "清洗前置分析 LLM 建议输出非法(重试耗尽)",
+                       "hint": "回复「重试」重新执行清洗前置分析"},
+                out_dir="errors", name=f"{run_id}_analysis_pre_join_clean.json")
+            return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
+        # llm_advice 写回:锁内复核上游 + 读-改-写(重读信封防覆盖并发确认),失效走失效路径
+        advice_payload = {"text": advice["text"], "suggested_clean": advice["suggested_clean"],
+                          "note": "仅参考建议，不构成决策"}
+        return _write_advice_locked(run_id, "pre_join_clean", env_path, advice_payload,
+                                    upstream, baseline_ts, p, line)
 
     def fst_pre_analysis(self, p):
         """初筛前置分析(口径见 AGENT/analysis_agent.md「步骤详细口径」):
