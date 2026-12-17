@@ -241,7 +241,7 @@ def test_notes_sheet(sandbox, envelope):
     order = ["参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息"]
     got = [r["D"] for r in body]
     assert got == sorted(got, key=order.index) and set(got) == set(order)  # 按原 sheet 顺序分组
-    last_key = dict(zip(order, ["特征清单", "lift_5pct/lift_10pct/lift_20pct", "psi", "cum_sample_ratio", "kde_y", "iv_decay_rate"]))
+    last_key = dict(zip(order, ["参数/值、特征清单", "lift_5pct/lift_10pct/lift_20pct", "psi", "cum_sample_ratio", "kde_y", "iv_decay_rate"]))
     for name in order:
         assert [r["A"] for r in body if r["D"] == name][-1] == last_key[name]
     with zipfile.ZipFile(path) as z:

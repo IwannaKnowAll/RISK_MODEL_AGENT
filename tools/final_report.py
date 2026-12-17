@@ -12,7 +12,8 @@
 # bad_rate 数据条按群体独立刻度(逐月红/train蓝/test红/oot红);PSI 红白绿色阶中点绝对值 0.1;图表统一美化;
 # kde 分布图横轴标签旋转 45°、每 10 点显示 1 标签,图宽 1200 高 320(拉长防横轴挤压);
 # 样式三轮裁决(2026-12-17):口径表只解释 sheet 内实际展示的表头,分箱排序 lift 列不展示、口径行移除;
-# 样式四轮裁决(2026-12-17):口径 sheet 置首,列序=表头名/含义/备注/所属sheet,所属sheet 列超链接跳转对应 sheet A1,正文黑字不斜体
+# 样式四轮裁决(2026-12-17):口径 sheet 置首,列序=表头名/含义/备注/所属sheet,所属sheet 列超链接跳转对应 sheet A1,正文黑字不斜体;
+# 样式五轮裁决(2026-12-17):参数与特征口径三行归并一行(参数/值键值对表+特征清单块),只改口径文案不动数据 sheet 布局
 # 本步零 config 键(param_keys=[]);依赖 xlsxwriter,缺失 → tool_missing 信封(退出码 3,hint 给安装命令)
 import sys
 from pathlib import Path
@@ -53,9 +54,10 @@ INFO_COLS = ["rank", "feature", "gain", "missing_rate", "iv_total", "iv_train_te
              "iv_oot", "psi_train_test_vs_oot", "iv_decay_rate"]
 # 各 sheet 口径表文案(表头名/含义/备注,1 指标 1 行,汇总到口径 sheet 并前置所属sheet列;同名异义在备注注明模块)
 NOTE_PARAMS = [
-    ("参数", "超参数名", "来源=超参挑选(hyperparam_choose)用户确认的chosen_params,正式建模评估(model_train_eval)训练用参数组"),
-    ("值", "超参数取值", "chosen_params原值透传"),
-    ("特征清单", "入模变量名清单", "来源=指标终筛(final_var_select)保留清单,顺序与入模顺序一致"),
+    # 五轮裁决:参数/值键值对表与特征清单块归并一行解释(同 lift 归并先例)
+    ("参数/值、特征清单", "超参数名与取值键值对表;入模变量名清单",
+     "参数/值来源=超参挑选(hyperparam_choose)用户确认的chosen_params,正式建模评估(model_train_eval)训练用参数组,值原值透传;"
+     "特征清单来源=指标终筛(final_var_select)保留清单,顺序与入模顺序一致"),
 ]
 NOTE_EFFECT = {
     "month": ("月份", "逐月效果模块:按data.month_col分组,month升序;Total行=全量群体"),

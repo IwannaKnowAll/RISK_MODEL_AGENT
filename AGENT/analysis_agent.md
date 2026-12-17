@@ -51,7 +51,7 @@
 
 **最终报告(final_report,tools/final_report.py,分析 Agent)**
 - 输入:按上游步骤英文名检索正式建模评估(model_train_eval)信封
-- 处理(裁决 2026-12-07 三轮+2026-12-17 样式二/四轮):7 sheet 固定顺序:口径/参数与特征/模型效果/模型稳定性/分箱排序/分布统计/入模变量信息;6 个数据 sheet 表头 A1 起、不再放口径表;口径表全部汇总到置首的「口径」sheet,4 列(表头名/含义/备注/所属sheet,1 指标 1 行,按原数据 sheet 顺序,只覆盖 sheet 内实际展示的表头含图数据块字段,信封未展示字段不出行(如分箱排序 lift);同名异义在备注注明模块);所属sheet 列内部超链接跳转对应 sheet A1;业务指标零计算纯抽取 model_train_eval 信封,图表显示参数工具内计算;float 单元格显示 4 位小数(xlsxwriter num_format,单元格值与信封全精度不变),显示常量(FLOAT_FMT/SCORE_FMT/AXIS_PAD/DIST_COLORS)为工具内常量不入 config:
+- 处理(裁决 2026-12-07 三轮+2026-12-17 样式二/四轮):7 sheet 固定顺序:口径/参数与特征/模型效果/模型稳定性/分箱排序/分布统计/入模变量信息;6 个数据 sheet 表头 A1 起、不再放口径表;口径表全部汇总到置首的「口径」sheet,4 列(表头名/含义/备注/所属sheet,1 指标 1 行,按原数据 sheet 顺序,只覆盖 sheet 内实际展示的表头含图数据块字段,信封未展示字段不出行(如分箱排序 lift);同名异义在备注注明模块);多表头同模块归并一行(模型效果 lift 多分位、参数与特征「参数/值、特征清单」);所属sheet 列内部超链接跳转对应 sheet A1;业务指标零计算纯抽取 model_train_eval 信封,图表显示参数工具内计算;float 单元格显示 4 位小数(xlsxwriter num_format,单元格值与信封全精度不变),显示常量(FLOAT_FMT/SCORE_FMT/AXIS_PAD/DIST_COLORS)为工具内常量不入 config:
   - 参数与特征:chosen_params 参数/值两列表 + features 清单(内容不变)
   - 模型效果:纯表两模块无图,模块1 整体效果=effect_overall(test+oot 合并)单行表,模块2 逐月效果=effect_monthly(Total 行+逐月行);口径表多个 lift_Npct 仅分位点不同归并一行(N 取自列名)
   - 模型稳定性:PSI 3 行表(psi_train_test/psi_train_oot/psi_test_oot)+柱状图(保留);score_psi_monthly 三月度明细表(adjacent_month/vs_first_month/vs_last_month,各 base/test/base_sample/test_sample/psi 五列,带模块标题),无新增图
