@@ -6,6 +6,7 @@ lightgbm
 optuna
 xlsxwriter
 pytest
+playwright
 qwen-agent
 fastapi
 uvicorn
