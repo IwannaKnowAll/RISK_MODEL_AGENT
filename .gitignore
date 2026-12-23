@@ -1,16 +1,12 @@
+runs/
 data/
-artifacts/
-errors/
 cache/
-models/
-reports/
 __pycache__/
 *.log
 .pytest_cache/
 .DS_Store
 .vscode/
 workspace/
-config/runs/
 logs/
 开发时参考/
 .screenshots/

@@ -7,6 +7,8 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from common import paths
+
 #============== 协议异常 ===============
 
 class BusinessError(Exception):
@@ -43,9 +45,9 @@ def analysis_lock(run_id):
         return _ANALYSIS_LOCKS[run_id]
 
 
-def write_artifact(run_id, step, tool, params, status, results=None, summary=None, error=None, out_dir="artifacts", name=None):
+def write_artifact(run_id, step, tool, params, status, results=None, summary=None, error=None, name=None):
     """写出统一信封,返回文件路径。step 用命名事实源英文名,如「data_peek」「bayes_search」。
-    成功信封落 artifacts/{run_id}/;失败信封落 errors/{run_id}/,不与 artifacts/ 冲突(协议 5.3)。
+    落目录由 status 单源决定:success 落 runs/{run_id}/artifacts/;非 success 落 runs/{run_id}/errors/(协议 5.3)。
     name:自定义文件名(如分析文件「{run_id}_analysis_<步骤英文名>.json」,AGENTS 2.4),缺省「{run_id}_{step}.json」"""
     env = {
         "run_id": run_id,
@@ -59,7 +61,8 @@ def write_artifact(run_id, step, tool, params, status, results=None, summary=Non
     }
     if status != "success":
         env["error"] = error or {"code": "unknown_error", "message": "未知错误", "hint": "检查工具日志"}
-    out = Path(out_dir) / run_id / (name or f"{run_id}_{step}.json")
+    base = paths.artifact_dir(run_id) if status == "success" else paths.error_dir(run_id)
+    out = base / (name or f"{run_id}_{step}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     if status == "success" and name and name.startswith(f"{run_id}_analysis_"):
         # 防异步分析写回覆盖用户已确认标记:旧信封已确认则新 results 补写 user_confirmed=True
@@ -79,10 +82,10 @@ def print_status(out, status, summary):
     print(json.dumps({"out": out, "status": status, "summary": summary}, ensure_ascii=False))
 
 
-def read_latest(run_id, step, out_dir="artifacts"):
-    """按上游步骤英文名精确检索 artifacts/{run_id}/{run_id}_{step}.json(工具调用协议 4.2),返回信封 dict。
+def read_latest(run_id, step):
+    """按上游步骤英文名精确检索 runs/{run_id}/artifacts/{run_id}_{step}.json(工具调用协议 4.2),返回信封 dict。
     缺失或上游非 success → BusinessError(退出码 2),hint 提示先执行/重跑上游步骤"""
-    path = Path(out_dir) / run_id / f"{run_id}_{step}.json"
+    path = paths.artifact_path(run_id, f"{run_id}_{step}.json")
     if not path.exists():
         raise BusinessError(
             message=f"上游产物缺失: {path}",
@@ -119,7 +122,7 @@ def cli_main(step, tool, func, param_keys=None):
     异常映射:NotImplementedError/ImportError → tool_missing/3;InvalidDataError → invalid_data/4;
     BusinessError 及其他异常 → error/2。
     param_keys:本步入参的 cfg 键路径列表,落库 params 只记录函数入参(协议 5.2)。
-    成功信封落 artifacts/,失败信封统一落 errors/(协议 5.3)。"""
+    成功信封落 runs/{run_id}/artifacts/,失败信封统一落 runs/{run_id}/errors/(协议 5.3)。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--run-id", required=True)
@@ -130,14 +133,12 @@ def cli_main(step, tool, func, param_keys=None):
         results, summary = func(cfg, args.run_id)
     except (NotImplementedError, ImportError) as e:
         out = write_artifact(args.run_id, step, tool, params=params, status="tool_missing",
-                             error={"code": "tool_missing", "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},
-                             out_dir="errors")
+                             error={"code": "tool_missing", "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"})
         print_status(out, "tool_missing", {})
         sys.exit(3)
     except InvalidDataError as e:
         out = write_artifact(args.run_id, step, tool, params=params, status="invalid_data",
-                             error={"code": e.code, "message": e.message, "hint": e.hint},
-                             out_dir="errors")
+                             error={"code": e.code, "message": e.message, "hint": e.hint})
         print_status(out, "invalid_data", {})
         sys.exit(4)
     except Exception as e:
@@ -145,7 +146,7 @@ def cli_main(step, tool, func, param_keys=None):
                if isinstance(e, BusinessError)
                else {"code": "business_error", "message": str(e), "hint": "检查输入数据与 config 后重跑本步"})
         out = write_artifact(args.run_id, step, tool, params=params, status="error",
-                             error=err, out_dir="errors")
+                             error=err)
         print_status(out, "error", {})
         sys.exit(2)
     out = write_artifact(args.run_id, step, tool, params=params, status="success",

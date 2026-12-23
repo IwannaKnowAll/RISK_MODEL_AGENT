@@ -36,12 +36,12 @@
   |---|---|---|---|
   | 数据窥探 | data_peek | 预处理 | artifact |
   | 列角色推断 | column_role_infer | 预处理(用户确认) | artifact |
-  | 拼表前清洗 | pre_join_clean | 预处理(用户确认) | artifact + data/{run_id}_X_Cleaned<file_key>.csv(逐 X 文件)、data/{run_id}_Y_Cleaned.csv;失败信封落 errors/;前置分析文件由分析 Agent 产出 |
-  | 宽表连接 | data_join | 预处理 | artifact + data/{run_id}_joined.csv |
+  | 拼表前清洗 | pre_join_clean | 预处理(用户确认) | artifact + runs/{run_id}/data/{run_id}_X_Cleaned<file_key>.csv(逐 X 文件)、runs/{run_id}/data/{run_id}_Y_Cleaned.csv;失败信封落 runs/{run_id}/errors/;前置分析文件由分析 Agent 产出 |
+  | 宽表连接 | data_join | 预处理 | artifact + runs/{run_id}/data/{run_id}_joined.csv |
   | 缺失单一值统计 | missing_single_stats | 统计 | artifact |
   | IV衰减率统计 | iv_decay_stats | 统计 | artifact |
   | PSI统计 | psi_stats | 统计 | artifact |
-  | 统计量宽表合并 | stat_wide_merge | 统计 | artifact + data/{run_id}_stat_wide.csv |
+  | 统计量宽表合并 | stat_wide_merge | 统计 | artifact + runs/{run_id}/data/{run_id}_stat_wide.csv |
   | 规则初筛 | fst_var_select | 筛选(用户确认) | 不新增 artifact:kept/reason 写回宽表 csv,瀑布表写入 stat_wide_merge 信封;前置分析文件由分析 Agent 产出 |
   | 相关性聚簇 | correlation_cluster | 统计 | artifact(仅初筛存活指标) |
   | 预模型重要度 | pre_model_importance | 统计 | artifact(仅初筛存活指标) |
@@ -51,8 +51,8 @@
   | SHAP贡献分析 | shap_contrib_analysis | 建模 | artifact |
   | 超参挑选 | hyperparam_choose | 建模(用户确认) | artifact |
   | 正式建模评估 | model_train_eval | 建模 | artifact |
-  | 模型保存 | model_save | 建模 | artifact + models/{run_id}_model.txt |
-  | 最终报告 | final_report | 分析 | artifact + reports/{run_id}_final_report.xlsx |
+  | 模型保存 | model_save | 建模 | artifact + runs/{run_id}/models/{run_id}_model.txt |
+  | 最终报告 | final_report | 分析 | artifact + runs/{run_id}/reports/{run_id}_final_report.xlsx |
 
   > 本表「执行 Agent」列与 项目文档.md WORKFLOW「执行 Agent」列同源,改则同改。
 
@@ -71,22 +71,22 @@
   - 例外二:SHAP贡献分析(shap_contrib_analysis)的 LLM 调整建议——数值仍须出自 tools/,LLM 仅产出文本调整建议,落库信封 llm_advice 字段,固定标注「仅参考建议，不构成决策」;口径见 AGENT/modeling_agent.md「SHAP贡献分析」
   - 例外三:清洗/初筛/终筛前置分析的 LLM 建议——数值仍须出自 tools/,LLM 仅产出文本建议 text:清洗(拼表前清洗 pre_join_clean 前置)另产逐列替换建议 suggested_clean(col 须属 feature 列,values 须属该列疑似特殊值候选与预设值并集),初筛(规则初筛 fst_var_select 前置)另产建议阈值 suggested_rules(exclude 级 value 取自敏感性候选),终筛(指标终筛 final_var_select 前置)另产建议删除指标 suggested_drop(须属初筛存活指标),落分析信封 llm_advice 字段,固定标注「仅参考建议，不构成决策」;口径见 AGENT/analysis_agent.md「清洗前置分析」「初筛前置分析」「终筛前置分析」
 - 3.2 禁止模型在计算过程中自行构建轮子。缺工具或缺依赖时,停止并提示用户,不得现场编写替代计算代码(3.1 例外情形除外)
-- 3.3 事实源中要求落库的中间过程必须以 JSON 格式持久化落库到 artifacts/
+- 3.3 事实源中要求落库的中间过程必须以 JSON 格式持久化落库到 runs/{run_id}/artifacts/
 - 3.4 代码迭代前必须通过迭代前检查;高危重构前必须完成 Git 备份(见「Git 版本管理规则」),检查或备份失败不得改码
 - 3.5 阈值、筛选规则、列名、分箱参数一律从 config 读取(run 级 config,起 run 时由 default_config.json 复制,机制见 AGENT/preprocess_agent.md「步骤详细口径」),不得硬编码
 - 3.6 每一步完成后先落库、再解读、再进入下一步
 - 3.7 所有测试工作必须在沙箱中进行,不得直接在主分支上操作
 4. 工具调用协议
 
-- 4.1 统一 CLI 形式:「python tools/<tool>.py --config config/runs/<run_id>.json --run-id <run_id>」
+- 4.1 统一 CLI 形式:「python tools/<tool>.py --config runs/<run_id>/config.json --run-id <run_id>」
 - 4.2 工具按上游步骤英文名检索已存在 artifact 作为输入依赖,执行次序由项目文档 WORKFLOW 定义;自行写出本步 artifact;宽表连接(data_join)例外,读拼表前清洗(pre_join_clean)产出的清洗 csv 文件
 - 4.3 工具 stdout 只打印一行 JSON 状态(含 out 路径与 summary),AGENT 解析该行判断成败
 - 4.4 退出码:「0=成功」「2=业务失败(已落库)」「3=工具或依赖缺失」「4=数据规范校验失败」
-- 4.5 function Agent 直返协议:工具 Agent 以 function 形式被主 Agent 调用、未起子进程而直接返回时(如缺参/非法参数拦截),返回单行 JSON「{out, status, summary, exit_code}」,与 4.3 工具状态行同构,exit_code 语义同 4.4;此类失败由 function Agent 自行调 tools/common/artifact.py write_artifact 落失败信封到 errors/(协议 5.3),先落库再返回;主 Agent 只解析返回行判断成败,不重复落库
+- 4.5 function Agent 直返协议:工具 Agent 以 function 形式被主 Agent 调用、未起子进程而直接返回时(如缺参/非法参数拦截),返回单行 JSON「{out, status, summary, exit_code}」,与 4.3 工具状态行同构,exit_code 语义同 4.4;此类失败由 function Agent 自行调 tools/common/artifact.py write_artifact 落失败信封到 runs/{run_id}/errors/(协议 5.3),先落库再返回;主 Agent 只解析返回行判断成败,不重复落库
 
 5. 产物落库协议
 
-- 5.1 所有产物按 run 归类在 artifacts/{run_id}/ 下,文件名「{run_id}_<步骤英文名>.json」(英文名以「命名事实源」注册表为准),同一 run_id 归为一组
+- 5.1 全部资源按 run 聚合在 runs/{run_id}/ 下(子目录 artifacts/、errors/、data/、models/、reports/、session/,run 级 config.json 居首层);成功信封落 runs/{run_id}/artifacts/,文件名「{run_id}_<步骤英文名>.json」(英文名以「命名事实源」注册表为准);路径唯一事实源 tools/common/paths.py,代码只引用不硬编码
 - 5.2 统一信封字段:run_id、step(步骤英文名)、tool、timestamp、params、status、results、summary
 
 ```json
@@ -103,7 +103,7 @@
 ```
 
 - step 字段一律用步骤英文名;params 只记录函数入参
-- 5.3 status 取值:success / error / tool_missing / invalid_data;非 success 也必须完整落库并含 error 详情:error / tool_missing / invalid_data 时 results 置空、必含 error:{code, message, hint},hint 给出用户可执行的下一步(如安装命令);error.code 一律用字符串语义码,枚举:missing_param / invalid_param / business_error / invalid_data / tool_missing / unknown_error(数字语义仅用于退出码,见 4.4);失败信封统一落 errors/{run_id}/{run_id}_<步骤英文名>.json,不与 artifacts/ 冲突
+- 5.3 status 取值:success / error / tool_missing / invalid_data;非 success 也必须完整落库并含 error 详情:error / tool_missing / invalid_data 时 results 置空、必含 error:{code, message, hint},hint 给出用户可执行的下一步(如安装命令);error.code 一律用字符串语义码,枚举:missing_param / invalid_param / business_error / invalid_data / tool_missing / unknown_error(数字语义仅用于退出码,见 4.4);失败信封统一落 runs/{run_id}/errors/{run_id}_<步骤英文名>.json,与成功信封目录 artifacts/ 分离
 - 5.4 run_id 格式「YYYYMMDD_HHMMSS」,每次全流程开始时生成并告知用户
 
 6. 缺工具处理协议
@@ -125,7 +125,7 @@
 - 7.5 push 失败:禁止修改任何代码,先解决推送问题
 - 7.6 里程碑 tag:可用里程碑打语义化版本(V0.1 框架、V0.2 数据接入可用…),回滚与追溯看 tag
 - 7.7 仅文档类修改(不改 tools/、config/、agents/)豁免高危备份,直接 docs 提交
-- 7.8 .gitignore:data/、artifacts/、errors/、cache/、models/、reports/、__pycache__/、*.log、.pytest_cache/、.DS_Store、workspace/、config/runs/、logs/、开发时参考/
+- 7.8 .gitignore:runs/、data/(源输入区)、cache/、__pycache__/、*.log、.pytest_cache/、.DS_Store、workspace/(全局共享文件)、logs/、开发时参考/
 
 8. 测试方案
 

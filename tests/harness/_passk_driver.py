@@ -13,11 +13,11 @@ import conftest  # noqa: E402
 conftest.RUN = RID
 import test_l2_workflow as l2  # noqa: E402
 l2.RUN = RID
-l2.CFG = f"config/runs/{RID}.json"
+l2.CFG = f"runs/{RID}/config.json"
 from agents.scheduler import DISPATCH_EXEMPT_STEPS  # noqa: E402
 from checks import TrajectoryRecorder, check_final_state, read_token_usage  # noqa: E402
 
-(Path.cwd() / "config" / "runs").mkdir(parents=True, exist_ok=True)  # 等价 sandbox fixture 建目录
+(Path.cwd() / "runs" / RID).mkdir(parents=True, exist_ok=True)  # 等价 sandbox fixture 建 run 目录
 rec = TrajectoryRecorder()
 l2.advance = rec.wrap(l2.advance)
 t0 = time.perf_counter()

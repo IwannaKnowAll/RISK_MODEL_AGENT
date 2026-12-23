@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[0]))  # tools/ 入 path,供 common.artifact 导入
 
+from common import paths
 from common.artifact import cli_main, print_status, read_latest, write_artifact
 
 STEP = "final_report"
@@ -182,13 +183,12 @@ def final_report(cfg, run_id):
         # 缺依赖协议(AGENTS.md 6):先落 tool_missing 信封到 errors/,状态行 + 退出码 3
         out = write_artifact(run_id, STEP, TOOL, params={}, status="tool_missing",
                              error={"code": "tool_missing", "message": f"缺少依赖 xlsxwriter:{e}",
-                                    "hint": "pip install xlsxwriter 后重跑本步"},
-                             out_dir="errors")
+                                    "hint": "pip install xlsxwriter 后重跑本步"})
         print_status(out, "tool_missing", {})
         sys.exit(3)
     res = read_latest(run_id, "model_train_eval")["results"]
     metrics = res["metrics"]
-    xlsx_path = Path("reports") / f"{run_id}_final_report.xlsx"
+    xlsx_path = paths.report_path(run_id)
     xlsx_path.parent.mkdir(parents=True, exist_ok=True)
     wb = xlsxwriter.Workbook(str(xlsx_path))
     # 格式族:全二维表居中+淡灰所有框线;数据表头深蓝白字加粗;口径正文黑字不斜体(四轮裁决)
@@ -379,7 +379,7 @@ def final_report(cfg, run_id):
 
     wb.close()
     results = {"xlsx_path": str(xlsx_path), "sheets": [NOTE_SHEET] + SHEETS,
-               "source_artifacts": [f"artifacts/{run_id}/{run_id}_model_train_eval.json"]}
+               "source_artifacts": [str(paths.artifact_path(run_id, f"{run_id}_model_train_eval.json"))]}
     summary = {"sheets": len(SHEETS) + 1, "xlsx_path": str(xlsx_path)}
     return results, summary
 

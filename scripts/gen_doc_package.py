@@ -113,8 +113,8 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 - 输入:三类原始文件路径(--input 直传,一次一文件,多文件分别调用);config peek_rows(默认 5)
 - 处理:只读前 peek_rows 行(nrows 限内存)+ 完整列名 + dtype(样本推断);总行数只读最窄列计数;体积取磁盘 stat;全量内存按固定公式预估 n_rows×(8+Σ列宽),单位自适应
 - 输出:{run_id}_data_peek.json;多次调用按 file_key(文件名去扩展名)合并 results 进同一信封,同文件重跑覆盖更新
-- 失败:文件缺失 → error(退出码 2);类型不支持 → invalid_data(退出码 4);失败信封落 errors/{run_id}/{run_id}_data_peek.json
-- 真实样例(摘录,run 20261130_131625,源 artifacts/20261130_131625/20261130_131625_data_peek.json;路径相对化,身份证/手机号哈希脱敏):
+- 失败:文件缺失 → error(退出码 2);类型不支持 → invalid_data(退出码 4);失败信封落 runs/{run_id}/errors/{run_id}_data_peek.json
+- 真实样例(摘录,run 20261130_131625,源 runs/20261130_131625/artifacts/20261130_131625_data_peek.json;路径相对化,身份证/手机号哈希脱敏):
 
 ```json
 {
@@ -152,11 +152,11 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 ### 2. 列角色推断(column_role_infer)
 
 - 步骤名:列角色推断(column_role_infer);预处理 Agent(用户确认);无计算(LLM 仅语义归属),tool 记 agents/preprocess_agent.py
-- 输入:data_peek 信封 + 指标字典 + config + 跨 run 历史确认记录(扫 artifacts/*/*_column_role_infer.json 取 user_confirmed=true,run_id 倒序);首调必传 data_y(file_key),可选 data_x
+- 输入:data_peek 信封 + 指标字典 + config + 跨 run 历史确认记录(扫 runs/*/artifacts/*_column_role_infer.json 取 user_confirmed=true,run_id 倒序);首调必传 data_y(file_key),可选 data_x
 - 处理:双通路——通路1(默认)内部 LLM 按字段名语义+字典+peek+config+历史记录归 8 值枚举(test_id/id_number/ds/mobile/target/month/feature/exclude),每条附 basis;通路2 mode=manual 空表用户批量归入;确定性覆盖优先级=规范名命中 > config target_col/month_col > 字典成员→feature > LLM;兜底 X 判不出→feature、Y 判不出→target;字典缺失列标 feature+suspect=true 置顶;决策点单卡五列(所属文件/原始列名/角色/连接键/新列名),确认后生成 column_mapping 写 run 级 config
 - 输出:{run_id}_column_role_infer.json;results={phase(roles_pending/confirmed), column_roles:[{file_key,column,role,join_key,new_name,suspect,basis,source}], key_matrix(文件×键可用性矩阵 {file_key:{规范键名:true/false}},由角色表确定性派生,供确认卡辅助展示), user_confirmed};join_key 枚举 not_key/x_join_x/y_join_x/x_join_x+y_join_x
 - 失败:缺 data_y 登记 → error(missing_param);确认校验失败(target 非恰 1 列、month 与 ds 约束、四身份列同缺、连接键并集覆盖不满足——每个 x 键存在于至少一个 X 且每个 X 至少 1 个可用 x 键、y 键存在于 Y 与至少一个 X、跨 X 同名指标冲突等)→ 提示改标或 invalid_data;user_confirmed=false 时主 Agent 停止调度等确认
-- 真实样例(摘录,run 20261130_131625,源 artifacts/20261130_131625/20261130_131625_column_role_infer.json):
+- 真实样例(摘录,run 20261130_131625,源 runs/20261130_131625/artifacts/20261130_131625_column_role_infer.json):
 
 ```json
 {
@@ -185,10 +185,10 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 
 - 步骤名:拼表前清洗(pre_join_clean);预处理 Agent;tools/data_clean.py
 - 输入:原始 data_X/data_Y;run 级 config(column_mapping、clean_rules、ds_cols、month_derive_from);column_role_infer 产物(取 feature 列 new_name)
-- 处理:先按 column_mapping 逐文件改名;仅对 feature 列按 clean_rules(col_pattern 子串匹配 + values)将特殊值转 np.nan;ds_cols 日期列统一转 %Y%m%d(8 位整型日期按 %Y%m%d 显式解析,防 epoch 误读);month_derive_from 非空时从 ds 派生 month(%Y%m 整型)写入 data/{run_id}_Y_Cleaned.csv
-- 输出:成功产 artifact {run_id}_pre_join_clean.json(清洗摘要:逐文件 clean_rules 命中、ds 转换、month 派生)+ data/{run_id}_X_Cleaned<file_key>.csv(逐 X 文件)与 data/{run_id}_Y_Cleaned.csv
-- 失败:失败信封落 errors/{run_id}/{run_id}_pre_join_clean.json;月份派生源列存在空值 → invalid_data
-- 真实样例(摘录,run 20261130_131625;该 run 时清洗摘要随宽表连接信封落库,现行口径随本步 artifact 落库,结构一致;源 artifacts/20261130_131625/20261130_131625_data_join.json results.clean_summary 的 data_Y 段):
+- 处理:先按 column_mapping 逐文件改名;仅对 feature 列按 clean_rules(col_pattern 子串匹配 + values)将特殊值转 np.nan;ds_cols 日期列统一转 %Y%m%d(8 位整型日期按 %Y%m%d 显式解析,防 epoch 误读);month_derive_from 非空时从 ds 派生 month(%Y%m 整型)写入 runs/{run_id}/data/{run_id}_Y_Cleaned.csv
+- 输出:成功产 artifact {run_id}_pre_join_clean.json(清洗摘要:逐文件 clean_rules 命中、ds 转换、month 派生)+ runs/{run_id}/data/{run_id}_X_Cleaned<file_key>.csv(逐 X 文件)与 runs/{run_id}/data/{run_id}_Y_Cleaned.csv
+- 失败:失败信封落 runs/{run_id}/errors/{run_id}_pre_join_clean.json;月份派生源列存在空值 → invalid_data
+- 真实样例(摘录,run 20261130_131625;该 run 时清洗摘要随宽表连接信封落库,现行口径随本步 artifact 落库,结构一致;源 runs/20261130_131625/artifacts/20261130_131625_data_join.json results.clean_summary 的 data_Y 段):
 
 ```json
 {
@@ -214,9 +214,9 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 - 步骤名:宽表连接(data_join);预处理 Agent;tools/data_join.py
 - 输入:pre_join_clean 产出的清洗 csv 文件(例外:直读清洗文件,不检索 artifact,见 AGENTS.md 4.2);config x_join_x_keys/y_join_x_keys/split_col/month_col/target_col
 - 处理:正式连接先各 data_X 按 x_join_x_keys 顺序累积 inner join(基文件=可用 x 键最多的 X,并列按 config 登记顺序取先;每步连接键=该文件可用键 ∩ 累积键集,允许部分键文件,交集为空 → invalid_data),再以 data_Y 为基表按 y_join_x_keys 连接;复合键按列列表 merge,不做键值归一化;快速预检(--precheck)一律只预检不进正式连接(含单 X、全匹配情形):按正式连接同一顺序、同一每步键集逐步算匹配率,一律落 phase=precheck_pending 不落 csv,报告由 build_precheck_report 产出(与拼表前预检 role_precheck 共享单源),是否正式连接由用户裁决(决策点,不设硬阈值;改标重跑或明确继续后 force 跳过);正式连接按 split_col 整型切分点派生 split 列(month<=切分点→base_data,>→test_data);强制数据体检(行数、split 样本量、各月样本量、坏率)
-- 输出:{run_id}_data_join.json + data/{run_id}_joined.csv(仅 joined 落 csv);results={phase(precheck_pending/joined);precheck_pending 含预检报告 files(文件清单 rows/cols/可用键子集/order,X 按连接序 1 起、Y 末位)、x_join_steps(含基表全量 X 连接步,每步含 keys 与累积宽表 wide_rows/wide_cols)、y_match(Y left join 匹配率与最终宽表 shape,实际 merge 取 shape 不落地);joined 含 wide_path、n_rows、n_features、join_details(逐文件匹配明细,每步含 keys,X 步含 wide_rows/wide_cols)、target_dist、health};调度器完成判定特判:phase=joined 才算 data_join 完成(precheck_pending 不算);清洗摘要见拼表前清洗(pre_join_clean)产物;此后全部步骤只读宽表
+- 输出:{run_id}_data_join.json + runs/{run_id}/data/{run_id}_joined.csv(仅 joined 落 csv);results={phase(precheck_pending/joined);precheck_pending 含预检报告 files(文件清单 rows/cols/可用键子集/order,X 按连接序 1 起、Y 末位)、x_join_steps(含基表全量 X 连接步,每步含 keys 与累积宽表 wide_rows/wide_cols)、y_match(Y left join 匹配率与最终宽表 shape,实际 merge 取 shape 不落地);joined 含 wide_path、n_rows、n_features、join_details(逐文件匹配明细,每步含 keys,X 步含 wide_rows/wide_cols)、target_dist、health};调度器完成判定特判:phase=joined 才算 data_join 完成(precheck_pending 不算);清洗摘要见拼表前清洗(pre_join_clean)产物;此后全部步骤只读宽表
 - 失败:键缺失、键交集为空、重复匹配(各 X 按其可用 x 键子集查)、非法角色作键 → invalid_data(退出码 4),提示回角色卡改标重跑;标签非 0/1 → invalid_data 终止;匹配率 <100% 展示差异转交用户判断(决策点,不设硬阈值、不写 config)
-- 真实样例(成功,摘录,run 20261130_131625,源 artifacts/20261130_131625/20261130_131625_data_join.json):
+- 真实样例(成功,摘录,run 20261130_131625,源 runs/20261130_131625/artifacts/20261130_131625_data_join.json):
 
 ```json
 {
@@ -227,7 +227,7 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
   "params": {"data.x_join_x_keys": ["ds", "id_number", "mobile", "test_id"], "data.y_join_x_keys": ["ds", "id_number", "mobile"], "data.target_col": "mob3_dpd30", "data.split_col": 202601, "data.month_col": "month", "precheck": false},
   "results": {
     "phase": "joined",
-    "out": "data/20261130_131625_joined.parquet",
+    "out": "runs/20261130_131625/data/20261130_131625_joined.parquet",
     "n_rows": 1498997,
     "joins": [
       {"file_key": "data_X1_指标入模+同盾外_score_1499997", "n_x": 1499997, "n_unmatched": 1000, "match_rate": 0.999333, "n_base_before": 1498997, "n_base_after": 1498997}
@@ -268,7 +268,7 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 ### 5. 缺失单一值统计(missing_single_stats)
 
 - 步骤名:缺失单一值统计(missing_single_stats);统计 Agent;tools/missing_single.py
-- 输入:建模宽表 data/{run_id}_joined.csv;config(feature_cols 等)
+- 输入:建模宽表 runs/{run_id}/data/{run_id}_joined.csv;config(feature_cols 等)
 - 处理:逐指标缺失率=空值数/总样本数;单一值率=非空中最高频取值占比;全空列单一值率规定为 1
 - 输出:{run_id}_missing_single_stats.json,每指标 {file_name, feature, missing_rate, single_value_rate}
 - 失败:通用协议;缺参 → error(missing_param/invalid_param);工具/依赖缺失 → tool_missing
@@ -300,7 +300,7 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 - 步骤名:统计量宽表合并(stat_wide_merge);统计 Agent;tools/stat_merge.py(第一次调用)
 - 输入:missing_single_stats、iv_decay_stats、psi_stats 三个 artifact(按英文名检索)
 - 处理:按 file_name + 指标名 merge 为一张「指标×统计量」宽表(DataFrame)
-- 输出:data/{run_id}_stat_wide.csv + {run_id}_stat_wide_merge.json;results 含宽表路径、行数、统计量列清单,预留筛选瀑布表字段供 fst_var_select 写回
+- 输出:runs/{run_id}/data/{run_id}_stat_wide.csv + {run_id}_stat_wide_merge.json;results 含宽表路径、行数、统计量列清单,预留筛选瀑布表字段供 fst_var_select 写回
 - 失败:通用协议;工具未实现(目录树有列,tools/ 下无 stat_merge.py)→ 执行前检查落 tool_missing,停止提示用户
 - 真实样例:未执行,无真实样例
 - 禁止项:只合并不判定;缺工具严禁现场编写替代合并代码
@@ -309,7 +309,7 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 
 - 步骤名:规则初筛(fst_var_select);筛选 Agent;tools/fst_var_select.py;不新增 artifact
 - 前置分析:执行前分析 Agent 调 tools/fst_var_select.py --analyze 产 {run_id}_analysis_fst_var_select.json(IV/PSI 分位分箱表,results.user_confirmed=false);决策点:用户确认阈值写回 user_confirmed=true 后筛选 Agent 才执行本步(口径见 AGENT/analysis_agent.md「初筛前置分析」)
-- 输入:config screen_rules;统计宽表 data/{run_id}_stat_wide.csv
+- 输入:config screen_rules;统计宽表 runs/{run_id}/data/{run_id}_stat_wide.csv
 - 处理:逐规则三要素(stat/op/value)判定,满足保留条件通过,不满足按级别 exclude 剔除/warn 预警;只评估宽表已合并统计量对应的规则;「psi_*」通配行对四项 PSI 生效;gain_ratio 规则受 screen_options.drop_low_importance 开关控制(默认 false,开启时仅在 final_var_select 执行);统计量 null 跳过判定标记预警;输出瀑布表 {rule, dropped_count, remaining_count, cumulative_dropped_ratio}
 - 输出:kept/reason 写回宽表 csv;瀑布表写入 stat_wide_merge 信封 results;初筛存活指标进入 correlation_cluster 与 pre_model_importance
 - 失败:通用协议;工具未实现(tools/ 下无 fst_var_select.py)→ tool_missing
@@ -341,7 +341,7 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 - 步骤名:统计量宽表补齐(stat_wide_complete);统计 Agent;tools/stat_merge.py(第二次调用)
 - 输入:统计宽表;correlation_cluster、pre_model_importance artifact
 - 处理:簇号 cluster_id、gain/gain_ratio/rank/gain_pos_folds/fold_inclusion_rate 并入宽表;被 fst_var_select 剔除指标对应字段填 null
-- 输出:更新 data/{run_id}_stat_wide.csv + {run_id}_stat_wide_complete.json;补齐后完整统计宽表是 final_var_select 直接上游
+- 输出:更新 runs/{run_id}/data/{run_id}_stat_wide.csv + {run_id}_stat_wide_complete.json;补齐后完整统计宽表是 final_var_select 直接上游
 - 失败:通用协议;工具未实现(stat_merge.py 缺失)→ tool_missing
 - 真实样例:未执行,无真实样例
 - 禁止项:只补齐不判定;缺工具严禁现场编写替代代码
@@ -369,7 +369,7 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 ### 15. SHAP贡献分析(shap_contrib_analysis)
 
 - 步骤名:SHAP贡献分析(shap_contrib_analysis);建模 Agent;tools/shap_contrib.py
-- 输入:bayes_search 信封 trials;建模宽表 data/{run_id}_joined.csv;config params_sort_rules/shap_top_n(默认 20),重训与指标口径同 bayes_search(search/data.model_split/score/binning)
+- 输入:bayes_search 信封 trials;建模宽表 runs/{run_id}/data/{run_id}_joined.csv;config params_sort_rules/shap_top_n(默认 20),重训与指标口径同 bayes_search(search/data.model_split/score/binning)
 - 处理:复用 rank_trials(status 前置同超参挑选)排序取 TOP shap_top_n;逐 trial 按 bayes_search 同口径重训(random_state=trial 值、test 早停、best_iteration);booster.predict(pred_contrib=True) 精确 TreeSHAP 算 test/oot 两群体贡献漂移:share=群体内 mean_abs_shap 占比,share_delta=|share_oot−share_test|∈[0,1];逐 trial drift_table+摘要 3 列(shap_max_drift_ratio/shap_max_drift_feature/shap_mean_share_delta),cross_trial 逐特征汇总按 mean_share_delta 降序;LLM 读漂移表产文本调整建议落 llm_advice(AGENTS.md 3.1 例外二,固定标注「仅参考建议，不构成决策」);口径见 AGENT/modeling_agent.md「SHAP贡献分析」
 - 输出:{run_id}_shap_contrib_analysis.json,results={shap_top_n, sort_rules, trials, cross_trial, llm_advice, warning?};summary={n_trials_analyzed, top_drift_feature, max_share_delta}
 - 失败:通用协议;排序 metric 缺失/null → business_error;oot 空集/单类 → 漂移字段与 llm_advice 置 null+warning 正常落库
@@ -390,8 +390,8 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 
 - 步骤名:正式建模评估(model_train_eval);建模 Agent;tools/model_train.py
 - 输入:final_var_select selected 指标;hyperparam_choose chosen_params(必含 random_state);stat_wide_merge 信封 → 统计量宽表(common.stats_io.load_stat_wide,入模变量信息纯抽取用);config search.num_boost_round/early_stopping_rounds/lift_points、data.model_split.test_size、data.month_col、binning.eval_bins/psi_bins/dist_plot_bins(默认 20,分布图直方图箱数)、score、shape_rules
-- 处理:训练口径与 bayes_search 完全一致(base_data 行 train_test_split(random_state=chosen_params 值)划 train/test、test 早停、best_iteration 预测概率转 score,oot 仅报告);训练后 booster.save_model 落 models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path 交 model_save 登记保存校验;评估指标对齐 bayes_search trials 行口径(importance_features/n_trees/三群体 KS/AUC/LIFT 18 列/PSI 3 列/shape/rank 6 判断列,统一在 score 上算,见 AGENT/modeling_agent.md「score 口径」);bin_tables{train,test,oot} 等频 eval_bins 箱表(箱、区间、样本、坏数、坏率、累计占比、lift);distribution_stats(三群体分位数/跨度/偏度/堆积占比/shape 与 rank 标签);score_psi(base 全体分数 vs oot,等频 psi_bins);模型效果表(裁决 2026-12-07):effect_overall=test+oot 合并群体(oot 空→退化 test),effect_monthly=全量 train+test+oot 按 data.month_col 分组(Total 行+逐月行 month 升序),字段 total/bad/bad_rate/ks/auc/lift_*(分位点复用 search.lift_points,单尾 k 口径),单一类别群体/月 KS/AUC/LIFT 置 null;score_psi_monthly(裁决 2026-12-07 二轮):全量行按 month 分组,adjacent_month 上一月为 base/vs_first_month 首月为 base/vs_last_month 末月为 base,等频 psi_bins 定边界,{month,psi} 序列,单月→三序列空;score_dist_plots(裁决 2026-12-07 二轮):{train,test,oot} 各 {edges,counts,kde_x,kde_y},等宽 dist_plot_bins 直方图+gaussian_kde 100 点网格缩放至 counts 量纲,score 单一唯一值→kde 置 null;feature_info(裁决 2026-12-07 二轮):读统计量宽表按 features 取行,gain=最终模型 gain(非宽表 gain),rank=gain 降序名次并列按 features 顺序,行按 rank 升序,其余字段纯抽取 null 透传,特征行缺失→invalid_data
-- 输出:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, bin_tables, distribution_stats, score_psi, effect_overall, effect_monthly, score_psi_monthly, score_dist_plots, feature_info, warning?} + 模型文件 models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
+- 处理:训练口径与 bayes_search 完全一致(base_data 行 train_test_split(random_state=chosen_params 值)划 train/test、test 早停、best_iteration 预测概率转 score,oot 仅报告);训练后 booster.save_model 落 runs/{run_id}/models/{run_id}_model.txt(num_iteration=best_iteration),信封登记 model_path 交 model_save 登记保存校验;评估指标对齐 bayes_search trials 行口径(importance_features/n_trees/三群体 KS/AUC/LIFT 18 列/PSI 3 列/shape/rank 6 判断列,统一在 score 上算,见 AGENT/modeling_agent.md「score 口径」);bin_tables{train,test,oot} 等频 eval_bins 箱表(箱、区间、样本、坏数、坏率、累计占比、lift);distribution_stats(三群体分位数/跨度/偏度/堆积占比/shape 与 rank 标签);score_psi(base 全体分数 vs oot,等频 psi_bins);模型效果表(裁决 2026-12-07):effect_overall=test+oot 合并群体(oot 空→退化 test),effect_monthly=全量 train+test+oot 按 data.month_col 分组(Total 行+逐月行 month 升序),字段 total/bad/bad_rate/ks/auc/lift_*(分位点复用 search.lift_points,单尾 k 口径),单一类别群体/月 KS/AUC/LIFT 置 null;score_psi_monthly(裁决 2026-12-07 二轮):全量行按 month 分组,adjacent_month 上一月为 base/vs_first_month 首月为 base/vs_last_month 末月为 base,等频 psi_bins 定边界,{month,psi} 序列,单月→三序列空;score_dist_plots(裁决 2026-12-07 二轮):{train,test,oot} 各 {edges,counts,kde_x,kde_y},等宽 dist_plot_bins 直方图+gaussian_kde 100 点网格缩放至 counts 量纲,score 单一唯一值→kde 置 null;feature_info(裁决 2026-12-07 二轮):读统计量宽表按 features 取行,gain=最终模型 gain(非宽表 gain),rank=gain 降序名次并列按 features 顺序,行按 rank 升序,其余字段纯抽取 null 透传,特征行缺失→invalid_data
+- 输出:{run_id}_model_train_eval.json,{chosen_params, features, metrics, model_path, bin_tables, distribution_stats, score_psi, effect_overall, effect_monthly, score_psi_monthly, score_dist_plots, feature_info, warning?} + 模型文件 runs/{run_id}/models/{run_id}_model.txt;summary={oot_auc, oot_ks, score_psi, oot_rows}
 - 失败:通用协议;oot 空集/单类 → oot 指标、含 oot 的 PSI、bin_tables.oot、distribution_stats.oot、score_psi、score_dist_plots.oot 置 null+warning 正常落库;month 列缺失 → invalid_data
 - 真实样例:未执行,无真实样例
 - 禁止项:oot 不得参与训练/早停;评估指标只能由 tools/ 计算;划分口径见建模 Agent「划分口径」
@@ -404,14 +404,14 @@ L2_TEMPLATE = """## L2 步骤契约(19 步全展开)
 - 输出:{run_id}_model_save.json,{model_path, summary};本步零 config 键
 - 失败:通用协议;任一校验失败 → business_error,hint 提示重跑 model_train_eval
 - 真实样例:未执行,无真实样例
-- 禁止项:模型文件不入 git(models/ 在 .gitignore)
+- 禁止项:模型文件不入 git(runs/ 在 .gitignore)
 
 ### 19. 最终报告(final_report)
 
 - 步骤名:最终报告(final_report);分析 Agent;tools/final_report.py
 - 输入:model_train_eval 信封(按英文名检索)
 - 处理:6 sheet 固定顺序(裁决 2026-12-07 二轮):参数与特征(chosen_params 两列表+features 清单)/模型效果(纯表两模块无图:effect_overall 单行表+effect_monthly Total 行+逐月行)/模型稳定性(PSI 3 行表+柱状图保留;score_psi_monthly 三月度明细表 adjacent_month/vs_first_month/vs_last_month,无新增图;原 PSI sheet 更名,原 score_psi sheet 删除)/分箱排序(bin_tables 三群体堆叠+bad_rate 折线图)/分布统计(distribution_stats 三群体表+spread 柱状图;score_dist_plots 三张直方图+kde 趋势线组合图,oot null 跳过)/入模变量信息(feature_info 纯表 rank 升序,无图);每 sheet 末行数据下一行写口径注释;全 sheet 零计算纯抽取 model_train_eval 信封;LLM 解读=临时分析(用户请求驱动,可新建 tools/ 函数承载计算,数值仍出自 tools/,结论不落库,固定标注「仅临时分析，结论仅作参考」,AGENTS.md 3.1 例外)
-- 输出:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx;区别于分析文件 {run_id}_analysis_<步骤英文名>.json(后者不入 WORKFLOW、不作任何步骤数据输入依赖)
+- 输出:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + runs/{run_id}/reports/{run_id}_final_report.xlsx;区别于分析文件 {run_id}_analysis_<步骤英文名>.json(后者不入 WORKFLOW、不作任何步骤数据输入依赖)
 - 失败:通用协议;依赖缺失(xlsxwriter)→ tool_missing 提示安装命令
 - 真实样例:未执行,无真实样例
 - 禁止项:禁止凭空捏造和假设;数值只能由 tools/ 计算;临时分析结论禁止落库

@@ -15,7 +15,7 @@ ERROR_CODES = {"missing_param", "invalid_param", "business_error", "invalid_data
 
 
 def env_path(run_id, step):
-    return Path("artifacts") / run_id / f"{run_id}_{step}.json"
+    return Path("runs") / run_id / "artifacts" / f"{run_id}_{step}.json"
 
 
 def read_env(run_id, step):
@@ -30,7 +30,7 @@ def expected_artifact_names():
 def check_final_state(run_id, expect_csv=False, expect_xlsx=False):
     """终态检查器:返回 {检查名: (ok, detail)},不抛异常,由调用方断言"""
     checks = {}
-    files = sorted(Path("artifacts", run_id).glob(f"{run_id}_*.json"))
+    files = sorted(Path("runs", run_id, "artifacts").glob(f"{run_id}_*.json"))
     names = {f.stem.removeprefix(f"{run_id}_") for f in files}
     checks["artifact_complete"] = (names == expected_artifact_names(), sorted(names))
     bad = []
@@ -56,14 +56,14 @@ def check_final_state(run_id, expect_csv=False, expect_xlsx=False):
     n_select = len(read_env(run_id, "final_var_select")["results"]["selected"])
     checks["feature_monotonic"] = (n_join >= n_screen >= n_select >= 1, [n_join, n_screen, n_select])
     # 产物文件(mock 通路不产 xlsx/csv,按场景开关)
-    outs = {"model": Path("models", f"{run_id}_model.txt").exists()}
+    outs = {"model": Path("runs", run_id, "models", f"{run_id}_model.txt").exists()}
     if expect_xlsx:
-        outs["xlsx"] = Path("reports", f"{run_id}_final_report.xlsx").exists()
+        outs["xlsx"] = Path("runs", run_id, "reports", f"{run_id}_final_report.xlsx").exists()
     if expect_csv:
-        outs["joined_csv"] = Path("data", f"{run_id}_joined.csv").exists()
-        outs["stat_wide_csv"] = Path("data", f"{run_id}_stat_wide.csv").exists()
+        outs["joined_csv"] = Path("runs", run_id, "data", f"{run_id}_joined.csv").exists()
+        outs["stat_wide_csv"] = Path("runs", run_id, "data", f"{run_id}_stat_wide.csv").exists()
     checks["output_files"] = (all(outs.values()), outs)
-    errs = list(Path("errors").glob("*/*.json")) if Path("errors").exists() else []
+    errs = list(Path("runs").glob("*/errors/*.json"))
     checks["no_error_envelope"] = (not errs, [str(p) for p in errs])
     return checks
 
@@ -71,7 +71,7 @@ def check_final_state(run_id, expect_csv=False, expect_xlsx=False):
 def check_failure_envelope(run_id, step, code, hint_substr):
     """失败协议检查(协议 5.3/6):errors/ 信封完整、error 三要素、语义码枚举、hint 可执行、无成功信封"""
     checks = {}
-    p = Path("errors") / run_id / f"{run_id}_{step}.json"
+    p = Path("runs") / run_id / "errors" / f"{run_id}_{step}.json"
     checks["failure_envelope_exists"] = (p.exists(), str(p))
     if p.exists():
         env = json.loads(p.read_text(encoding="utf-8"))
@@ -122,13 +122,14 @@ class TrajectoryRecorder:
 
 def check_data_redline():
     """数据红线(AGENTS.md 8.2):测试沙箱内不得留真实业务数据痕迹,仅合成/脱敏数据可用"""
-    leaks = [p.name for p in Path("data").glob("*") if p.name != ".gitignore"] if Path("data").exists() else []
+    leaks = [str(p) for p in Path("runs").glob("*/data/*") if p.name != ".gitignore"]
+    leaks += [str(p) for p in Path("data").glob("*") if p.name != ".gitignore"] if Path("data").exists() else []
     return {"data_sandbox_clean": (not leaks, leaks)}
 
 
 def read_token_usage(run_id):
-    """成本账:聚合 workspace/{run_id}/token_usage.json(真实 API 调用账本,llm_client 原子写);桩通路无账本返回零"""
-    p = Path("workspace") / run_id / "token_usage.json"
+    """成本账:聚合 runs/{run_id}/session/token_usage.json(真实 API 调用账本,llm_client 原子写);桩通路无账本返回零"""
+    p = Path("runs") / run_id / "session" / "token_usage.json"
     if not p.exists():
         return {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "by_category": {}}
     recs = json.loads(p.read_text(encoding="utf-8"))
@@ -144,7 +145,7 @@ def read_token_usage(run_id):
 def snapshot_envelopes(run_id):
     """信封时间戳快照:断点恢复场景断言上游未被重跑重写"""
     return {f.name: json.loads(f.read_text(encoding="utf-8"))["timestamp"]
-            for f in Path("artifacts", run_id).glob("*.json")}
+            for f in Path("runs", run_id, "artifacts").glob("*.json")}
 
 
 def _repo_version():

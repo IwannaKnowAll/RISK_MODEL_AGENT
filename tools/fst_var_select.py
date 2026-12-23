@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[0]))  # tools/ 入 path,
 import numpy as np
 import pandas as pd
 
+from common import paths
 from common.artifact import BusinessError, InvalidDataError, print_status, read_latest, write_artifact
 from common.rules import rule_passes, validate_rules
 
@@ -71,7 +72,7 @@ def fst_var_select(cfg, run_id):
     wide["reason"] = [";".join(n) for n in notes]
     wide.to_csv(env["results"]["wide_path"], index=False)
     env["results"]["waterfall"] = waterfall
-    env_path = Path("artifacts") / run_id / f"{run_id}_stat_wide_merge.json"
+    env_path = paths.artifact_path(run_id, f"{run_id}_stat_wide_merge.json")
     env_path.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"waterfall": waterfall}, {"input_features": n0, "survivors": survivors}
 
@@ -227,13 +228,13 @@ if __name__ == "__main__":
     except (NotImplementedError, ImportError) as e:
         out = write_artifact(args.run_id, STEP, TOOL, params=params, status="tool_missing",
                              error={"code": "tool_missing", "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},
-                             out_dir="errors", name=err_name)
+                             name=err_name)
         print_status(out, "tool_missing", {})
         sys.exit(3)
     except InvalidDataError as e:
         out = write_artifact(args.run_id, STEP, TOOL, params=params, status="invalid_data",
                              error={"code": e.code, "message": e.message, "hint": e.hint},
-                             out_dir="errors", name=err_name)
+                             name=err_name)
         print_status(out, "invalid_data", {})
         sys.exit(4)
     except Exception as e:
@@ -241,10 +242,10 @@ if __name__ == "__main__":
                if isinstance(e, BusinessError)
                else {"code": "business_error", "message": str(e), "hint": "检查输入数据与 config 后重跑本步"})
         out = write_artifact(args.run_id, STEP, TOOL, params=params, status="error",
-                             error=err, out_dir="errors", name=err_name)
+                             error=err, name=err_name)
         print_status(out, "error", {})
         sys.exit(2)
     # 状态行 out:--analyze 指向分析文件;常规指向承载瀑布表的 stat_wide_merge 信封
     out_name = (f"{args.run_id}_analysis_{STEP}.json" if args.analyze
                 else f"{args.run_id}_stat_wide_merge.json")
-    print_status(str(Path("artifacts") / args.run_id / out_name), "success", summary)
+    print_status(str(paths.artifact_path(args.run_id, out_name)), "success", summary)

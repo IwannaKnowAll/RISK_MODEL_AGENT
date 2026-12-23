@@ -26,7 +26,8 @@ def _free_port():
 @pytest.fixture
 def live_server(tmp_path, monkeypatch):
     """沙箱 server:ROOT 指向临时目录(仅拷入 index.html 与 default_config),后台线程起 uvicorn"""
-    (tmp_path / "config" / "runs").mkdir(parents=True)
+    (tmp_path / "runs").mkdir(parents=True)
+    (tmp_path / "config").mkdir()
     shutil.copyfile(ROOT / "config" / "default_config.json", tmp_path / "config" / "default_config.json")
     (tmp_path / "webui").mkdir()
     shutil.copyfile(ROOT / "webui" / "index.html", tmp_path / "webui" / "index.html")

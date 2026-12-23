@@ -9,7 +9,7 @@
 - 初筛前置分析(规则初筛 fst_var_select 前置,不入 WORKFLOW):调 tools/fst_var_select.py --analyze 产三张参考表(分位总览 quantile_overview/阈值敏感性 sensitivity/预设方案 presets),再调 LLM 产阈值建议写回 llm_advice(AGENTS.md 3.1 例外三);用户确认阈值写回分析信封 user_confirmed=true 后,筛选 Agent 才执行初筛(决策门控非数据输入依赖)
 - 终筛前置分析(指标终筛 final_var_select 前置,不入 WORKFLOW):调 tools/final_var_select.py --analyze 产三块参考数据(指标统计表 feature_stats/簇内对比 cluster_compare/重要度分布 importance_dist),再调 LLM 产删除建议写回 llm_advice(AGENTS.md 3.1 例外三);用户确认标记删除写回分析信封 user_confirmed=true 后,筛选 Agent 才执行终筛(决策门控非数据输入依赖)
 - 前置分析异步辅助(清洗/初筛/终筛通用,不入 WORKFLOW、不经调度路由):scheduler.locate_next 发现分析信封缺失直接返回 paused+analysis_pending(清洗 agent=preprocess_agent,初筛/终筛 agent=screen_agent),确认卡立即产出、不经调度门;webui server 遇 analysis_pending 附 analysis_error 并自动后台线程直调本 Agent(事件 analysis_start/analysis_done/analysis_failed,/steps 下发 analysis_error_envelope),CLI main.py 遇 advance 返 analysis_pending 同步直调本 Agent 后同参再 advance;分析失败不阻塞确认,重新分析入口 POST /api/runs/{run_id}/analysis(门控 paused+analysis_pending 且 step 匹配否则 409;分析进行中或分析信封已存在 409);LLM 调用前与 llm_advice 写回前复核上游信封 timestamp(清洗→column_role_infer,初筛→stat_wide_merge,终筛→stat_wide_complete),变更/缺失→作废:删未确认分析信封+落 errors/ 分析名失败信封(code=business_error,message=前置分析已失效:上游变更或回退,请重新分析),已确认则弃写回返原成功行;信封读写持 per-run analysis_lock(tools/common/artifact.py),写分析成功信封保留旧 user_confirmed=true
-- 最终报告(final_report):调用 tools/final_report.py,读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与 artifact;final_report 是 WORKFLOW 步骤,其 artifact 区别于 analysis 文件
+- 最终报告(final_report):调用 tools/final_report.py,读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 runs/{run_id}/reports/{run_id}_final_report.xlsx 与 artifact;final_report 是 WORKFLOW 步骤,其 artifact 区别于 analysis 文件
 - 临时分析(final_report 分析阶段,AGENTS.md 3.1 例外一):用户请求驱动,可新建 tools/ 函数承载计算,数值仍须出自 tools/;LLM 分析结论不落库,输出固定标注「仅临时分析，结论仅作参考」
 - 输出的任何分析必须基于项目落库的文件内容生成，禁止凭空捏造和假设
 - 职责边界未提到的操作禁止执行
@@ -17,7 +17,7 @@
 
 上下游接口:
 - 输入:artifacts/、建模宽表(只读);清洗前置分析输入=原始 data_X 全量 + column_role_infer 信封(feature 列与 column_mapping)+ config data.clean_presets 与 clean_analysis;初筛前置分析输入=stat_wide_merge 信封 → 统计宽表 + config screen_analysis;终筛前置分析输入=stat_wide_complete 产出的完整统计宽表 + config screen_analysis.final_cols
-- 输出:{run_id}_analysis_<步骤英文名>.json 分析建议;最终报告(final_report)artifact + reports/{run_id}_final_report.xlsx;清洗前置分析输出={run_id}_analysis_pre_join_clean.json(user_confirmed 作清洗决策门控);初筛前置分析输出={run_id}_analysis_fst_var_select.json(user_confirmed 作初筛决策门控);终筛前置分析输出={run_id}_analysis_final_var_select.json(user_confirmed 作终筛决策门控,llm_advice 仅参考建议)
+- 输出:{run_id}_analysis_<步骤英文名>.json 分析建议;最终报告(final_report)artifact + runs/{run_id}/reports/{run_id}_final_report.xlsx;清洗前置分析输出={run_id}_analysis_pre_join_clean.json(user_confirmed 作清洗决策门控);初筛前置分析输出={run_id}_analysis_fst_var_select.json(user_confirmed 作初筛决策门控);终筛前置分析输出={run_id}_analysis_final_var_select.json(user_confirmed 作终筛决策门控,llm_advice 仅参考建议)
 - 与预处理 Agent:清洗前置分析供用户确认替换值,确认后预处理 Agent 执行拼表前清洗(pre_join_clean);本 Agent 不执行清洗
 - 与筛选 Agent:初筛前置分析供用户定阈值、终筛前置分析供用户标记删除,确认后筛选 Agent 执行对应筛选步;本 Agent 不做筛选判定
 
@@ -71,7 +71,7 @@
   - 入模变量信息:feature_info 纯表(rank/feature/gain/missing_rate/iv_total/iv_train_test/iv_oot/psi_train_test_vs_oot/iv_decay_rate,rank 升序),无图
   - 显示样式(2026-12-17 裁决,纯显示层数值与信封不动,样式常量工具内不入 config):数据表头深蓝底白字加粗,全二维表居中+淡灰(#D9D9D9)所有框线,自适应列宽;不冻结首行;全 sheet 隐藏网格线,有文字单元格(含模块标题)均带淡灰框线;口径 sheet 正文黑字不斜体、含义/备注固定宽(45/70)换行、所属sheet 列超链接(格式同正文,覆盖默认蓝色下划线);bad_rate 数据条按群体独立刻度(逐月红/train蓝/test红/oot红);PSI 红白绿三色色阶中点绝对值 0.1;图表统一 600x300、图例置底、无边框、淡灰网格线;kde 分布图专项 1200x320、横轴标签旋转 45°、每 10 点显示 1 标签
   - 依赖 xlsxwriter(缺失 → tool_missing,AGENTS.md 6)
-- 产物:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + reports/{run_id}_final_report.xlsx
+- 产物:{run_id}_final_report.json,results={xlsx_path, sheets, source_artifacts} + runs/{run_id}/reports/{run_id}_final_report.xlsx
 - LLM 解读=临时分析:用户请求驱动,可新建 tools/ 函数承载计算(数值仍出自 tools/),结论不落库,输出固定标注「仅临时分析，结论仅作参考」(AGENTS.md 3.1 例外)
 
 【config 片段(本 Agent 相关键)】

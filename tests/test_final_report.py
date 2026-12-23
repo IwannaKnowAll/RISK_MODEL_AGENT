@@ -16,7 +16,7 @@ from final_report import SHEETS, final_report
 
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 LIFT_PCT = ["5pct", "10pct", "20pct"]
-XLSX = f"reports/{RUN}_final_report.xlsx"
+XLSX = f"runs/{RUN}/reports/{RUN}_final_report.xlsx"
 
 
 def _bin_rows():
@@ -55,7 +55,7 @@ def _results(oot=True):
     return {"chosen_params": {"num_leaves": 4, "learning_rate": 0.1, "random_state": 7},
             "features": ["f_signal", "f_noise"],
             "metrics": metrics,
-            "model_path": f"models/{RUN}_model.txt",
+            "model_path": f"runs/{RUN}/models/{RUN}_model.txt",
             "bin_tables": {"train": _bin_rows(), "test": _bin_rows(), "oot": _bin_rows() if oot else None},
             "distribution_stats": {"train": _dist(), "test": _dist(), "oot": _dist() if oot else None},
             "score_psi": 0.015 if oot else None,
@@ -132,7 +132,7 @@ def test_results_summary_schema(sandbox, envelope):
     assert set(results) == {"xlsx_path", "sheets", "source_artifacts"}
     assert results["xlsx_path"] == XLSX
     assert results["sheets"] == ["口径"] + SHEETS
-    assert results["source_artifacts"] == [f"artifacts/{RUN}/{RUN}_model_train_eval.json"]
+    assert results["source_artifacts"] == [f"runs/{RUN}/artifacts/{RUN}_model_train_eval.json"]
     assert summary == {"sheets": 7, "xlsx_path": XLSX}
 
 
@@ -282,7 +282,7 @@ def test_cli_success(sandbox, envelope, cfg):
     assert r.returncode == 0
     assert len(r.stdout.strip().splitlines()) == 1
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_final_report.json"
+    assert s["status"] == "success" and s["out"] == f"runs/{RUN}/artifacts/{RUN}_final_report.json"
     assert s["summary"] == {"sheets": 7, "xlsx_path": XLSX}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "final_report" and env["tool"] == "tools/final_report.py"
@@ -296,7 +296,7 @@ def test_cli_upstream_missing(sandbox, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_final_report.json"
+    assert s["status"] == "error" and s["out"] == f"runs/{RUN}/errors/{RUN}_final_report.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "business_error" and env["results"] == {}
 
@@ -318,7 +318,7 @@ def test_xlsxwriter_missing(sandbox, envelope, monkeypatch, capsys):
     out = capsys.readouterr().out.strip()
     assert len(out.splitlines()) == 1
     s = json.loads(out)
-    assert s["status"] == "tool_missing" and s["out"] == f"errors/{RUN}/{RUN}_final_report.json"
+    assert s["status"] == "tool_missing" and s["out"] == f"runs/{RUN}/errors/{RUN}_final_report.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["status"] == "tool_missing" and env["results"] == {}
     assert env["error"]["code"] == "tool_missing"

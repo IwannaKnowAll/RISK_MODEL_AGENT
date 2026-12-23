@@ -8,6 +8,7 @@ from qwen_agent.tools.base import BaseTool, register_tool
 
 from agents import llm_client
 from agents.tool_runner import run_tool
+from tools.common import paths
 from tools.common.artifact import BusinessError, read_latest, write_artifact
 from tools.common.eval_tables import rank_trials
 
@@ -21,7 +22,7 @@ class ModelingAgent(BaseTool):
         "properties": {
             "step": {"type": "string", "enum": ["bayes_search", "shap_contrib_analysis", "hyperparam_choose", "model_train_eval", "model_save"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "config": {"type": "string", "description": "配置文件路径,默认 config/runs/{run_id}.json(run 级 config)"},
+            "config": {"type": "string", "description": "配置文件路径,默认 runs/{run_id}/config.json(run 级 config)"},
         },
         "required": ["step", "run_id"],
     }
@@ -29,7 +30,7 @@ class ModelingAgent(BaseTool):
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
-        cfg = p.get("config") or f"config/runs/{run_id}.json"
+        cfg = p.get("config") or str(paths.run_config_path(run_id))
         if step == "bayes_search":
             return run_tool("tools/bayes_search.py", run_id, "bayes_search", cfg)
         if step == "shap_contrib_analysis":
@@ -45,8 +46,7 @@ class ModelingAgent(BaseTool):
             run_id, step, "agents/modeling_agent.py", params=p, status="error",
             error={"code": "invalid_param",
                    "message": f"未知步骤:{step}",
-                   "hint": "step 须为 bayes_search/shap_contrib_analysis/hyperparam_choose/model_train_eval/model_save 之一"},
-            out_dir="errors")
+                   "hint": "step 须为 bayes_search/shap_contrib_analysis/hyperparam_choose/model_train_eval/model_save 之一"})
         return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
 
 #============== 业务逻辑 ===============
@@ -56,7 +56,7 @@ class ModelingAgent(BaseTool):
         本 Agent 读 drift_table/cross_trial 调 LLM 产文本调整建议写回 llm_advice
         (AGENTS.md 3.1 例外二:数值只出自 tools/,LLM 仅产文本建议,固定标注不构成决策)"""
         run_id = p["run_id"]
-        cfg_path = p.get("config") or f"config/runs/{run_id}.json"
+        cfg_path = p.get("config") or str(paths.run_config_path(run_id))
         line = run_tool("tools/shap_contrib.py", run_id, "shap_contrib_analysis", cfg_path)
         r = json.loads(line)
         if r["status"] != "success":
@@ -88,7 +88,7 @@ class ModelingAgent(BaseTool):
         读贝叶斯寻参(bayes_search)信封 trials,rank_trials 加 status 列并按 params_sort_rules 加权排序
         取 TOP top_n_trials 候选;默认 chosen=排序第 1 名参数列,user_confirmed=false 待用户确认"""
         run_id = p["run_id"]
-        cfg_path = p.get("config") or f"config/runs/{run_id}.json"
+        cfg_path = p.get("config") or str(paths.run_config_path(run_id))
         cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
         if cfg.get("mock_mode"):
             # MOCK 通路:取寻参首位 trial 为 chosen,协议与真实实现一致
@@ -108,7 +108,7 @@ class ModelingAgent(BaseTool):
             # 协议 4.5:业务失败先落失败信封到 errors/ 再返回统一状态行
             out = write_artifact(
                 run_id, "hyperparam_choose", "agents/modeling_agent.py", params=p, status="error",
-                error={"code": e.code, "message": e.message, "hint": e.hint}, out_dir="errors")
+                error={"code": e.code, "message": e.message, "hint": e.hint})
             return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
         first = candidates[0]  # 默认 chosen=排序第 1 名
         chosen_params = {k: first[k] for k in cfg["search"]["search_space"]}  # 参数列=search_space 键

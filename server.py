@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # server.py — Web 前端 server 层(FastAPI + uvicorn,浏览器原生 HTML,零 CDN)
 # 用法:python server.py(固定 127.0.0.1:8003)
-# 信封即状态唯一事实源:状态判定复用 agents/scheduler.locate_next;会话记忆落 workspace/{run_id}/session.json
+# 信封即状态唯一事实源:状态判定复用 agents/scheduler.locate_next;会话记忆落 runs/{run_id}/session/session.json
 # T1:只读端点+静态托管;T3:起 run + 流式对话(SSE)
 import json
 import os
@@ -33,6 +33,7 @@ from agents.tool_runner import run_tool
 from agents.llm_client import LLM_config, LLM_UNITS, write_model_overrides, resolve_model
 from agents.main_agent import build_main_agent
 from agents.param_parser import parse_query
+from tools.common import paths
 from tools.common.io_utils import new_run_id
 from tools.common.artifact import analysis_lock, write_artifact
 from tools.role_precheck import derive_column_mapping, derive_join_keys, precheck as role_precheck_calc
@@ -56,31 +57,22 @@ def _turn_anchor(state):
 #============== run 扫描与状态判定 ===============
 
 RUN_ID_RE = re.compile(r"^(\d{8}_\d{6})_")  # run_id 格式 YYYYMMDD_HHMMSS(协议 5.4)
-RUN_DIR_RE = re.compile(r"^\d{8}_\d{6}$")  # artifacts/errors 一级子目录名全匹配 run_id
+RUN_DIR_RE = re.compile(r"^\d{8}_\d{6}$")  # runs/ 一级子目录名全匹配 run_id
 
 
 def _scan_run_ids():
-    """扫描 run 级 config 文件名与 artifacts/、errors/ 一级 run 子目录名,按 run_id 归组,倒序返回。
-    config/runs 为 run 存在事实源(起 run 即复制):新 run 信封落库前即可见"""
-    ids = set()
-    p = ROOT / "config/runs"
-    if p.exists():
-        for f in p.glob("*.json"):
-            m = re.match(r"^(\d{8}_\d{6})\.json$", f.name)
-            if m:
-                ids.add(m.group(1))
-    for d in ("artifacts", "errors"):
-        p = ROOT / d
-        if p.exists():
-            for sub in p.iterdir():
-                if sub.is_dir() and RUN_DIR_RE.match(sub.name):
-                    ids.add(sub.name)
-    return sorted(ids, reverse=True)
+    """扫描 runs/ 一级 run 子目录名,倒序返回(run 级聚合:config/信封/数据/会话均在 run 目录内)。
+    起 run 即建 run 目录复制 config:新 run 信封落库前即可见"""
+    p = ROOT / paths.RUNS_DIR
+    if not p.exists():
+        return []
+    return sorted((sub.name for sub in p.iterdir()
+                   if sub.is_dir() and RUN_DIR_RE.match(sub.name)), reverse=True)
 
 
 def _read_error_envelope(run_id, step):
-    """读 errors/{run_id}/{run_id}_{step}.json 失败信封;缺失返回 None"""
-    path = ROOT / "errors" / run_id / f"{run_id}_{step}.json"
+    """读 runs/{run_id}/errors/{run_id}_{step}.json 失败信封;缺失返回 None"""
+    path = ROOT / paths.error_path(run_id, f"{run_id}_{step}.json")
     if not path.exists():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
@@ -177,8 +169,8 @@ def _check_run_id(run_id):
 
 
 def _session_path(run_id):
-    """run 级会话记忆落盘路径(workspace/ 已 gitignore)"""
-    return ROOT / "workspace" / run_id / "session.json"
+    """run 级会话记忆落盘路径(runs/ 已 gitignore)"""
+    return ROOT / paths.session_dir(run_id) / "session.json"
 
 
 def _save_session(sess):
@@ -224,7 +216,7 @@ class RunEvents:
 
 class RunSession:
     """单 run 会话:主 Agent 实例+对话历史+入参登记;lock 保证同 run 串行推进;
-    会话记忆持久化 workspace/{run_id}/session.json,服务重启后懒恢复(bot/lock 不持久化)"""
+    会话记忆持久化 runs/{run_id}/session/session.json,服务重启后懒恢复(bot/lock 不持久化)"""
 
     def __init__(self, run_id):
         self.run_id = run_id
@@ -277,7 +269,7 @@ def create_run():
     开场引导(scheduler.opening_text 单源)注入会话历史:确定性直回不经 LLM、不推进流程、零信封,
     注入纪律与 _echo_turn 对齐(msg_marks 先记锚再入 messages);step_idx=None 不锚步骤,回退不截开场白"""
     run_id = new_run_id()
-    run_cfg = ROOT / "config" / "runs" / f"{run_id}.json"
+    run_cfg = ROOT / paths.run_config_path(run_id)
     run_cfg.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT / "config" / "default_config.json", run_cfg)
     sess = _get_session(run_id)
@@ -370,7 +362,7 @@ def _analysis_bg(sess, run_id, step):
         error = {"code": "unknown_error", "message": str(e),
                  "hint": "在确认卡点「重新分析」重试"}
         write_artifact(run_id, step, "server.py", params={"step": step}, status="error",
-                       error=error, out_dir="errors", name=f"{run_id}_analysis_{step}.json")
+                       error=error, name=f"{run_id}_analysis_{step}.json")
         _emit_analysis(sess, {"type": "analysis_failed", "step": step, "label": label,
                               "error": {"code": "unknown_error", "message": str(e)}})
     finally:
@@ -595,8 +587,7 @@ def _chat_turn(sess, run_id, query, q):
         err_step = _err_step(loc) or _STEP_ORDER[-1]
         out = write_artifact(run_id, err_step, "server.py", params={"query": query}, status="error",
                              error={"code": "unknown_error", "message": str(e),
-                                    "hint": f"检查入参与环境后重试{step_label(err_step)}"},
-                             out_dir="errors")
+                                    "hint": f"检查入参与环境后重试{step_label(err_step)}"})
         q.put({"type": "error", "message": str(e), "out": out})
     finally:
         _save_session(sess)  # 单点落盘:覆盖通用工具早退分支与异常路径
@@ -608,8 +599,8 @@ def _chat_turn(sess, run_id, query, q):
 def chat(run_id: str, query: str = Body(..., embed=True)):
     """流式对话(SSE):state→token*→done/error;同 run 串行,推进中返回 409"""
     _check_run_id(run_id)
-    if not (ROOT / "config" / "runs" / f"{run_id}.json").exists():
-        raise HTTPException(status_code=404, detail=f"run 级 config 不存在:config/runs/{run_id}.json,先起 run 或核对 run_id")
+    if not (ROOT / paths.run_config_path(run_id)).exists():
+        raise HTTPException(status_code=404, detail=f"run 级 config 不存在:runs/{run_id}/config.json,先起 run 或核对 run_id")
     if not LLM_config["api_key"]:
         raise HTTPException(status_code=400, detail="缺少环境变量 DEEPSEEK_API_KEY,设置后重启 server")
     sess = _get_session(run_id)
@@ -664,10 +655,10 @@ _TOKEN_NODES = ("column_role_infer", "clean_pre_analysis", "fst_pre_analysis", "
 
 @app.get("/api/runs/{run_id}/tokens")
 def run_tokens(run_id: str):
-    """run 级 token 用量聚合:事实源 workspace/{run_id}/token_usage.json(逐次真实 API 调用记录),
+    """run 级 token 用量聚合:事实源 runs/{run_id}/session/token_usage.json(逐次真实 API 调用记录),
     文件缺失视为零用量(mock_mode/未对话);返回总量+4 大类+节点推理 5 节点明细"""
     _check_run_id(run_id)
-    path = ROOT / "workspace" / run_id / "token_usage.json"
+    path = ROOT / paths.session_dir(run_id) / "token_usage.json"
     records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
 
     def _zero():
@@ -735,15 +726,15 @@ def _bad_param(msg):
 
 
 def _load_run_config(run_id):
-    path = ROOT / "config" / "runs" / f"{run_id}.json"
+    path = ROOT / paths.run_config_path(run_id)
     if not path.exists():
-        raise HTTPException(status_code=404, detail=f"run 级 config 不存在:config/runs/{run_id}.json")
+        raise HTTPException(status_code=404, detail=f"run 级 config 不存在:runs/{run_id}/config.json")
     return path, json.loads(path.read_text(encoding="utf-8"))
 
 
 def _write_envelope(run_id, step, env):
     """确认写回:原信封整体更新(保留 run_id/tool/timestamp/params 等原字段)"""
-    path = ROOT / "artifacts" / run_id / f"{run_id}_{step}.json"
+    path = ROOT / paths.artifact_path(run_id, f"{run_id}_{step}.json")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(env, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -1081,14 +1072,14 @@ def _rollback_plan(run_id, step):
                + (["analysis_fst_var_select"] if i <= fst_i else [])
                + (["analysis_final_var_select"] if i <= final_i else []))
     for s in targets:
-        for d in ("artifacts", "errors"):
-            p = ROOT / d / run_id / f"{run_id}_{s}.json"
-            if p.exists():
-                will_delete.append(str(p.relative_to(ROOT)))
+        for rel in (paths.artifact_path(run_id, f"{run_id}_{s}.json"),
+                    paths.error_path(run_id, f"{run_id}_{s}.json")):
+            if (ROOT / rel).exists():
+                will_delete.append(str(rel))
     if i == fst_i:
         env = _read_envelope(run_id, "stat_wide_merge")
         if env and "waterfall" in (env.get("results") or {}):
-            will_modify.append({"path": f"artifacts/{run_id}/{run_id}_stat_wide_merge.json",
+            will_modify.append({"path": str(paths.artifact_path(run_id, f"{run_id}_stat_wide_merge.json")),
                                 "key": "results.waterfall"})
     return will_delete, will_modify
 
@@ -1267,35 +1258,19 @@ def turn_rollback(run_id: str, index: int = Body(..., embed=True)):
 
 #============== run 删除(整 run 中间过程与最终结果,预清单→确认→执行,与回退同构) ===============
 
-DELETE_DIRS = ("artifacts", "errors", "data", "models", "reports")
-
-
 def _run_exists(run_id):
-    """run 存在性单源(与 _scan_run_ids 同口径):config 或 artifacts/errors run 子目录任一存在;
-    删除门控用它而非 config 必需,消除「列表可见但 config 缺失致删除 404」死锁"""
-    return ((ROOT / "config" / "runs" / f"{run_id}.json").exists()
-            or (ROOT / "artifacts" / run_id).exists()
-            or (ROOT / "errors" / run_id).exists())
+    """run 存在性单源(与 _scan_run_ids 同口径):runs/{run_id} 目录存在;
+    run 级聚合后 config/信封/会话同目录,存在性天然单源"""
+    return (ROOT / paths.run_dir(run_id)).exists()
 
 
 def _delete_plan(run_id):
-    """删除范围:artifacts/errors 的 run 子目录内全部文件(子目录专属该 run,协议 5.1;
-    含 .DS_Store 类杂物,否则残留阻塞 rmdir),data/models/reports 平铺 {run_id}_* 文件
-    + run 级 config,返回相对路径清单"""
-    files = []
-    for d in DELETE_DIRS:
-        sub = d in ("artifacts", "errors")
-        p = ROOT / d / run_id if sub else ROOT / d
-        if p.exists():
-            pat = "*" if sub else f"{run_id}_*"
-            files.extend(str(f.relative_to(ROOT)) for f in sorted(p.glob(pat)) if f.is_file())
-    cfg = ROOT / "config" / "runs" / f"{run_id}.json"
-    if cfg.exists():
-        files.append(str(cfg.relative_to(ROOT)))
-    sess_file = _session_path(run_id)
-    if sess_file.exists():
-        files.append(str(sess_file.relative_to(ROOT)))
-    return files
+    """删除范围:runs/{run_id} 下全部文件(run 目录专属该 run,协议 5.1;
+    含 .DS_Store 类杂物,否则残留阻塞目录移除),返回相对路径清单"""
+    run_root = ROOT / paths.run_dir(run_id)
+    if not run_root.exists():
+        return []
+    return [str(f.relative_to(ROOT)) for f in sorted(run_root.rglob("*")) if f.is_file()]
 
 
 @app.get("/api/runs/{run_id}/delete")
@@ -1309,7 +1284,7 @@ def delete_preview(run_id: str):
 
 @app.post("/api/runs/{run_id}/delete")
 def delete_run(run_id: str):
-    """执行删除:删该 run 全部产物与 run 级 config,会话内存(workspace)一并清除;不可恢复"""
+    """执行删除:删 runs/{run_id} 整目录(产物/config/会话文件),会话内存一并清除;不可恢复"""
     _check_run_id(run_id)
     if not _run_exists(run_id):
         raise HTTPException(status_code=404, detail=f"run 不存在:{run_id}")
@@ -1320,14 +1295,10 @@ def delete_run(run_id: str):
         will_delete = _delete_plan(run_id)
         for rel in will_delete:
             (ROOT / rel).unlink()
-        # artifacts/errors 的 run 子目录清空后移除空目录
-        for d in ("artifacts", "errors"):
-            sub = ROOT / d / run_id
-            if sub.exists() and not any(sub.iterdir()):
-                sub.rmdir()
-        ws = ROOT / "workspace" / run_id
-        if ws.exists():
-            shutil.rmtree(ws)  # 会话记忆目录联删(含残留 tmp)
+        # 文件清空后整目录移除(含空子目录与期间再生杂物,链式原子执行)
+        run_root = ROOT / paths.run_dir(run_id)
+        if run_root.exists():
+            shutil.rmtree(run_root)
         with _sessions_lock:
             _sessions.pop(run_id, None)
     finally:

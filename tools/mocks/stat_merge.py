@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/ 入 path,
 
 import pandas as pd
 
+from common import paths
 from common.artifact import cli_main, read_latest
 
 TOOL = "tools/mocks/stat_merge.py"
@@ -25,7 +26,7 @@ def stat_merge(cfg, run_id):
     wide = frames[0]
     for df in frames[1:]:
         wide = wide.merge(df, on=["file_name", "feature"], how="outer")
-    out = Path("data") / f"{run_id}_stat_wide.csv"
+    out = paths.data_path(run_id, f"{run_id}_stat_wide.csv")
     wide.to_csv(out, index=False)
     stat_columns = [c for c in wide.columns if c not in ("file_name", "feature")]
     # waterfall 键不预留:调度器以「键存在」判规则初筛完成,须由 fst_var_select 写回(scheduler._step_done 特判)

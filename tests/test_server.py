@@ -15,8 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    """沙箱 client:config/artifacts/errors 全落临时目录;default_config 复制入沙箱"""
-    (tmp_path / "config" / "runs").mkdir(parents=True)
+    """沙箱 client:runs/ 与全局 config 全落临时目录;default_config 复制入沙箱"""
+    (tmp_path / "runs").mkdir(parents=True)
+    (tmp_path / "config").mkdir()
     shutil.copyfile(ROOT / "config" / "default_config.json", tmp_path / "config" / "default_config.json")
     monkeypatch.setattr(server, "ROOT", tmp_path)
     monkeypatch.chdir(tmp_path)
@@ -37,8 +38,8 @@ def test_new_run_visible_before_first_envelope(client):
 #============== T5:confirm/retry 端点 ===============
 
 def _mk_env(tmp_path, run_id, step, results=None, status="success"):
-    """落最小合法信封:success→artifacts/{run_id}/,非 success→errors/{run_id}/(含 error 三要素)"""
-    d = tmp_path / ("artifacts" if status == "success" else "errors") / run_id
+    """落最小合法信封:success→runs/{run_id}/artifacts/,非 success→runs/{run_id}/errors/(含 error 三要素)"""
+    d = tmp_path / "runs" / run_id / ("artifacts" if status == "success" else "errors")
     d.mkdir(parents=True, exist_ok=True)
     env = {"run_id": run_id, "step": step, "tool": "t", "timestamp": "2026-12-07T00:00:00+08:00",
            "params": {}, "status": status, "results": results or {}, "summary": {}}
@@ -146,7 +147,7 @@ def test_confirm_invalid_enum_400(client, tmp_path, stub_advance):
     dec["column_roles"][0]["role"] = "not_a_role"
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
     assert resp.status_code == 400 and "invalid_param" in resp.json()["detail"]
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is False
 
 
@@ -163,7 +164,7 @@ def test_confirm_missing_field_400(client, tmp_path, stub_advance):
 def test_confirm_y_row_x_join_x_400(client, tmp_path, stub_advance):
     """B2:data_y 行 join_key 含 x_join_x → 400(标签表不参与 X 间连接)"""
     rid = client.post("/api/runs").json()["run_id"]
-    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg_path = tmp_path / "runs" / rid / "config.json"
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     cfg["data"]["data_y"] = "data/synth_Y.csv"
     cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
@@ -191,14 +192,14 @@ def test_column_role_confirm_writeback(client, tmp_path, stub_advance):
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": _dec_roles()})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
     res = env["results"]
     assert res["phase"] == "confirmed" and res["user_confirmed"] is True
     r0, r1 = res["column_roles"]
     assert r0["role"] == "exclude" and r0["source"] == "user_modified"
     assert r0["suspect"] is True and r0["basis"] == "命中指标字典"
     assert r1["source"] == "inferred"  # 未改动行不改标
-    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    cfg = json.loads((tmp_path / "runs" / rid / "config.json").read_text(encoding="utf-8"))
     assert cfg["data"]["column_mapping"] == {"data_x_1": {"phone_no": "MOBILE_COL"}}
     assert stub_advance == [rid]
 
@@ -207,7 +208,7 @@ def test_confirm_locked_name_and_col_keys_writeback(client, tmp_path, stub_advan
     """B3:锁定角色新列名强制 {ROLE}_COL 大写(用户传任意值无效);
     确认写回 target_col/month_col/ds_cols,month_derive_from 按 mapping 重映射"""
     rid = client.post("/api/runs").json()["run_id"]
-    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg_path = tmp_path / "runs" / rid / "config.json"
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     cfg["data"]["data_y"] = "data/synth_Y.csv"
     cfg["data"]["month_derive_from"] = "ds"
@@ -228,7 +229,7 @@ def test_confirm_locked_name_and_col_keys_writeback(client, tmp_path, stub_advan
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "column_role_infer", "decisions": dec})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_column_role_infer.json").read_text(encoding="utf-8"))
     names = {(r["file_key"], r["column"]): r["new_name"] for r in env["results"]["column_roles"]}
     assert names[("data_x_1", "phone_no")] == "MOBILE_COL"
     assert names[("synth_Y", "label")] == "TARGET_COL"
@@ -244,7 +245,7 @@ def test_confirm_month_derive_writeback_when_y_no_month(client, tmp_path, stub_a
     供拼表前清洗(pre_join_clean)派生月份;根因:_confirm_column_role_infer 仅对非空重映射、
     null 不写 → 清洗不派生 month → 宽表连接(data_join)报缺少月份列"""
     rid = client.post("/api/runs").json()["run_id"]
-    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg_path = tmp_path / "runs" / rid / "config.json"
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     cfg["data"]["data_y"] = "data/synth_Y.csv"
     cfg["data"]["month_derive_from"] = None
@@ -269,7 +270,7 @@ def test_confirm_month_derive_writeback_when_y_no_month(client, tmp_path, stub_a
 def test_confirm_month_derive_not_written_when_y_has_month(client, tmp_path, stub_advance):
     """Y 自带 month 角色时月份以该列为唯一来源,确认不写 month_derive_from(保持 null)"""
     rid = client.post("/api/runs").json()["run_id"]
-    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg_path = tmp_path / "runs" / rid / "config.json"
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     cfg["data"]["data_y"] = "data/synth_Y.csv"
     cfg["data"]["month_derive_from"] = None
@@ -302,7 +303,7 @@ def test_confirm_mapping_feeds_clean(client, tmp_path, stub_advance):
     xp, yp = tmp_path / "u_x.csv", tmp_path / "u_y.csv"
     xp.write_text("user_id,f1\n1,0.5\n2,0.7\n", encoding="utf-8")
     yp.write_text("user_id,label\n1,0\n2,1\n", encoding="utf-8")
-    cfg_path = tmp_path / "config" / "runs" / f"{rid}.json"
+    cfg_path = tmp_path / "runs" / rid / "config.json"
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     cfg["data"]["data_x"] = [str(xp)]
     cfg["data"]["data_y"] = str(yp)
@@ -329,7 +330,7 @@ def test_confirm_mapping_feeds_clean(client, tmp_path, stub_advance):
     # 预置已确认清洗前置分析信封(清洗执行门控;T4 起由确认卡写回)
     _mk_env(tmp_path, rid, "analysis_pre_join_clean", {"user_confirmed": True})
     clean(cfg, rid)
-    header = pd.read_csv(tmp_path / "data" / f"{rid}_X_Cleanedu_x.csv", nrows=0).columns.tolist()
+    header = pd.read_csv(tmp_path / "runs" / rid / "data" / f"{rid}_X_Cleanedu_x.csv", nrows=0).columns.tolist()
     assert "TEST_ID_COL" in header, "清洗 csv 未改名:confirm 写回 column_mapping 格式与 data_clean 期望不符"
 
 
@@ -345,9 +346,9 @@ def test_fst_confirm_writeback(client, tmp_path, stub_advance):
                        json={"step": "fst_var_select", "decisions": {"screen_rules": rules}})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is True
-    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    cfg = json.loads((tmp_path / "runs" / rid / "config.json").read_text(encoding="utf-8"))
     assert cfg["screen_rules"] == rules
     assert stub_advance == [rid]
 
@@ -388,9 +389,9 @@ def test_clean_confirm_writeback(client, tmp_path, stub_advance):
                        json={"step": "pre_join_clean", "decisions": {"clean_values": _clean_rows()}})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is True
-    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    cfg = json.loads((tmp_path / "runs" / rid / "config.json").read_text(encoding="utf-8"))
     assert cfg["data"]["clean_rules"] == _clean_rows()
     assert stub_advance == [rid]
 
@@ -403,7 +404,7 @@ def test_clean_confirm_missing_analysis_envelope_ok(client, tmp_path, stub_advan
                        json={"step": "pre_join_clean", "decisions": {"clean_values": _clean_rows()}})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
     assert env["status"] == "success" and env["results"]["user_confirmed"] is True
 
 
@@ -422,7 +423,7 @@ def test_clean_confirm_invalid_400(client, tmp_path, stub_advance, dec):
     _pause_clean(tmp_path, rid)
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "pre_join_clean", "decisions": dec})
     assert resp.status_code == 400
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is False
     assert not stub_advance
 
@@ -443,9 +444,9 @@ def test_final_confirm_writeback(client, tmp_path, stub_advance):
                        json={"step": "final_var_select", "decisions": {"manual_drop": ["b"]}})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_final_var_select.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is True
-    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    cfg = json.loads((tmp_path / "runs" / rid / "config.json").read_text(encoding="utf-8"))
     assert cfg["screen_options"]["manual_drop"] == ["b"]
     assert stub_advance == [rid]
 
@@ -458,7 +459,7 @@ def test_final_confirm_empty_drop_ok(client, tmp_path, stub_advance):
                        json={"step": "final_var_select", "decisions": {"manual_drop": []}})
     assert resp.status_code == 200
     _wait_bg(rid)
-    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    cfg = json.loads((tmp_path / "runs" / rid / "config.json").read_text(encoding="utf-8"))
     assert cfg["screen_options"]["manual_drop"] == []
 
 
@@ -470,13 +471,13 @@ def test_final_confirm_invalid_manual_drop_400(client, tmp_path, stub_advance, d
     _pause_final(tmp_path, rid)
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "final_var_select", "decisions": dec})
     assert resp.status_code == 400
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_final_var_select.json").read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is False
 
 
 def _pause_hyper(tmp_path, rid):
     _prefix(tmp_path, rid, "hyperparam_choose")
-    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    cfg = json.loads((tmp_path / "runs" / rid / "config.json").read_text(encoding="utf-8"))
     keys = list(cfg["search"]["search_space"])
     row = {"trial_id": 3, "status": "OK", "objective_value": 0.8, **{k: 1 for k in keys}}
     _mk_env(tmp_path, rid, "hyperparam_choose",
@@ -492,7 +493,7 @@ def test_hyper_confirm_writeback(client, tmp_path, stub_advance):
     resp = client.post(f"/api/runs/{rid}/confirm", json={"step": "hyperparam_choose", "decisions": dec})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_hyperparam_choose.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_hyperparam_choose.json").read_text(encoding="utf-8"))
     assert env["results"]["trial_id"] == 3
     assert env["results"]["chosen_params"] == {k: 2 for k in keys}
     assert env["results"]["chosen_by"] == "user" and env["results"]["user_confirmed"] is True
@@ -554,7 +555,7 @@ def test_analysis_endpoint_triggers_bg(client, tmp_path, monkeypatch, step, with
                 break
         threading.Event().wait(0.01)
     assert calls == [step]
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_{step}.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_{step}.json").read_text(encoding="utf-8"))
     assert env["status"] == "success"
 
 
@@ -643,7 +644,7 @@ def test_chat_json_list_input_split(client, tmp_path, stub_advance, monkeypatch)
     sess = server._get_session(rid)
     assert sess.step_params["data_peek"] == {"input": "data/a.csv"}
     assert sess.peek_queue == ["data/b.csv", "data/c.csv"]
-    assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+    assert not list((tmp_path / "runs").glob("*/artifacts/*")) and not list((tmp_path / "runs").glob("*/errors/*"))
     server._sessions.clear()  # 重启恢复队列不丢
     assert server._get_session(rid).peek_queue == ["data/b.csv", "data/c.csv"]
 
@@ -673,7 +674,7 @@ def test_chat_json_bad_list_rejected_with_value(client, tmp_path, stub_advance, 
         assert json.dumps(bad, ensure_ascii=False) in sess.display[-1]["content"]
     assert "data_peek" not in sess.step_params and sess.peek_queue == []
     assert not stub_advance
-    assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+    assert not list((tmp_path / "runs").glob("*/artifacts/*")) and not list((tmp_path / "runs").glob("*/errors/*"))
 
 
 def test_peek_single_register_clears_queue(client, tmp_path, stub_advance, monkeypatch):
@@ -756,7 +757,7 @@ def test_chat_legacy_session_list_need_params(client, tmp_path, monkeypatch):
     advance 类型门视同缺键 need_params 引导,不裸抛异常、不落失败信封"""
     _stub_bot(monkeypatch)
     rid = client.post("/api/runs").json()["run_id"]
-    sp = tmp_path / "workspace" / rid / "session.json"
+    sp = tmp_path / "runs" / rid / "session" / "session.json"
     sp.parent.mkdir(parents=True, exist_ok=True)
     sp.write_text(json.dumps({"messages": [], "display": [], "msg_marks": [], "notes": [],
                               "step_params": {"data_peek": {"input": ["data/a.csv", "data/b.csv"]}},
@@ -766,7 +767,7 @@ def test_chat_legacy_session_list_need_params(client, tmp_path, monkeypatch):
     body = _chat_sse(client, rid, "继续")
     assert '"type": "error"' not in body
     assert '"need_params"' in body
-    assert not (tmp_path / "errors").exists()
+    assert not list((tmp_path / "runs").glob("*/errors/*"))
 
 
 def test_chat_turn_exception_writes_error_envelope(client, tmp_path, monkeypatch):
@@ -781,7 +782,7 @@ def test_chat_turn_exception_writes_error_envelope(client, tmp_path, monkeypatch
     monkeypatch.setattr(server, "advance", _boom)
     body = _chat_sse(client, rid, "继续")
     assert '"type": "error"' in body
-    env_path = tmp_path / "errors" / rid / f"{rid}_data_peek.json"
+    env_path = tmp_path / "runs" / rid / "errors" / f"{rid}_data_peek.json"
     assert env_path.exists()
     env = json.loads(env_path.read_text(encoding="utf-8"))
     assert env["status"] == "error" and env["error"]["code"] == "unknown_error"
@@ -801,7 +802,7 @@ def test_chat_data_dir_reroutes_list_files(client, tmp_path, stub_advance, monke
     sess = server._get_session(rid)
     assert sess.pending_list_files == {"input": str(tmp_path)}
     assert "data_peek" not in sess.step_params
-    assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+    assert not list((tmp_path / "runs").glob("*/artifacts/*")) and not list((tmp_path / "runs").glob("*/errors/*"))
 
 
 def test_chat_placeholder_not_registered(client, tmp_path, stub_advance, monkeypatch):
@@ -818,7 +819,7 @@ def test_chat_placeholder_not_registered(client, tmp_path, stub_advance, monkeyp
     assert "data_peek" not in sess.step_params
     _chat_sse(client, rid, "继续")
     assert stub_advance.flags[-1] is True
-    assert not (tmp_path / "errors").exists()
+    assert not list((tmp_path / "runs").glob("*/errors/*"))
 
 
 def test_run_config_readonly(client):
@@ -848,11 +849,11 @@ def test_rollback_preview_plan(client, tmp_path):
     assert resp.status_code == 200
     plan = resp.json()
     dele = set(plan["will_delete"])
-    assert f"artifacts/{rid}/{rid}_psi_stats.json" in dele
-    assert f"artifacts/{rid}/{rid}_stat_wide_merge.json" in dele
-    assert f"artifacts/{rid}/{rid}_correlation_cluster.json" in dele
-    assert f"artifacts/{rid}/{rid}_analysis_fst_var_select.json" in dele
-    assert f"artifacts/{rid}/{rid}_iv_decay_stats.json" not in dele  # 上游保留
+    assert f"runs/{rid}/artifacts/{rid}_psi_stats.json" in dele
+    assert f"runs/{rid}/artifacts/{rid}_stat_wide_merge.json" in dele
+    assert f"runs/{rid}/artifacts/{rid}_correlation_cluster.json" in dele
+    assert f"runs/{rid}/artifacts/{rid}_analysis_fst_var_select.json" in dele
+    assert f"runs/{rid}/artifacts/{rid}_iv_decay_stats.json" not in dele  # 上游保留
     assert plan["will_modify"] == []
 
 
@@ -863,8 +864,8 @@ def test_rollback_executes_and_relocates(client, tmp_path):
     resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "psi_stats"})
     assert resp.status_code == 200
     for s in ("psi_stats", "stat_wide_merge", "correlation_cluster", "analysis_fst_var_select"):
-        assert not (tmp_path / "artifacts" / rid / f"{rid}_{s}.json").exists()
-    assert (tmp_path / "artifacts" / rid / f"{rid}_iv_decay_stats.json").exists()
+        assert not (tmp_path / "runs" / rid / "artifacts" / f"{rid}_{s}.json").exists()
+    assert (tmp_path / "runs" / rid / "artifacts" / f"{rid}_iv_decay_stats.json").exists()
     loc = server.locate_next(rid)
     assert loc["state"] == "pending" and loc["step"] == "psi_stats"
 
@@ -876,10 +877,10 @@ def test_rollback_fst_special(client, tmp_path):
     _full_to_cluster(tmp_path, rid)
     resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "fst_var_select"})
     assert resp.status_code == 200
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_stat_wide_merge.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_stat_wide_merge.json").read_text(encoding="utf-8"))
     assert "waterfall" not in env["results"] and env["status"] == "success"
-    assert not (tmp_path / "artifacts" / rid / f"{rid}_analysis_fst_var_select.json").exists()
-    assert not (tmp_path / "artifacts" / rid / f"{rid}_correlation_cluster.json").exists()
+    assert not (tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_fst_var_select.json").exists()
+    assert not (tmp_path / "runs" / rid / "artifacts" / f"{rid}_correlation_cluster.json").exists()
     loc = server.locate_next(rid)
     assert loc["state"] == "paused" and loc["step"] == "fst_var_select"
     assert loc["agent"] == "screen_agent" and loc["analysis_pending"] is True
@@ -892,9 +893,9 @@ def test_rollback_final_special(client, tmp_path):
     _prefix(tmp_path, rid, "bayes_search")  # 含 final success + analysis_final 确认
     resp = client.post(f"/api/runs/{rid}/rollback", json={"step": "final_var_select"})
     assert resp.status_code == 200
-    assert not (tmp_path / "artifacts" / rid / f"{rid}_final_var_select.json").exists()
-    assert not (tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").exists()
-    assert (tmp_path / "artifacts" / rid / f"{rid}_stat_wide_complete.json").exists()
+    assert not (tmp_path / "runs" / rid / "artifacts" / f"{rid}_final_var_select.json").exists()
+    assert not (tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_final_var_select.json").exists()
+    assert (tmp_path / "runs" / rid / "artifacts" / f"{rid}_stat_wide_complete.json").exists()
     loc = server.locate_next(rid)
     assert loc["state"] == "paused" and loc["step"] == "final_var_select"
     assert loc["agent"] == "screen_agent" and loc["analysis_pending"] is True
@@ -1020,29 +1021,27 @@ def test_preview_non_utf8_400(client, tmp_path):
     assert resp.status_code == 400 and "utf-8" in resp.json()["detail"]
 
 
-#============== T8:run 删除(预清单→确认→执行,五目录+config,会话联删) ===============
+#============== T8:run 删除(预清单→确认→执行,runs/{run_id} 整目录,会话联删) ===============
 
 def _mk_run_files(tmp_path, rid):
-    """五产物目录各落一个 {rid}_* 文件;返回相对路径集合(config 由起 run 已建)"""
+    """run 目录五产物子目录各落一个 {rid}_* 文件;返回相对路径集合(config 由起 run 已建)"""
     rels = set()
     for d, name in (("artifacts", f"{rid}_data_peek.json"), ("errors", f"{rid}_psi_stats.json"),
                     ("data", f"{rid}_joined.csv"), ("models", f"{rid}_model.txt"),
                     ("reports", f"{rid}_final_report.xlsx")):
-        # artifacts/errors 按 run 子目录归类,data/models/reports 保持平铺
-        sub = d in ("artifacts", "errors")
-        p = tmp_path / d / rid if sub else tmp_path / d
+        p = tmp_path / "runs" / rid / d
         p.mkdir(parents=True, exist_ok=True)
         (p / name).write_text("x", encoding="utf-8")
-        rels.add(f"{d}/{rid}/{name}" if sub else f"{d}/{name}")
-    rels.add(f"config/runs/{rid}.json")
+        rels.add(f"runs/{rid}/{d}/{name}")
+    rels.add(f"runs/{rid}/config.json")
     return rels
 
 
 def test_delete_plan_matches_exec(client, tmp_path):
     """GET 预清单=POST 实删 deleted;五目录+config+会话记忆零残留
-    (create_run 即落 workspace/{rid}/session.json 开场引导,删除清单既有口径含该文件)"""
+    (create_run 即落 runs/{rid}/session/session.json 开场引导,删除清单既有口径含该文件)"""
     rid = client.post("/api/runs").json()["run_id"]
-    rels = _mk_run_files(tmp_path, rid) | {f"workspace/{rid}/session.json"}
+    rels = _mk_run_files(tmp_path, rid) | {f"runs/{rid}/session/session.json"}
     plan = client.get(f"/api/runs/{rid}/delete")
     assert plan.status_code == 200
     assert set(plan.json()["will_delete"]) == rels
@@ -1059,8 +1058,9 @@ def test_delete_isolated_and_session_pop(client, tmp_path):
     他 run 手工落 config 构造:new_run_id 秒级精度,同秒两次起 run 会撞号,测试不依赖时钟"""
     rid = client.post("/api/runs").json()["run_id"]
     other = "20990101_000001"
-    shutil.copyfile(tmp_path / "config" / "default_config.json",
-                    tmp_path / "config" / "runs" / f"{other}.json")
+    other_cfg = tmp_path / "runs" / other / "config.json"
+    other_cfg.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(tmp_path / "config" / "default_config.json", other_cfg)
     _mk_run_files(tmp_path, rid)
     other_rels = _mk_run_files(tmp_path, other)
     server._get_session(rid)
@@ -1094,21 +1094,21 @@ def test_delete_gates(client):
 
 
 def test_delete_config_missing_dirs_only(client, tmp_path):
-    """config 缺失但 artifacts/errors 子目录残留(含 .DS_Store 杂物):
+    """config 缺失但 run 目录 artifacts/errors 子目录残留(含 .DS_Store 杂物):
     列表可见即可删——预清单/删除 200,杂物入清单,目录移除,列表消失"""
     rid = "20990101_000002"
     for d in ("artifacts", "errors"):
-        sub = tmp_path / d / rid
+        sub = tmp_path / "runs" / rid / d
         sub.mkdir(parents=True)
         (sub / ".DS_Store").write_bytes(b"x")
     assert rid in {r["run_id"] for r in client.get("/api/runs").json()["runs"]}
     plan = client.get(f"/api/runs/{rid}/delete")
     assert plan.status_code == 200
-    assert set(plan.json()["will_delete"]) == {f"artifacts/{rid}/.DS_Store", f"errors/{rid}/.DS_Store"}
+    assert set(plan.json()["will_delete"]) == {f"runs/{rid}/artifacts/.DS_Store", f"runs/{rid}/errors/.DS_Store"}
     resp = client.post(f"/api/runs/{rid}/delete")
     assert resp.status_code == 200
-    assert not (tmp_path / "artifacts" / rid).exists()
-    assert not (tmp_path / "errors" / rid).exists()
+    assert not (tmp_path / "runs" / rid / "artifacts").exists()
+    assert not (tmp_path / "runs" / rid / "errors").exists()
     assert rid not in {r["run_id"] for r in client.get("/api/runs").json()["runs"]}
 
 
@@ -1144,12 +1144,13 @@ def _fake_clock(monkeypatch, io_utils, start):
 
 
 def test_new_run_id_waits_next_second(tmp_path, monkeypatch):
-    """重现:config/runs 已存在同号 run 级 config → new_run_id 不得返回撞号,须等下一秒"""
+    """重现:已存在同号 run 级 config → new_run_id 不得返回撞号,须等下一秒"""
     from datetime import datetime
     from tools.common import io_utils
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "config" / "runs").mkdir(parents=True)
-    (tmp_path / "config" / "runs" / "20261208_090000.json").write_text("{}", encoding="utf-8")
+    cfg = tmp_path / "runs" / "20261208_090000" / "config.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("{}", encoding="utf-8")
     _fake_clock(monkeypatch, io_utils, datetime(2026, 12, 8, 9, 0, 0))
     assert io_utils.new_run_id() == "20261208_090001"
 
@@ -1159,7 +1160,7 @@ def test_new_run_id_no_collision_unchanged(tmp_path, monkeypatch):
     from datetime import datetime
     from tools.common import io_utils
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "config" / "runs").mkdir(parents=True)
+    (tmp_path / "runs").mkdir(parents=True)
     _fake_clock(monkeypatch, io_utils, datetime(2026, 12, 8, 9, 0, 0))
     assert io_utils.new_run_id() == "20261208_090000"
 
@@ -1199,7 +1200,7 @@ def test_chat_list_files_markdown(client, tmp_path, stub_advance, monkeypatch):
     assert '"type": "token"' in body and '"type": "done"' in body
     assert "| 文件名 | 层级 | 绝对路径 |" in body and "f1.txt" in body
     assert not stub_advance
-    assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+    assert not list((tmp_path / "runs").glob("*/artifacts/*")) and not list((tmp_path / "runs").glob("*/errors/*"))
     hist = client.get(f"/api/runs/{rid}/chat").json()["messages"]
     assert hist[-1]["role"] == "assistant" and "f1.txt" in hist[-1]["content"]
     sess = server._get_session(rid)
@@ -1213,7 +1214,7 @@ def test_chat_list_files_bad_dir(client, tmp_path, stub_advance, monkeypatch):
     body = _chat_sse(client, rid, json.dumps({"list_files": {"input": str(tmp_path / "no_dir")}}))
     assert "文件清单(list_files)失败" in body
     assert not stub_advance
-    assert not (tmp_path / "artifacts").exists() and not (tmp_path / "errors").exists()
+    assert not list((tmp_path / "runs").glob("*/artifacts/*")) and not list((tmp_path / "runs").glob("*/errors/*"))
 
 
 def test_chat_list_files_missing_input(client, tmp_path, stub_advance, monkeypatch):
@@ -1357,11 +1358,11 @@ def test_fst_confirm_without_analysis_minimal_envelope(client, tmp_path, stub_ad
                        json={"step": "fst_var_select", "decisions": {"screen_rules": rules}})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
     assert {"run_id", "step", "tool", "timestamp", "params", "status", "results", "summary"} <= set(env)
     assert env["step"] == "fst_var_select" and env["status"] == "success"
     assert env["results"]["user_confirmed"] is True
-    cfg = json.loads((tmp_path / "config" / "runs" / f"{rid}.json").read_text(encoding="utf-8"))
+    cfg = json.loads((tmp_path / "runs" / rid / "config.json").read_text(encoding="utf-8"))
     assert cfg["screen_rules"] == rules
 
 
@@ -1373,7 +1374,7 @@ def test_final_confirm_without_analysis_empty_drop_minimal(client, tmp_path, stu
                        json={"step": "final_var_select", "decisions": {"manual_drop": []}})
     assert resp.status_code == 200
     _wait_bg(rid)
-    env = json.loads((tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_final_var_select.json").read_text(encoding="utf-8"))
     assert {"run_id", "step", "tool", "timestamp", "params", "status", "results", "summary"} <= set(env)
     assert env["step"] == "final_var_select" and env["status"] == "success"
     assert env["results"] == {"feature_stats": [], "user_confirmed": True}
@@ -1386,7 +1387,7 @@ def test_final_confirm_without_analysis_nonempty_drop_400(client, tmp_path, stub
     resp = client.post(f"/api/runs/{rid}/confirm",
                        json={"step": "final_var_select", "decisions": {"manual_drop": ["a"]}})
     assert resp.status_code == 400
-    assert not (tmp_path / "artifacts" / rid / f"{rid}_analysis_final_var_select.json").exists()
+    assert not (tmp_path / "runs" / rid / "artifacts" / f"{rid}_analysis_final_var_select.json").exists()
 
 
 def test_analysis_endpoint_gates(client, tmp_path):

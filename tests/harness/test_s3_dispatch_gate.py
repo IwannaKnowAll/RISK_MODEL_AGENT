@@ -8,7 +8,7 @@ from agents.scheduler import advance
 from checks import write_evidence
 from conftest import ROOT, RUN
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 
 
 def test_s3_dispatch_gate(sandbox):
@@ -22,6 +22,7 @@ def test_s3_dispatch_gate(sandbox):
     cfg["mock_mode"] = True
     cfg["tool_timeout_seconds"] = 60
     cfg["data"]["dict_file"] = paths["dict_file"]
+    Path(CFG).parent.mkdir(parents=True, exist_ok=True)
     Path(CFG).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     agent = TOOL_REGISTRY["preprocess_agent"]()

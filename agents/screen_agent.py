@@ -6,6 +6,7 @@ import json
 from qwen_agent.tools.base import BaseTool, register_tool
 
 from agents.tool_runner import run_tool
+from tools.common import paths
 
 #============== function 注册 ===============
 
@@ -17,7 +18,7 @@ class ScreenAgent(BaseTool):
         "properties": {
             "step": {"type": "string", "enum": ["fst_var_select", "final_var_select"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "config": {"type": "string", "description": "配置文件路径,默认 config/runs/{run_id}.json(run 级 config)"},
+            "config": {"type": "string", "description": "配置文件路径,默认 runs/{run_id}/config.json(run 级 config)"},
         },
         "required": ["step", "run_id"],
     }
@@ -25,7 +26,7 @@ class ScreenAgent(BaseTool):
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
-        cfg = p.get("config") or f"config/runs/{run_id}.json"
+        cfg = p.get("config") or str(paths.run_config_path(run_id))
         if step == "fst_var_select":
             return run_tool("tools/fst_var_select.py", run_id, step, cfg)
         if step == "final_var_select":

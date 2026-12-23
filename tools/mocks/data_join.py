@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/ 入 path,
 import numpy as np
 import pandas as pd
 
+from common import paths
 from common.artifact import BusinessError, InvalidDataError, cli_main, read_latest
 from data_join import _sequential_join, build_precheck_report  # 顺序连接与预检报告复用真实实现单源
 
@@ -32,8 +33,8 @@ def join(cfg, run_id, precheck, force):
     x_frames = {}
     for xp in d["data_x"]:
         fk = Path(xp).stem
-        x_frames[fk] = pd.read_csv(Path("data") / f"{run_id}_X_Cleaned{fk}.csv")
-    y = pd.read_csv(Path("data") / f"{run_id}_Y_Cleaned.csv")
+        x_frames[fk] = pd.read_csv(paths.data_path(run_id, f"{run_id}_X_Cleaned{fk}.csv"))
+    y = pd.read_csv(paths.data_path(run_id, f"{run_id}_Y_Cleaned.csv"))
     # 键校验:每个 x 键存在于至少一个 X,每个 X 至少 1 个可用 x 键;y 键存在于 Y(X 侧由合并后校验兜底)
     avail = {fk: [k for k in xk if k in df.columns] for fk, df in x_frames.items()}
     for k in xk:
@@ -78,7 +79,7 @@ def join(cfg, run_id, precheck, force):
               "test_data": int((wide["split"] == "test_data").sum()),
               "month_counts": month_counts, "bad_rate": float(wide[target].mean()),
               "bad_rate_by_month": bad_by_month}
-    out = Path("data") / f"{run_id}_joined.csv"
+    out = paths.data_path(run_id, f"{run_id}_joined.csv")
     wide.to_csv(out, index=False)
     results = {"phase": "joined", "wide_path": str(out), "n_rows": len(wide),
                "n_features": n_features, "join_details": details,

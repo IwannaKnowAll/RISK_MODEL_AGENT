@@ -44,11 +44,11 @@ def _golden_wide():
 
 def _setup(sandbox, envelope, wide, kept):
     """预置宽表连接(data_join)csv+信封、统计宽表(含 kept)csv+stat_wide_merge 信封;返回读回的宽表"""
-    (sandbox / "data").mkdir(exist_ok=True)
-    joined = f"data/{RUN}_joined.csv"
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
+    joined = f"runs/{RUN}/data/{RUN}_joined.csv"
     wide.to_csv(sandbox / joined, index=False)
     envelope("data_join", {"wide_path": joined})
-    stat_path = f"data/{RUN}_stat_wide.csv"
+    stat_path = f"runs/{RUN}/data/{RUN}_stat_wide.csv"
     pd.DataFrame({"feature": list(kept), "kept": list(kept.values())}).to_csv(sandbox / stat_path, index=False)
     envelope("stat_wide_merge", {"wide_path": stat_path})
     return pd.read_csv(sandbox / joined)
@@ -267,8 +267,8 @@ def test_invalid_kfold_value(sandbox, envelope, key, val):
 
 def test_kept_column_missing(sandbox, envelope):
     """统计宽表无 kept 列(初筛未跑)→ invalid_data"""
-    (sandbox / "data").mkdir(exist_ok=True)
-    stat_path = f"data/{RUN}_stat_wide.csv"
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
+    stat_path = f"runs/{RUN}/data/{RUN}_stat_wide.csv"
     pd.DataFrame({"feature": ["f1"]}).to_csv(sandbox / stat_path, index=False)
     envelope("stat_wide_merge", {"wide_path": stat_path})
     with pytest.raises(InvalidDataError, match="kept"):
@@ -301,7 +301,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_pre_model_importance.json"
+    assert s["status"] == "success" and s["out"] == f"runs/{RUN}/artifacts/{RUN}_pre_model_importance.json"
     assert s["summary"]["features"] == 3
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "pre_model_importance" and env["tool"] == "tools/lgbm_importance.py"
@@ -311,14 +311,14 @@ def test_cli_success(sandbox, envelope, cfg):
 
 def test_cli_invalid_data(sandbox, envelope, cfg):
     """CLI kept 列缺失:exit 4,失败信封落 errors/,code=invalid_data"""
-    (sandbox / "data").mkdir(exist_ok=True)
-    stat_path = f"data/{RUN}_stat_wide.csv"
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
+    stat_path = f"runs/{RUN}/data/{RUN}_stat_wide.csv"
     pd.DataFrame({"feature": ["f1"]}).to_csv(sandbox / stat_path, index=False)
     envelope("stat_wide_merge", {"wide_path": stat_path})
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 4
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}/{RUN}_pre_model_importance.json"
+    assert s["status"] == "invalid_data" and s["out"] == f"runs/{RUN}/errors/{RUN}_pre_model_importance.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "invalid_data" and env["results"] == {}
 
@@ -329,6 +329,6 @@ def test_cli_missing_param(sandbox, envelope, cfg):
     r = _cli(cfg(data={"target_col": "target"}, lgbm={"kfold": KFOLD}), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_pre_model_importance.json"
+    assert s["status"] == "error" and s["out"] == f"runs/{RUN}/errors/{RUN}_pre_model_importance.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "missing_param"

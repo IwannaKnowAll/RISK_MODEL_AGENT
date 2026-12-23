@@ -78,7 +78,7 @@ def _setup(sandbox, envelope, confirmed=True, roles=None, analysis_confirmed=Tru
 
 
 def _read_out(sandbox, name, **kw):
-    return pd.read_csv(sandbox / "data" / f"{RUN}_{name}.csv", **kw)
+    return pd.read_csv(sandbox / "runs" / RUN / "data" / f"{RUN}_{name}.csv", **kw)
 
 
 def test_mapping_rename(sandbox, envelope):
@@ -203,7 +203,7 @@ def test_multi_x(sandbox, envelope):
     results, summary = clean(cfg, RUN)
     assert set(results["files"]) == {"x1", "x2", "y"} and summary["files"] == 3
     assert results["files"]["x2"]["rules_hit"] == {"f02": 1}
-    assert (sandbox / "data" / f"{RUN}_X_Cleanedx2.csv").exists()
+    assert (sandbox / "runs" / RUN / "data" / f"{RUN}_X_Cleanedx2.csv").exists()
     assert summary["special_replace"] == 6
 
 
@@ -230,12 +230,12 @@ def test_idempotent_rerun(sandbox, envelope):
     """重跑幂等:同输入两次清洗 results/summary 逐位一致,清洗 csv 字节一致"""
     cfg = _setup(sandbox, envelope)
     r1, s1 = clean(cfg, RUN)
-    x_first = (sandbox / "data" / f"{RUN}_X_Cleanedx1.csv").read_bytes()
-    y_first = (sandbox / "data" / f"{RUN}_Y_Cleaned.csv").read_bytes()
+    x_first = (sandbox / "runs" / RUN / "data" / f"{RUN}_X_Cleanedx1.csv").read_bytes()
+    y_first = (sandbox / "runs" / RUN / "data" / f"{RUN}_Y_Cleaned.csv").read_bytes()
     r2, s2 = clean(cfg, RUN)
     assert r1 == r2 and s1 == s2
-    assert (sandbox / "data" / f"{RUN}_X_Cleanedx1.csv").read_bytes() == x_first
-    assert (sandbox / "data" / f"{RUN}_Y_Cleaned.csv").read_bytes() == y_first
+    assert (sandbox / "runs" / RUN / "data" / f"{RUN}_X_Cleanedx1.csv").read_bytes() == x_first
+    assert (sandbox / "runs" / RUN / "data" / f"{RUN}_Y_Cleaned.csv").read_bytes() == y_first
 
 
 def _cli(sandbox, cfg_path):
@@ -252,7 +252,7 @@ def test_cli_success(sandbox, envelope, cfg):
     c = _setup(sandbox, envelope)
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 0 and s["status"] == "success"
-    assert s["out"] == f"artifacts/{RUN}/{RUN}_pre_join_clean.json"
+    assert s["out"] == f"runs/{RUN}/artifacts/{RUN}_pre_join_clean.json"
     assert s["summary"] == {"files": 2, "special_replace": 5}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["run_id"] == RUN and env["step"] == "pre_join_clean" and env["tool"] == "tools/data_clean.py"
@@ -266,7 +266,7 @@ def test_cli_error_envelope(sandbox, envelope, cfg):
     c = _setup(sandbox, envelope, confirmed=False)
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 2 and s["status"] == "error"
-    assert s["out"] == f"errors/{RUN}/{RUN}_pre_join_clean.json"
+    assert s["out"] == f"runs/{RUN}/errors/{RUN}_pre_join_clean.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["hint"] and env["results"] == {}
 

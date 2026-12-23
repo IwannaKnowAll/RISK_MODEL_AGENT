@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/ 入 path,
 import numpy as np
 import pandas as pd
 
+from common import paths
 from common.artifact import BusinessError, InvalidDataError, cli_main, read_latest
 from common.io_utils import load_table, validate_month, validate_target
 
@@ -89,8 +90,8 @@ def join(cfg, run_id, precheck, force):
     x_frames = {}
     for xp in d["data_x"]:
         fk = Path(xp).stem
-        x_frames[fk] = load_table(Path("data") / f"{run_id}_X_Cleaned{fk}.csv")
-    y = load_table(Path("data") / f"{run_id}_Y_Cleaned.csv")
+        x_frames[fk] = load_table(paths.data_path(run_id, f"{run_id}_X_Cleaned{fk}.csv"))
+    y = load_table(paths.data_path(run_id, f"{run_id}_Y_Cleaned.csv"))
     if not xk and len(x_frames) > 1:
         raise InvalidDataError("多个 data_X 但 x_join_x_keys 为空,无法相互连接",
                                "回角色卡标记 X join X 连接键后重跑宽表连接(data_join)")
@@ -145,7 +146,7 @@ def join(cfg, run_id, precheck, force):
               "test_data": int((wide["split"] == "test_data").sum()),
               "month_counts": month_counts, "bad_rate": float(wide[target].mean()),
               "bad_rate_by_month": bad_by_month}
-    out = Path("data") / f"{run_id}_joined.csv"
+    out = paths.data_path(run_id, f"{run_id}_joined.csv")
     wide.to_csv(out, index=False)
     results = {"phase": "joined", "wide_path": str(out), "n_rows": len(wide),
                "n_features": n_features, "join_details": details,

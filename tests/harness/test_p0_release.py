@@ -11,7 +11,7 @@ from agents.scheduler import advance, is_dispatch_release
 from checks import write_evidence
 from conftest import ROOT, RUN
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 
 CASES = [
     ("positive", "继续", "release"),
@@ -29,6 +29,7 @@ def test_p0_release_cases(sandbox, monkeypatch):
     cfg = json.loads((ROOT / "config" / "default_config.json").read_text(encoding="utf-8"))
     cfg["mock_mode"] = True
     cfg["tool_timeout_seconds"] = 60
+    Path(CFG).parent.mkdir(parents=True, exist_ok=True)
     Path(CFG).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     results = {}

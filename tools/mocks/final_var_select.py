@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/ 入 path,
 
 import pandas as pd
 
+from common import paths
 from common.artifact import (BusinessError, InvalidDataError, _extract_params,
                              print_status, write_artifact)
 from common.rules import rule_passes
@@ -108,13 +109,13 @@ if __name__ == "__main__":
     except (NotImplementedError, ImportError) as e:
         out = write_artifact(args.run_id, STEP, TOOL, params=params, status="tool_missing",
                              error={"code": "tool_missing", "message": str(e), "hint": "补齐工具实现或安装依赖后再继续"},
-                             out_dir="errors", name=out_name)
+                             name=out_name)
         print_status(out, "tool_missing", {})
         sys.exit(3)
     except InvalidDataError as e:
         out = write_artifact(args.run_id, STEP, TOOL, params=params, status="invalid_data",
                              error={"code": e.code, "message": e.message, "hint": e.hint},
-                             out_dir="errors", name=out_name)
+                             name=out_name)
         print_status(out, "invalid_data", {})
         sys.exit(4)
     except Exception as e:
@@ -122,10 +123,10 @@ if __name__ == "__main__":
                if isinstance(e, BusinessError)
                else {"code": "business_error", "message": str(e), "hint": "检查输入数据与 config 后重跑本步"})
         out = write_artifact(args.run_id, STEP, TOOL, params=params, status="error",
-                             error=err, out_dir="errors", name=out_name)
+                             error=err, name=out_name)
         print_status(out, "error", {})
         sys.exit(2)
     if not args.analyze:
         write_artifact(args.run_id, STEP, TOOL, params=params, status="success",
                        results=results, summary=summary)
-    print_status(str(Path("artifacts") / args.run_id / out_name), "success", summary)
+    print_status(str(paths.artifact_path(args.run_id, out_name)), "success", summary)

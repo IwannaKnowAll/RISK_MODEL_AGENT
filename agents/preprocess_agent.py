@@ -9,6 +9,7 @@ from qwen_agent.tools.base import BaseTool, register_tool
 
 from agents import llm_client
 from agents.tool_runner import run_tool
+from tools.common import paths
 from tools.common.artifact import BusinessError, InvalidDataError, read_latest, write_artifact
 
 # 列角色 8 值封闭枚举与确定性规则常量(口径见 AGENT/preprocess_agent.md「数据规范」4)
@@ -27,7 +28,7 @@ class PreprocessAgent(BaseTool):
         "properties": {
             "step": {"type": "string", "enum": ["data_peek", "column_role_infer", "pre_join_clean", "data_join"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "config": {"type": "string", "description": "配置文件路径,默认 config/runs/{run_id}.json(run 级 config)"},
+            "config": {"type": "string", "description": "配置文件路径,默认 runs/{run_id}/config.json(run 级 config)"},
             "input": {"type": "string", "description": "step=data_peek 必传:待窥探文件实际路径,一次一文件,直传 --input;多文件分别调用"},
             "mode": {"type": "string", "enum": ["auto", "manual"], "description": "step=column_role_infer 可选:auto=内部 LLM 推断(默认,通路1);manual=用户人工指定,产空角色表(通路2)"},
             "data_y": {"type": "string", "description": "step=column_role_infer 首调必传:标签文件 file_key,按 peek 信封路径回写 run 级 config"},
@@ -41,7 +42,7 @@ class PreprocessAgent(BaseTool):
     def call(self, params, **kwargs):
         p = json.loads(params) if isinstance(params, str) else params
         step, run_id = p["step"], p["run_id"]
-        cfg = p.get("config") or f"config/runs/{run_id}.json"
+        cfg = p.get("config") or str(paths.run_config_path(run_id))
         if step == "data_peek":
             if not p.get("input"):
                 # 协议 4.5:缺参拦截由本 Agent 先落失败信封到 errors/,再返回统一状态行;主 Agent 只解析不重复落库
@@ -49,8 +50,7 @@ class PreprocessAgent(BaseTool):
                     run_id, "data_peek", "tools/csv_peek.py", params={}, status="error",
                     error={"code": "missing_param",
                            "message": "data_peek 需要 input=待窥探文件实际路径,一次一文件",
-                           "hint": "请提供待窥探文件路径(csv_peek.py缺少input参数)"},
-                    out_dir="errors")
+                           "hint": "请提供待窥探文件路径(csv_peek.py缺少input参数)"})
                 return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
             from agents.scheduler import bad_param_type  # 延迟导入:scheduler 导入链触发本模块注册,避免循环
             if bad_param_type("data_peek", "input", p["input"]):
@@ -59,8 +59,7 @@ class PreprocessAgent(BaseTool):
                     run_id, "data_peek", "tools/csv_peek.py", params=p, status="error",
                     error={"code": "invalid_param",
                            "message": "data_peek input 须为字符串(单文件路径,一次一文件),多文件请分别调用",
-                           "hint": "请登记单个文件路径后重跑数据窥探(data_peek)"},
-                    out_dir="errors")
+                           "hint": "请登记单个文件路径后重跑数据窥探(data_peek)"})
                 return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
             return run_tool("tools/csv_peek.py", run_id, "data_peek", cfg, ["--input", p["input"]])
         if step == "column_role_infer":
@@ -79,8 +78,7 @@ class PreprocessAgent(BaseTool):
             run_id, step, "agents/preprocess_agent.py", params=p, status="error",
             error={"code": "invalid_param",
                    "message": f"未知步骤:{step}",
-                   "hint": "step 须为 data_peek/column_role_infer/pre_join_clean/data_join 之一"},
-            out_dir="errors")
+                   "hint": "step 须为 data_peek/column_role_infer/pre_join_clean/data_join 之一"})
         return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
 
 #============== 业务逻辑 ===============
@@ -93,7 +91,7 @@ class PreprocessAgent(BaseTool):
         通路2 mode=manual 产空角色表(role=null)供用户人工填写。
         产 phase=roles_pending 信封,等用户确认后由 webui server 写 config 并更新信封"""
         run_id = p["run_id"]
-        cfg_path = p.get("config") or f"config/runs/{run_id}.json"
+        cfg_path = p.get("config") or str(paths.run_config_path(run_id))
         cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
         if cfg.get("mock_mode"):
             # MOCK 通路:确定性角色推断,协议与真实实现一致
@@ -104,7 +102,7 @@ class PreprocessAgent(BaseTool):
         except InvalidDataError as e:
             out = write_artifact(
                 run_id, "column_role_infer", "agents/preprocess_agent.py", params=p, status="invalid_data",
-                error={"code": e.code, "message": e.message, "hint": e.hint}, out_dir="errors")
+                error={"code": e.code, "message": e.message, "hint": e.hint})
             return json.dumps({"out": out, "status": "invalid_data", "summary": {}, "exit_code": 4}, ensure_ascii=False)
         except Exception as e:
             # 协议 4.5:业务失败先落失败信封到 errors/ 再返回统一状态行
@@ -114,7 +112,7 @@ class PreprocessAgent(BaseTool):
                          "hint": "检查 LLM 服务、config 与输入数据后重跑列角色推断(column_role_infer)"})
             out = write_artifact(
                 run_id, "column_role_infer", "agents/preprocess_agent.py", params=p, status="error",
-                error=err, out_dir="errors")
+                error=err)
             return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
         out = write_artifact(run_id, "column_role_infer", "agents/preprocess_agent.py",
                              params=p, status="success", results=results, summary=summary)
@@ -227,12 +225,12 @@ class PreprocessAgent(BaseTool):
 
     @staticmethod
     def _load_history(run_id):
-        """跨 run 历史确认记录:扫 artifacts/*/*_column_role_infer.json(排除当前 run 子目录),
+        """跨 run 历史确认记录:扫 runs/*/artifacts/*_column_role_infer.json(排除当前 run),
         user_confirmed=true,run_id 倒序,原始列名→role/新列名首见优先,仅取 8 值行"""
         history = {}
         suffix = "_column_role_infer.json"
-        for f in sorted(Path("artifacts").glob(f"*/*{suffix}"), reverse=True):
-            if f.parent.name == run_id:
+        for f in sorted(Path(paths.RUNS_DIR).glob(f"*/artifacts/*{suffix}"), reverse=True):
+            if f.parent.parent.name == run_id:
                 continue
             env = json.loads(f.read_text(encoding="utf-8"))
             res = env.get("results") or {}

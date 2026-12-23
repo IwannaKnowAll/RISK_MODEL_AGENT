@@ -5,14 +5,14 @@
 - 文件清单(list_files):调用 tools/common/list_files.py(通用工具,所有 Agent 可语义调用,见 AGENTS.md 2.5);输入=目录实际路径,递归列出全部文件(含子目录),输出三列 Markdown 表(文件名/层级/绝对路径);不落库,仅文字输出;辅助步骤,不入 WORKFLOW、不作任何步骤上游依赖
 - 数据窥探(data_peek):调用 tools/csv_peek.py;对每个输入文件单独执行,结果按 file_key 合并进同一信封
 - 列角色推断(column_role_infer):必须环节,不提供跳过选项;单一决策卡(角色 + 连接键 + 新列名合并一张卡,无独立映射卡);8 值封闭枚举:索引 test_id / 身份证 id_number / 日期 ds / 手机号 mobile / 标签 target / 月份 month / 指标 feature / 无关 exclude;exclude 禁止 LLM 推断,仅用户下拉选择;双通路——通路1 预处理 Agent 内部 LLM 语义推断(默认,基于原始列名 + 跨 run 历史确认记录参考,预填进可编辑确认卡),通路2 用户人工指定(mode=manual 空表,搜索/规则筛选批量归入角色),两通路可组合;LLM 判不出的列兜底:data_X → feature,data_Y → target;data_X 中字典不存在的列标 feature+suspect=true(疑似无关,置顶提示);用户确认后由新列名生成 column_mapping,写入 run 级 config 并落库。本步骤无计算(LLM 仅做语义归属,禁止数值计算)
-- 拼表前清洗(pre_join_clean):调用 tools/data_clean.py;决策点单卡(逐列确认替换值,支持规则级搜索+批量归入,类似角色卡);先执行列名映射(config data.column_mapping);仅对【指标】列按 config data.clean_rules(指标级精确列名匹配)执行特殊值替换(fill=null 转 np.nan,可自定义数值);规则由清洗前置分析按 clean_presets 展开预填,用户确认后 server 写 run 级 config,后续流程直接调用无需重复输入;ds 日期列转 %Y%m%d;决策门控=分析信封 {run_id}_analysis_pre_join_clean.json 的 user_confirmed(口径见 AGENT/analysis_agent.md「清洗前置分析」);月份派生与单次写入口径见本文件「步骤详细口径」拼表前清洗(pre_join_clean)。成功产 artifact {run_id}_pre_join_clean.json(清洗摘要写入信封 results),清洗结果写 data/{run_id}_X_Cleaned<file_key>.csv(X 多文件时逐文件产出)与 data/{run_id}_Y_Cleaned.csv;失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
+- 拼表前清洗(pre_join_clean):调用 tools/data_clean.py;决策点单卡(逐列确认替换值,支持规则级搜索+批量归入,类似角色卡);先执行列名映射(config data.column_mapping);仅对【指标】列按 config data.clean_rules(指标级精确列名匹配)执行特殊值替换(fill=null 转 np.nan,可自定义数值);规则由清洗前置分析按 clean_presets 展开预填,用户确认后 server 写 run 级 config,后续流程直接调用无需重复输入;ds 日期列转 %Y%m%d;决策门控=分析信封 {run_id}_analysis_pre_join_clean.json 的 user_confirmed(口径见 AGENT/analysis_agent.md「清洗前置分析」);月份派生与单次写入口径见本文件「步骤详细口径」拼表前清洗(pre_join_clean)。成功产 artifact {run_id}_pre_join_clean.json(清洗摘要写入信封 results),清洗结果写 runs/{run_id}/data/{run_id}_X_Cleaned<file_key>.csv(X 多文件时逐文件产出)与 runs/{run_id}/data/{run_id}_Y_Cleaned.csv;失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
 - 宽表连接(data_join):调用 tools/data_join.py,读取拼表前清洗(pre_join_clean)产出的清洗 csv 文件;连接键来自角色卡连接键标记(join_key):X join X 键将各 data_X 顺序累积 inner join(基文件=可用 x 键最多的 X,每步连接键=该文件可用键与累积宽表已有键的交集,允许部分键文件),Y join X 键再以 data_Y 为基表连接;正式连接前先执行快速预检(--precheck,与正式连接同顺序同每步键集算匹配率),异常先提示不进入正式连接;键缺失、键交集为空、重复匹配或非法角色作键 → 报错提示用户回角色卡改标后重跑,禁止 Agent 推理 join key 候选;按 config split_col 整型切分点与 month_col 派生划分(month <= 切分点 → base_data,month > 切分点 → test_data);清洗摘要见拼表前清洗(pre_join_clean)产物
 - 呈现数据体检摘要(行数、base_data/test_data 样本量、各月样本量、坏率)
 - 职责边界未提到的操作禁止执行
 
 上下游接口:
 - 输入:用户提供的三类数据文件(字典 dict_file、多个 data_X、单个 data_Y)、config、用户对列名映射与列角色的确认、用户对清洗替换值的确认
-- 输出:产物 data_peek、column_role_infer(用户确认后)、pre_join_clean(含清洗摘要)、data_join、建模宽表 data/{run_id}_joined.csv;清洗文件 data/{run_id}_X_Cleaned<file_key>.csv / data/{run_id}_Y_Cleaned.csv
+- 输出:产物 data_peek、column_role_infer(用户确认后)、pre_join_clean(含清洗摘要)、data_join、建模宽表 runs/{run_id}/data/{run_id}_joined.csv;清洗文件 runs/{run_id}/data/{run_id}_X_Cleaned<file_key>.csv / runs/{run_id}/data/{run_id}_Y_Cleaned.csv
 
 【缺参引导】
 
@@ -115,7 +115,7 @@
 - 文件体积直接取磁盘 stat,不读数据;全量内存按固定公式预估:n_rows×(8+Σ列宽),bool=1、数值/日期=itemsize、object/str=8+49+样本平均串长(四舍五入取整,单值预估);单位自适应 B/KB/MB/GB,信封同存原始字节与可读串
 - 调用接口:--input 路径直传,一次一文件,收任意 CSV 路径;文件缺失 → status=「error」(退出码 2),类型不支持 → 「invalid_data」(退出码 4)
 - Agent 接线:preprocess_agent(step=data_peek) 必传 input=文件实际路径(用户在对话中提供),直传 --input;多文件分别调用
-- 信封合并:多次调用按 file_key(文件名去扩展名)合并 results 进同一 {run_id}_data_peek.json,同文件重跑覆盖更新;失败信封落 errors/{run_id}/{run_id}_data_peek.json
+- 信封合并:多次调用按 file_key(文件名去扩展名)合并 results 进同一 {run_id}_data_peek.json,同文件重跑覆盖更新;失败信封落 runs/{run_id}/errors/{run_id}_data_peek.json
 - 产物:{run_id}_data_peek.json
 
 **列角色推断(column_role_infer,预处理 Agent,无计算)**
@@ -126,7 +126,7 @@
 - 兜底与覆盖:确定性覆盖优先级=列名命中规范名→角色 > config target_col/month_col 命中 > data_X 字典成员→feature > LLM;LLM 非法/缺失/X 判不出 → feature,Y 判不出 → target;config id_cols/连接键命中仅作 prompt 参考,不硬覆盖
 - 疑似无关列:data_X 中字典不存在的列标 feature+suspect=true,确认表置顶;用户可下拉改 exclude
 - 决策点(单卡):角色卡五列=所属文件/原始列名/角色/连接键/新列名;角色 8 值单选下拉(显示「中文名(英文名)」,传英文名);连接键复选下拉 X join X / Y join X / Not Key(默认),Not Key 与前两者互斥;非 feature/exclude 角色新列名锁定 {ROLE}_COL 大写不可编辑,feature/exclude 可自定义;冲突后缀在新列名列标注;确认后生成 column_mapping 写入 run 级 config 并落库,改标记录 source=user_modified
-- 确认写入:run 级 config config/runs/{run_id}.json(起 run 时复制 default_config.json 创建,本 run 全部工具统一读取),不改 default_config.json;[CONFIRM] 回传由 webui server 结构化分流(校验+写 config+更新信封),不进主 Agent LLM;确认后 server 注记通知主 Agent 继续 WORKFLOW 下一步拼表前清洗(pre_join_clean)
+- 确认写入:run 级 config runs/{run_id}/config.json(起 run 时复制 default_config.json 创建,本 run 全部工具统一读取),不改 default_config.json;[CONFIRM] 回传由 webui server 结构化分流(校验+写 config+更新信封),不进主 Agent LLM;确认后 server 注记通知主 Agent 继续 WORKFLOW 下一步拼表前清洗(pre_join_clean)
 - 信封阶段:results.phase=roles_pending(待确认)/ confirmed(已确认);前端按 phase 渲染角色卡或收起
 - 产物:{run_id}_column_role_infer.json(列角色表:file_key/column/role/join_key/new_name/suspect/basis/source;results.key_matrix=文件×键可用性矩阵 {file_key: {规范键名: true/false}},由角色表确定性派生,元数据整理非计算,供确认卡辅助展示哪个文件有哪些连接键)
 
@@ -136,12 +136,12 @@
 - 执行门控:工具执行前复核分析信封 {run_id}_analysis_pre_join_clean.json 的 user_confirmed=true,未确认不执行(决策门控非数据输入依赖,口径见 AGENT/analysis_agent.md「清洗前置分析」)
 - 特殊值替换(special_replace):仅对【指标】列(角色=feature,读 column_role_infer 产物,以 new_name 匹配改名后列名)执行;按 config data.clean_rules 逐条 {file_key,col,values,fill},指标级精确列名匹配(col=映射后列名),该列 values 中值替换为 fill(fill=null 转 np.nan,数值=自定义替换值);values 空=该列不清洗;规则由清洗前置分析按 clean_presets 展开预填,用户确认后 server 整体替换写 run 级 config
 - 日期格式化:「ds_cols」(默认 [],确认时由 role=ds 列的 new_name 写入)中的日期列统一转 %Y%m%d(如 2024-10-31 → 20241031)
-- 月份派生:config「month_derive_from」非空(data_Y 无 month 列,确认时写入,值=ds)时,日期格式化后从该列在内存中派生 month 列(%Y%m 整型),派生先于 csv 写入完成(单次写入,见下条),随清洗结果一次性写入 data/{run_id}_Y_Cleaned.csv,摘要记 month_derived:{from,n_rows};源列存在空值 → invalid_data;month_derive_from=null 时不派生,month_col 以 data_Y 自带列为来源(见本文件「数据规范」)
+- 月份派生:config「month_derive_from」非空(data_Y 无 month 列,确认时写入,值=ds)时,日期格式化后从该列在内存中派生 month 列(%Y%m 整型),派生先于 csv 写入完成(单次写入,见下条),随清洗结果一次性写入 runs/{run_id}/data/{run_id}_Y_Cleaned.csv,摘要记 month_derived:{from,n_rows};源列存在空值 → invalid_data;month_derive_from=null 时不派生,month_col 以 data_Y 自带列为来源(见本文件「数据规范」)
 - 处理明细 details:逐文件落 results.files.<file_key>.details=[{action,col,rule,n_rows}],按处理发生顺序记录——rename 逐实际改名列(rule=旧名 → 新名,n_rows=文件行数);special_replace 逐规则逐命中列(rule=值列表 → fill(fill=null 显示 nan),n_rows=命中数,仅记 hit>0);ds_format 逐 ds 列(rule=日期 → %Y%m%d,n_rows=非空数);month_derive(rule=源列 → %Y%m 整型,n_rows=文件行数);既有 rules_hit/ds_converted/month_derived 汇总保留
-- 成功产 artifact {run_id}_pre_join_clean.json:清洗摘要(逐文件 clean_rules 命中、ds 转换、month 派生)与处理明细 details 写入信封 results;单次写入——每个文件(X 各文件与 Y)的全部处理(列名映射/特殊值替换/ds 格式化/month 派生)在内存中完成后,最终仅执行一次 csv 写入,写入是该文件预处理的最后一步,禁止先写入→再派生→再重写,节约计算消耗;清洗结果写 data/{run_id}_X_Cleaned<file_key>.csv(X 多文件时逐文件产出)与 data/{run_id}_Y_Cleaned.csv,供宽表连接(data_join)读取;失败信封落 errors/{run_id}/{run_id}_pre_join_clean.json
+- 成功产 artifact {run_id}_pre_join_clean.json:清洗摘要(逐文件 clean_rules 命中、ds 转换、month 派生)与处理明细 details 写入信封 results;单次写入——每个文件(X 各文件与 Y)的全部处理(列名映射/特殊值替换/ds 格式化/month 派生)在内存中完成后,最终仅执行一次 csv 写入,写入是该文件预处理的最后一步,禁止先写入→再派生→再重写,节约计算消耗;清洗结果写 runs/{run_id}/data/{run_id}_X_Cleaned<file_key>.csv(X 多文件时逐文件产出)与 runs/{run_id}/data/{run_id}_Y_Cleaned.csv,供宽表连接(data_join)读取;失败信封落 runs/{run_id}/errors/{run_id}_pre_join_clean.json
 
 **宽表连接(data_join,tools/data_join.py,预处理 Agent)**
-- 读取拼表前清洗(pre_join_clean)产出的清洗 csv 文件;先各 data_X 按 x_join_x_keys 顺序累积 inner join(基文件=可用 x 键最多的 X,并列按 config data.data_x 顺序取先;每步连接键=该文件可用 x 键 ∩ 累积宽表已有 x 键,交集为空 → invalid_data),再以 data_Y 为基表按 y_join_x_keys 连接,产出建模宽表 data/{run_id}_joined.csv;复合键按列列表 merge,不拼接字符串、不做键值归一化
+- 读取拼表前清洗(pre_join_clean)产出的清洗 csv 文件;先各 data_X 按 x_join_x_keys 顺序累积 inner join(基文件=可用 x 键最多的 X,并列按 config data.data_x 顺序取先;每步连接键=该文件可用 x 键 ∩ 累积宽表已有 x 键,交集为空 → invalid_data),再以 data_Y 为基表按 y_join_x_keys 连接,产出建模宽表 runs/{run_id}/data/{run_id}_joined.csv;复合键按列列表 merge,不拼接字符串、不做键值归一化
 - 快速预检(--precheck,一律只预检,含单 X、全匹配情形):按正式连接同一顺序、同一每步键集逐步算匹配率,一律落同一信封 results.phase=precheck_pending,不落 csv、不做 Y 正式合并校验;报告由 build_precheck_report 产出(与拼表前预检 role_precheck 共享单源):results.files=[{file_key, rows, cols, keys(可用键子集), order(X 按连接序 1 起、Y 末位)}]、results.x_join_steps=含基表全量 X 连接步(每步含 keys 与累积宽表 wide_rows/wide_cols)、results.y_match={rows, matched, unmatched, match_rate, wide_rows, wide_cols}(Y left join 匹配率与最终宽表 shape,实际 merge 取 shape 不落地)、summary={files, steps};是否正式连接由用户裁决(决策点,不设硬阈值;用户回角色卡改标重跑,或对话明确继续 → 主 Agent 传 force=true 跳过预检正式连接);调度器完成判定特判:phase=joined 才算 data_join 完成,precheck_pending 信封不算(防流程误推进)
 - 连接键:config x_join_x_keys/y_join_x_keys(确认时由 join_key 标记列的 new_name 写入);y_join_x_keys ≥1 必需;每个 x 键存在于至少一个 data_X 且每个 data_X 至少有 1 个可用 x 键,y 键存在于 Y(X 侧存在性由合并后宽表校验兜底);target/month/feature/exclude 角色列作键 → 报错信封含列名与角色;重复匹配:各 data_X 按其可用 x 键子集查重复,Y 与合并后宽表按 y 键查重复;键缺失、键交集为空或重复匹配 → status=「invalid_data」,提示用户回角色卡改标后重跑,禁止 Agent 推理候选
 - 连接校验(内置,不设硬阈值、不写 config):正式连接逐文件展示行数、未匹配行数、匹配率与该步实际连接键(join_details 每步含 keys 字段,X 步含累积宽表 wide_rows/wide_cols);匹配率<100% → 展示行数差与缺失行数占比,提示「请检查关联键」,转交用户判断是否继续(决策点)

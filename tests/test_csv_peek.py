@@ -57,7 +57,7 @@ def test_golden_sample(sandbox):
     assert e["mem_estimate"]["bytes"] == 504
     assert summary["file_key"] == "gold" and summary["files"] == 1
     # 成功信封落 artifacts/,schema 关键字段齐全
-    env = json.loads((sandbox / "artifacts" / RUN / f"{RUN}_data_peek.json").read_text(encoding="utf-8"))
+    env = json.loads((sandbox / "runs" / RUN / "artifacts" / f"{RUN}_data_peek.json").read_text(encoding="utf-8"))
     assert env["status"] == "success" and env["step"] == "data_peek"
     assert env["params"] == {"peek_rows": 5} and env["results"]["gold"] == e
 
@@ -148,7 +148,7 @@ def test_cli_success(sandbox, cfg):
     path = _write_csv(sandbox, "gold.csv", GOLD_CSV)
     code, s = _cli(sandbox, cfg(), path)
     assert code == 0 and s["status"] == "success"
-    assert s["out"] == f"artifacts/{RUN}/{RUN}_data_peek.json" and s["summary"]["n_rows"] == 6
+    assert s["out"] == f"runs/{RUN}/artifacts/{RUN}_data_peek.json" and s["summary"]["n_rows"] == 6
 
 
 def test_cli_error_envelopes(sandbox, cfg):
@@ -156,11 +156,11 @@ def test_cli_error_envelopes(sandbox, cfg):
     code, s = _cli(sandbox, cfg(), str(sandbox / "nope.csv"))
     assert code == 2 and s["status"] == "error"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
-    assert Path(s["out"]).parts[0] == "errors" and env["error"]["hint"]
+    assert Path(s["out"]).parts[:3] == ("runs", RUN, "errors") and env["error"]["hint"]
     path = _write_csv(sandbox, "data.txt", "a\n1\n")
     code, s = _cli(sandbox, cfg(), path)
     assert code == 4 and s["status"] == "invalid_data"
-    assert Path(s["out"]).parts[0] == "errors"
+    assert Path(s["out"]).parts[:3] == ("runs", RUN, "errors")
 
 
 def test_write_artifact_keeps_user_confirmed(sandbox):
@@ -170,6 +170,6 @@ def test_write_artifact_keeps_user_confirmed(sandbox):
                    results={"user_confirmed": True}, name=name)
     write_artifact(RUN, "fst_var_select", "tests/manual", params={}, status="success",
                    results={"sensitivity": []}, name=name)
-    env = json.loads((sandbox / "artifacts" / RUN / name).read_text(encoding="utf-8"))
+    env = json.loads((sandbox / "runs" / RUN / "artifacts" / name).read_text(encoding="utf-8"))
     assert env["results"]["user_confirmed"] is True
     assert env["results"]["sensitivity"] == []

@@ -14,7 +14,7 @@ from conftest import RUN
 from test_final_report import _results
 from test_server import _prefix
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 
 
 def _preset_model_results():

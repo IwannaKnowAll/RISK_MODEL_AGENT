@@ -52,7 +52,7 @@ def test_abnormal_exit_retries_exhausted(sandbox, cfg):
     assert (sandbox / "count.txt").read_text() == "2"
     assert s["status"] == "error" and s["exit_code"] == 2
     env = json.loads(Path(s["out"]).read_text(encoding="utf-8"))
-    assert Path(s["out"]).parts[0] == "errors"
+    assert Path(s["out"]).parts[:3] == ("runs", RUN, "errors")
     assert env["error"]["code"] == "unknown_error" and env["error"]["hint"]
 
 

@@ -32,11 +32,11 @@ BASE_ROLES = (_roles("x1", [("k1", "id_number"), ("k2", "id_number"), ("f_a", "f
 
 def _setup(sandbox, envelope, x1=X1_CSV, x2=X2_CSV, y=Y_CSV, roles=None, x_names=("x1", "x2"), x3=None):
     """写清洗 csv 到 data/ + 预置上游信封,返回 cfg dict"""
-    (sandbox / "data").mkdir(exist_ok=True)
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
     contents = [x1, x2] + ([x3] if x3 is not None else [])
     for fk, content in zip(x_names, contents[:len(x_names)]):
-        (sandbox / "data" / f"{RUN}_X_Cleaned{fk}.csv").write_text(content, encoding="utf-8")
-    (sandbox / "data" / f"{RUN}_Y_Cleaned.csv").write_text(y, encoding="utf-8")
+        (sandbox / "runs" / RUN / "data" / f"{RUN}_X_Cleaned{fk}.csv").write_text(content, encoding="utf-8")
+    (sandbox / "runs" / RUN / "data" / f"{RUN}_Y_Cleaned.csv").write_text(y, encoding="utf-8")
     envelope("pre_join_clean", {})
     envelope("column_role_infer", {"user_confirmed": True,
                                    "column_roles": roles if roles is not None else BASE_ROLES})
@@ -62,7 +62,7 @@ def test_golden_join(sandbox, envelope):
     assert h["month_counts"] == {"202512": 1, "202601": 1, "202602": 1, "202603": 1}
     assert h["bad_rate_by_month"] == {"202512": 0.0, "202601": 1.0, "202602": 0.0, "202603": 1.0}
     assert summary == {"n_rows": 4, "n_features": 2, "base_data": 2, "test_data": 2}
-    assert (sandbox / "data" / f"{RUN}_joined.csv").exists()
+    assert (sandbox / "runs" / RUN / "data" / f"{RUN}_joined.csv").exists()
 
 
 def test_precheck_pending(sandbox, envelope):
@@ -85,7 +85,7 @@ def test_precheck_pending(sandbox, envelope):
     assert results["y_match"] == {"rows": 4, "matched": 2, "unmatched": 2, "match_rate": 0.5,
                                   "wide_rows": 4, "wide_cols": 6}
     assert summary == {"files": 3, "steps": 2}
-    assert not (sandbox / "data" / f"{RUN}_joined.csv").exists()
+    assert not (sandbox / "runs" / RUN / "data" / f"{RUN}_joined.csv").exists()
 
 
 def test_precheck_all_match(sandbox, envelope):
@@ -97,7 +97,7 @@ def test_precheck_all_match(sandbox, envelope):
     assert results["y_match"] == {"rows": 4, "matched": 3, "unmatched": 1, "match_rate": 0.75,
                                   "wide_rows": 4, "wide_cols": 6}
     assert summary == {"files": 3, "steps": 2}
-    assert not (sandbox / "data" / f"{RUN}_joined.csv").exists()
+    assert not (sandbox / "runs" / RUN / "data" / f"{RUN}_joined.csv").exists()
 
 
 def test_force_skips_precheck(sandbox, envelope):
@@ -121,7 +121,7 @@ def test_single_x_precheck(sandbox, envelope):
     assert results["y_match"] == {"rows": 4, "matched": 3, "unmatched": 1, "match_rate": 0.75,
                                   "wide_rows": 4, "wide_cols": 5}
     assert summary == {"files": 2, "steps": 1}
-    assert not (sandbox / "data" / f"{RUN}_joined.csv").exists()
+    assert not (sandbox / "runs" / RUN / "data" / f"{RUN}_joined.csv").exists()
 
 
 def test_yk_missing_config(sandbox, envelope):
@@ -314,10 +314,10 @@ def test_idempotent_rerun(sandbox, envelope):
     """重跑幂等:同输入两次连接 results/summary 逐位一致,joined.csv 字节一致"""
     cfg = _setup(sandbox, envelope)
     r1, s1 = join(cfg, RUN, precheck=False, force=False)
-    first = (sandbox / "data" / f"{RUN}_joined.csv").read_bytes()
+    first = (sandbox / "runs" / RUN / "data" / f"{RUN}_joined.csv").read_bytes()
     r2, s2 = join(cfg, RUN, precheck=False, force=False)
     assert r1 == r2 and s1 == s2
-    assert (sandbox / "data" / f"{RUN}_joined.csv").read_bytes() == first
+    assert (sandbox / "runs" / RUN / "data" / f"{RUN}_joined.csv").read_bytes() == first
 
 
 def _cli(sandbox, cfg_path, *flags):
@@ -333,7 +333,7 @@ def test_cli_success(sandbox, envelope, cfg):
     c = _setup(sandbox, envelope)
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 0 and s["status"] == "success"
-    assert s["out"] == f"artifacts/{RUN}/{RUN}_data_join.json"
+    assert s["out"] == f"runs/{RUN}/artifacts/{RUN}_data_join.json"
     assert s["summary"] == {"n_rows": 4, "n_features": 2, "base_data": 2, "test_data": 2}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["run_id"] == RUN and env["step"] == "data_join" and env["tool"] == "tools/data_join.py"
@@ -354,7 +354,7 @@ def test_cli_precheck_and_error(sandbox, envelope, cfg):
     c["data"]["y_join_x_keys"] = []
     code, s = _cli(sandbox, cfg(data=c["data"]))
     assert code == 2 and s["status"] == "error"
-    assert s["out"] == f"errors/{RUN}/{RUN}_data_join.json"
+    assert s["out"] == f"runs/{RUN}/errors/{RUN}_data_join.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["hint"] and env["results"] == {}
 
@@ -367,7 +367,7 @@ def test_all_nan_and_constant_columns(sandbox, envelope):
     cfg = _setup(sandbox, envelope, x1=x1, roles=roles)
     results, _ = join(cfg, RUN, precheck=False, force=False)
     assert results["phase"] == "joined" and results["n_rows"] == 4 and results["n_features"] == 4
-    df = pd.read_csv(sandbox / "data" / f"{RUN}_joined.csv")
+    df = pd.read_csv(sandbox / "runs" / RUN / "data" / f"{RUN}_joined.csv")
     assert df["f_nan"].isna().sum() == 4
     assert df["f_const"].isna().sum() == 1
     assert df["f_const"].dropna().unique().tolist() == [7.0]

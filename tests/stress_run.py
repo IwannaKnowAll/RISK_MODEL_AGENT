@@ -33,11 +33,11 @@ def _peak_mb():
 
 
 def _read_env(run_id, step):
-    return json.loads((Path("artifacts") / run_id / f"{run_id}_{step}.json").read_text(encoding="utf-8"))
+    return json.loads((Path("runs") / run_id / "artifacts" / f"{run_id}_{step}.json").read_text(encoding="utf-8"))
 
 
 def _confirm(run_id, step, **extra):
-    p = Path("artifacts") / run_id / f"{run_id}_{step}.json"
+    p = Path("runs") / run_id / "artifacts" / f"{run_id}_{step}.json"
     env = json.loads(p.read_text(encoding="utf-8"))
     env["results"]["user_confirmed"] = True
     env["results"].update(extra)
@@ -52,10 +52,10 @@ def main():
     args = parser.parse_args()
 
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
-    cfg_rel = f"config/runs/{run_id}.json"
+    cfg_rel = f"runs/{run_id}/config.json"
     workdir = tempfile.mkdtemp(prefix=f"stress_{run_id}_")
     os.chdir(workdir)
-    (Path("config") / "runs").mkdir(parents=True)
+    Path(cfg_rel).parent.mkdir(parents=True)
 
     # LLM 桩:cust_no → test_id;清洗/初筛/终筛前置分析与 SHAP prompt 分流返回合法建议桩,零真实网络
     stub = json.dumps([{"file_key": fk, "column": "cust_no", "role": "test_id", "basis": "压测桩"}
@@ -160,16 +160,16 @@ def main():
         timings.append((label, sec, _peak_mb()))
 
     # 验收断言:18 步骤信封 + 3 前置分析文件全 success、模型/报告产物存在
-    files = sorted(Path("artifacts", run_id).glob(f"{run_id}_*.json"))
+    files = sorted(Path("runs", run_id, "artifacts").glob(f"{run_id}_*.json"))
     assert len(files) == 21, f"artifact 数 {len(files)} != 21"
     assert {f.stem.removeprefix(f"{run_id}_") for f in files} == (
         {s["step"] for s in WORKFLOW} - {"fst_var_select"}
         | {"analysis_pre_join_clean", "analysis_fst_var_select", "analysis_final_var_select"})
     for f in files:
         assert json.loads(f.read_text(encoding="utf-8"))["status"] == "success"
-    assert (Path("models") / f"{run_id}_model.txt").exists()
-    assert (Path("reports") / f"{run_id}_final_report.xlsx").exists()
-    assert not Path("errors").exists() or not list(Path("errors").glob("*/*.json"))
+    assert (Path("runs") / run_id / "runs" / run_id / "models" / f"{run_id}_model.txt").exists()
+    assert (Path("runs") / run_id / "runs" / run_id / "reports" / f"{run_id}_final_report.xlsx").exists()
+    assert not list(Path("runs").glob("*/errors/*.json"))
 
     total = sum(t[1] for t in timings)
     print(f"\n压测 run_id={run_id} rows={args.rows} seed={args.seed} n_trials={args.n_trials}")

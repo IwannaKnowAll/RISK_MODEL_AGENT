@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # agents/llm_client.py — 工具 Agent 内部 LLM 客户端(LLM 节点,如列角色推断 column_role_infer)
 # LLM_config 自 main.py 抽出,主 Agent 与工具 Agent 共用同一连接配置;call_llm 纯文本对话,不带工具协议
-# token 用量:逐次真实 API 调用追加 workspace/{run_id}/token_usage.json(run 级,不入 artifacts 信封)
+# token 用量:逐次真实 API 调用追加 runs/{run_id}/session/token_usage.json(run 级,不入 artifacts 信封)
 import json
 import os
 import threading
@@ -11,6 +11,7 @@ from pathlib import Path
 from qwen_agent.llm import get_chat_model
 
 import agents.llm_oai  # noqa: F401 注册 oai_toolfix(工具结果消息字段修正 + usage 采集)
+from tools.common import paths
 
 # ============== LLM 配置 ===============
 
@@ -63,12 +64,12 @@ _USAGE_LOCK = threading.Lock()  # 主对话线程与异步前置分析线程并�
 
 
 def record_token_usage(run_id, category, node, model, prompt_tokens, completion_tokens):
-    """逐条追加一次真实 API 调用用量到 workspace/{run_id}/token_usage.json,原子写(tmp+os.replace)。
+    """逐条追加一次真实 API 调用用量到 runs/{run_id}/session/token_usage.json,原子写(tmp+os.replace)。
     category:param_parse/tools_call/node_infer/other;node:node_infer 的节点键,其余 None"""
     rec = {"time": datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds"),
            "category": category, "node": node, "model": model,
            "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens}
-    path = Path("workspace") / run_id / "token_usage.json"
+    path = paths.session_dir(run_id) / "token_usage.json"
     with _USAGE_LOCK:
         records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
         records.append(rec)

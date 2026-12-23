@@ -14,7 +14,7 @@ from checks import check_failure_envelope, write_evidence
 from conftest import ROOT, RUN
 from test_l2_real_workflow import _CLEAN_RULES, _confirm, _drive, _run_analysis, _update_cfg
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 
 
 def test_s2_invalid_data_real(sandbox, monkeypatch):
@@ -24,13 +24,13 @@ def test_s2_invalid_data_real(sandbox, monkeypatch):
     def _llm_stub(messages, **kwargs):
         content = messages[-1]["content"]
         if "清洗前置分析助手" in content:
-            env = json.loads(Path("artifacts", RUN, f"{RUN}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
+            env = json.loads(Path("runs", RUN, "artifacts", f"{RUN}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
             cv = env["results"]["clean_values"]
             return json.dumps({"text": "测试桩:清洗替换建议", "suggested_clean": [dict(r) for r in cv]}, ensure_ascii=False)
         if "指标终筛分析助手" in content:
             return json.dumps({"text": "测试桩:终筛删除建议", "suggested_drop": []}, ensure_ascii=False)
         if "初筛阈值分析助手" in content:
-            env = json.loads(Path("artifacts", RUN, f"{RUN}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
+            env = json.loads(Path("runs", RUN, "artifacts", f"{RUN}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
             sens = {s["stat"]: s["candidates"] for s in env["results"]["sensitivity"]}
             base = json.loads(Path(CFG).read_text(encoding="utf-8"))["screen_rules"]
             sug = [dict(r, value=sens[r["stat"]][0]["threshold"])
@@ -54,6 +54,7 @@ def test_s2_invalid_data_real(sandbox, monkeypatch):
     cfg["data"]["dict_file"] = paths["dict_file"]
     cfg["data"]["dict_name_col"] = "name"
     cfg["data"]["dict_desc_col"] = "desc"
+    Path(CFG).parent.mkdir(parents=True, exist_ok=True)
     Path(CFG).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     agent = TOOL_REGISTRY["preprocess_agent"]()
@@ -97,11 +98,11 @@ def test_s2_invalid_data_real(sandbox, monkeypatch):
     assert r["state"] == "stopped" and r["step"] == "bayes_search", r
     assert r["status"] == "invalid_data" and r["exit_code"] == 4, r
     # 上游筛选须存活(证明注入只命中建模段 base 单一类别,非上游早退)
-    assert json.loads(Path("artifacts", RUN, f"{RUN}_final_var_select.json").read_text(encoding="utf-8"))["results"]["selected"]
+    assert json.loads(Path("runs", RUN, "artifacts", f"{RUN}_final_var_select.json").read_text(encoding="utf-8"))["results"]["selected"]
 
     checks = check_failure_envelope(RUN, "bayes_search", "invalid_data", "标签")
     checks["real_path_upstream_success"] = (
-        json.loads(Path("artifacts", RUN, f"{RUN}_data_join.json").read_text(encoding="utf-8"))["status"] == "success",
+        json.loads(Path("runs", RUN, "artifacts", f"{RUN}_data_join.json").read_text(encoding="utf-8"))["status"] == "success",
         "上游真实成功,失败仅出自 bayes_search 真实计算")
     write_evidence("s2_invalid_data", RUN, checks,
                    {"entry": "scheduler.advance", "mode": "real", "failed_step": "bayes_search",

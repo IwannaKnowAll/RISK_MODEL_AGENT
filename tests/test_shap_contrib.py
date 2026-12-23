@@ -67,8 +67,8 @@ def _trials():
 
 def _setup(sandbox, envelope, wide, trials=None):
     """预置宽表连接(data_join)csv+信封、贝叶斯寻参(bayes_search)信封"""
-    (sandbox / "data").mkdir(exist_ok=True)
-    joined = f"data/{RUN}_joined.csv"
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
+    joined = f"runs/{RUN}/data/{RUN}_joined.csv"
     wide.to_csv(sandbox / joined, index=False)
     envelope("data_join", {"wide_path": joined})
     envelope("bayes_search", {"features": FEATS, "trials": _trials() if trials is None else trials})
@@ -285,7 +285,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_shap_contrib_analysis.json"
+    assert s["status"] == "success" and s["out"] == f"runs/{RUN}/artifacts/{RUN}_shap_contrib_analysis.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "shap_contrib_analysis" and env["tool"] == "tools/shap_contrib.py"
     assert env["params"] == {
@@ -303,6 +303,6 @@ def test_cli_business_error(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_shap_contrib_analysis.json"
+    assert s["status"] == "error" and s["out"] == f"runs/{RUN}/errors/{RUN}_shap_contrib_analysis.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "business_error" and env["results"] == {}

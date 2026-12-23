@@ -17,12 +17,12 @@ from conftest import RUN  # noqa: E402
 import test_l2_workflow as l2  # noqa: E402
 from qwen_agent.tools.base import TOOL_REGISTRY  # noqa: E402
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 
 
 def _snapshot():
     return {f.name: json.loads(f.read_text(encoding="utf-8"))["timestamp"]
-            for f in Path("artifacts", RUN).glob("*.json")}
+            for f in Path("runs", RUN, "artifacts").glob("*.json")}
 
 
 if PHASE == "1":

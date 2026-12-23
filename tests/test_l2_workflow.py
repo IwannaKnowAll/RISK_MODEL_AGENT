@@ -11,12 +11,12 @@ from qwen_agent.tools.base import TOOL_REGISTRY
 from agents.scheduler import WORKFLOW, advance
 from conftest import ROOT, RUN
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 ENVELOPE_KEYS = {"run_id", "step", "tool", "timestamp", "params", "status", "results", "summary"}
 
 
 def _env_path(step):
-    return Path("artifacts") / RUN / f"{RUN}_{step}.json"
+    return Path("runs") / RUN / "artifacts" / f"{RUN}_{step}.json"
 
 
 def _read_env(step):
@@ -72,6 +72,7 @@ def test_l2_mock_end_to_end(sandbox):
     cfg["mock_mode"] = True
     cfg["tool_timeout_seconds"] = 60
     cfg["data"]["dict_file"] = paths["dict_file"]
+    Path(CFG).parent.mkdir(parents=True, exist_ok=True)
     Path(CFG).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 数据窥探(data_peek):一次一文件,字典不窥探
@@ -166,7 +167,7 @@ def test_l2_mock_end_to_end(sandbox):
     assert r["state"] == "done"
 
     # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加清洗/初筛/终筛前置分析文件 = 21)
-    files = sorted(Path("artifacts", RUN).glob(f"{RUN}_*.json"))
+    files = sorted(Path("runs", RUN, "artifacts").glob(f"{RUN}_*.json"))
     assert len(files) == 21
     assert {f.stem.removeprefix(f"{RUN}_") for f in files} == (
         {s["step"] for s in WORKFLOW} - {"fst_var_select"}
@@ -188,12 +189,12 @@ def test_l2_mock_end_to_end(sandbox):
     assert n_join >= n_screen >= n_select
 
     # 断言 4:模型文件与评估/报告产物
-    assert (Path("models") / f"{RUN}_model.txt").exists()
+    assert (Path("runs") / RUN /"models" / f"{RUN}_model.txt").exists()
     assert _read_env("model_train_eval")["results"]["bin_tables"]
     fr = _read_env("final_report")["results"]
-    assert fr["xlsx_path"] == f"reports/{RUN}_final_report.xlsx"
+    assert fr["xlsx_path"] == f"runs/{RUN}/reports/{RUN}_final_report.xlsx"
     assert fr["sheets"] == ["口径", "参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息"]
-    assert fr["source_artifacts"] == [f"artifacts/{RUN}/{RUN}_model_train_eval.json"]
+    assert fr["source_artifacts"] == [f"runs/{RUN}/artifacts/{RUN}_model_train_eval.json"]
 
     # 断言 5:全程无失败信封
-    assert not Path("errors").exists() or not list(Path("errors").glob("*/*.json"))
+    assert not list(Path("runs").glob("*/errors/*.json"))

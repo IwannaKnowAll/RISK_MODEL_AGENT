@@ -2771,22 +2771,23 @@ function envFields(env) {
 function stepArtifacts(rid, s, files) {
   const out = [];
   const add = (p) => { if (files.has(p) && !out.includes(p)) out.push(p); };
-  if (s.envelope) add("artifacts/" + rid + "/" + rid + "_" + s.step + ".json");
+  const rd = "runs/" + rid + "/";
+  if (s.envelope) add(rd + "artifacts/" + rid + "_" + s.step + ".json");
   const preStep = (s.step === "pre_join_clean" || s.step === "fst_var_select" || s.step === "final_var_select")
     ? "analysis_" + s.step : s.step;
-  if (s.error_envelope) add("errors/" + rid + "/" + rid + "_" + preStep + ".json");
+  if (s.error_envelope) add(rd + "errors/" + rid + "_" + preStep + ".json");
   if (preStep !== s.step && s.analysis_envelope)
-    add("artifacts/" + rid + "/" + rid + "_" + preStep + ".json");
+    add(rd + "artifacts/" + rid + "_" + preStep + ".json");
   const fixed = {
-    pre_join_clean: ["data/" + rid + "_Y_Cleaned.csv"],
-    data_join: ["data/" + rid + "_joined.csv"],
-    stat_wide_merge: ["data/" + rid + "_stat_wide.csv"],
-    model_save: ["models/" + rid + "_model.txt"],
-    final_report: ["reports/" + rid + "_final_report.xlsx"],
+    pre_join_clean: [rd + "data/" + rid + "_Y_Cleaned.csv"],
+    data_join: [rd + "data/" + rid + "_joined.csv"],
+    stat_wide_merge: [rd + "data/" + rid + "_stat_wide.csv"],
+    model_save: [rd + "models/" + rid + "_model.txt"],
+    final_report: [rd + "reports/" + rid + "_final_report.xlsx"],
   }[s.step] || [];
   for (const p of fixed) add(p);
   if (s.step === "pre_join_clean") // 逐 X 文件:file_key 不定,按前缀扫描
-    for (const p of files) if (p.startsWith("data/" + rid + "_X_Cleaned")) add(p);
+    for (const p of files) if (p.startsWith(rd + "data/" + rid + "_X_Cleaned")) add(p);
   return out;
 }
 function stepDetailItem(rid, s, locate, files) {

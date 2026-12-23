@@ -16,11 +16,11 @@ from model_save import model_save
 from common.artifact import BusinessError
 
 FEATS = ["f_signal", "f_noise"]
-MODEL_REL = f"models/{RUN}_model.txt"
+MODEL_REL = f"runs/{RUN}/models/{RUN}_model.txt"
 
 
 def _make_model(sandbox):
-    """手工训练小模型落 models/{RUN}_model.txt,返回落盘路径"""
+    """手工训练小模型落 runs/{RUN}/models/{RUN}_model.txt,返回落盘路径"""
     rng = np.random.default_rng(42)
     y = np.tile([0, 1], 20)
     X = pd.DataFrame({"f_signal": y * 10 + rng.normal(scale=1.5, size=40),
@@ -123,7 +123,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_model_save.json"
+    assert s["status"] == "success" and s["out"] == f"runs/{RUN}/artifacts/{RUN}_model_save.json"
     assert s["summary"] == {"model_path": MODEL_REL}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "model_save" and env["tool"] == "tools/model_save.py"
@@ -136,6 +136,6 @@ def test_cli_business_error(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_model_save.json"
+    assert s["status"] == "error" and s["out"] == f"runs/{RUN}/errors/{RUN}_model_save.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "business_error" and env["results"] == {}

@@ -103,7 +103,7 @@ def test_auto_infer_and_config_writeback(sandbox, cfg, envelope, monkeypatch):
     assert env["results"]["phase"] == "roles_pending" and env["results"]["user_confirmed"] is False
     assert resp["summary"] == {"files": 2, "columns": 7, "features": 2}
     # 输入登记:按 peek 路径回写 run 级 config
-    c = json.loads(Path(f"config/runs/{RUN}.json").read_text(encoding="utf-8"))
+    c = json.loads(Path(f"runs/{RUN}/config.json").read_text(encoding="utf-8"))
     assert c["data"]["data_x"] == ["data/synth_X1.csv"] and c["data"]["data_y"] == "data/synth_Y.csv"
 
 

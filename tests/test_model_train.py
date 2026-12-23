@@ -2,7 +2,7 @@
 # tests/test_model_train.py — L1 金样本:正式建模评估(model_train_eval)真实实现 tools/model_train.py
 # 金样本为手工构造合成宽表(AGENTS.md 8.2):同 chosen_params 独立重训,预测经手写公式转 int score
 # 后对照 KS/AUC/LIFT/PSI(1e-6);KS/AUC/LIFT/PSI 统一在 score 上计算(AGENT/modeling_agent.md「score 口径」)
-# 裁决(2026-12-04):指标口径对齐 bayes_search trials 行;训练后落 models/{run_id}_model.txt 信封登记 model_path;
+# 裁决(2026-12-04):指标口径对齐 bayes_search trials 行;训练后落 runs/{run_id}/models/{run_id}_model.txt 信封登记 model_path;
 # oot 空/单类 → oot 指标/含 oot 的 PSI/bin_tables.oot/distribution_stats.oot/score_psi null+warning
 import copy
 import json
@@ -67,13 +67,13 @@ def _stat_wide(feats):
 
 def _setup(sandbox, envelope, wide, selected=None, chosen=None, stat_wide=None):
     """预置宽表连接(data_join)csv+信封、指标终筛(final_var_select)信封、超参挑选(hyperparam_choose)信封"""
-    (sandbox / "data").mkdir(exist_ok=True)
-    joined = f"data/{RUN}_joined.csv"
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
+    joined = f"runs/{RUN}/data/{RUN}_joined.csv"
     wide.to_csv(sandbox / joined, index=False)
     envelope("data_join", {"wide_path": joined})
     envelope("final_var_select", {"selected": FEATS if selected is None else selected})
     sw = _stat_wide(FEATS if selected is None else selected) if stat_wide is None else stat_wide
-    sw_path = f"data/{RUN}_stat_wide.csv"
+    sw_path = f"runs/{RUN}/data/{RUN}_stat_wide.csv"
     sw.to_csv(sandbox / sw_path, index=False)
     envelope("stat_wide_merge", {"wide_path": sw_path})
     envelope("hyperparam_choose", {"chosen_params": CHOSEN if chosen is None else chosen,
@@ -217,7 +217,7 @@ def test_results_shape_and_summary(sandbox, envelope):
     assert set(results["distribution_stats"]) == {"train", "test", "oot"}
     assert results["chosen_params"] == CHOSEN and results["features"] == FEATS
     assert set(results["metrics"]) == _metric_keys()
-    assert results["model_path"] == f"models/{RUN}_model.txt"
+    assert results["model_path"] == f"runs/{RUN}/models/{RUN}_model.txt"
     m = results["metrics"]
     assert summary == {"oot_auc": m["oot_auc"], "oot_ks": m["oot_ks"],
                        "score_psi": results["score_psi"], "oot_rows": 60}
@@ -256,7 +256,7 @@ def test_golden_metrics_crosscheck(sandbox, envelope):
 
 
 def test_model_file(sandbox, envelope):
-    """A 案:models/{run_id}_model.txt 落盘,lgb.Booster 可加载,特征名=selected,树数=best_iteration,
+    """A 案:runs/{run_id}/models/{run_id}_model.txt 落盘,lgb.Booster 可加载,特征名=selected,树数=best_iteration,
     加载后预测与评估预测逐位一致"""
     wide = _setup(sandbox, envelope, _golden_wide())
     results, _ = model_train(CFG, RUN)
@@ -534,7 +534,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_model_train_eval.json"
+    assert s["status"] == "success" and s["out"] == f"runs/{RUN}/artifacts/{RUN}_model_train_eval.json"
     assert s["summary"]["oot_rows"] == 60
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "model_train_eval" and env["tool"] == "tools/model_train.py"
@@ -544,7 +544,7 @@ def test_cli_success(sandbox, envelope, cfg):
         "data.month_col": "month", "binning.eval_bins": 5, "binning.psi_bins": 5,
         "binning.dist_plot_bins": 20,
         "score": CFG["score"], "shape_rules": CFG["shape_rules"]}
-    assert env["results"]["model_path"] == f"models/{RUN}_model.txt"
+    assert env["results"]["model_path"] == f"runs/{RUN}/models/{RUN}_model.txt"
 
 
 def test_cli_business_error(sandbox, envelope, cfg):
@@ -553,7 +553,7 @@ def test_cli_business_error(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_model_train_eval.json"
+    assert s["status"] == "error" and s["out"] == f"runs/{RUN}/errors/{RUN}_model_train_eval.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "business_error" and env["results"] == {}
 
@@ -565,7 +565,7 @@ def test_cli_invalid_data(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 4
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}/{RUN}_model_train_eval.json"
+    assert s["status"] == "invalid_data" and s["out"] == f"runs/{RUN}/errors/{RUN}_model_train_eval.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "invalid_data" and env["results"] == {}
 

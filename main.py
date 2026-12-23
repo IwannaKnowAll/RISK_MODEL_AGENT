@@ -18,6 +18,7 @@ from qwen_agent.tools.base import TOOL_REGISTRY
 from agents.llm_client import LLM_config
 from agents.main_agent import build_main_agent, FUNCTION_LIST
 from agents.scheduler import WORKFLOW, advance, is_dispatch_release, _read_envelope, opening_text
+from tools.common import paths
 from tools.common.io_utils import new_run_id
 
 #============== 框架自检 ===============
@@ -59,7 +60,7 @@ def chat(resume_run_id=None):
         print(f"续跑 run_id:{run_id}")
     else:
         run_id = new_run_id()  # 本次全流程唯一 ID,artifacts 落库按它归组
-        run_cfg = ROOT / "config" / "runs" / f"{run_id}.json"
+        run_cfg = ROOT / paths.run_config_path(run_id)
         run_cfg.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "config" / "default_config.json", run_cfg)  # run 级 config 起 run 时复制
         print(f"本次运行 run_id:{run_id}(run 级 config 已复制:{run_cfg})")

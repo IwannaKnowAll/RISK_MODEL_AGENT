@@ -35,7 +35,7 @@ class StatsAgent(BaseTool):
         "properties": {
             "step": {"type": "string", "enum": list(SCRIPTS), "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
-            "config": {"type": "string", "description": "配置文件路径,默认 config/runs/{run_id}.json(run 级 config)"},
+            "config": {"type": "string", "description": "配置文件路径,默认 runs/{run_id}/config.json(run 级 config)"},
         },
         "required": ["step", "run_id"],
     }

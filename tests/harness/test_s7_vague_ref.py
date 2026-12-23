@@ -8,7 +8,7 @@ from agents import param_parser
 from checks import write_evidence
 from conftest import ROOT, RUN
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 
 
 def test_s7_vague_reference(sandbox, monkeypatch):
@@ -27,6 +27,7 @@ def test_s7_vague_reference(sandbox, monkeypatch):
     cfg = json.loads((ROOT / "config" / "default_config.json").read_text(encoding="utf-8"))
     cfg["mock_mode"] = True
     cfg["tool_timeout_seconds"] = 60
+    Path(CFG).parent.mkdir(parents=True, exist_ok=True)
     Path(CFG).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 用户模糊/编号话术

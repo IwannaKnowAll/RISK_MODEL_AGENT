@@ -8,6 +8,7 @@ from qwen_agent.tools.base import BaseTool, register_tool
 
 from agents import llm_client
 from agents.tool_runner import run_tool
+from tools.common import paths
 from tools.common.artifact import analysis_lock, write_artifact
 from tools.common.rules import validate_suggested_clean, validate_suggested_rules
 
@@ -15,7 +16,7 @@ from tools.common.rules import validate_suggested_clean, validate_suggested_rule
 
 def _upstream_ts(run_id, upstream):
     """读上游信封 timestamp(缺失记 None),作失效复核基线"""
-    p = Path("artifacts") / run_id / f"{run_id}_{upstream}.json"
+    p = paths.artifact_path(run_id, f"{run_id}_{upstream}.json")
     if not p.exists():
         return None
     return json.loads(p.read_text(encoding="utf-8")).get("timestamp")
@@ -23,7 +24,7 @@ def _upstream_ts(run_id, upstream):
 
 def _invalidate_analysis(run_id, step, p, line):
     """失效路径:分析信封未确认 → 删除并落失败信封;已确认 → 弃写回,返原 --analyze 成功 line"""
-    env_path = Path("artifacts") / run_id / f"{run_id}_analysis_{step}.json"
+    env_path = paths.artifact_path(run_id, f"{run_id}_analysis_{step}.json")
     if env_path.exists():
         env = json.loads(env_path.read_text(encoding="utf-8"))
         if (env.get("results") or {}).get("user_confirmed") is True:
@@ -33,7 +34,7 @@ def _invalidate_analysis(run_id, step, p, line):
                          error={"code": "business_error",
                                 "message": "前置分析已失效:上游变更或回退,请重新分析",
                                 "hint": "在确认卡点「重新分析」重新执行前置分析"},
-                         out_dir="errors", name=f"{run_id}_analysis_{step}.json")
+                         name=f"{run_id}_analysis_{step}.json")
     return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
 
 
@@ -54,7 +55,7 @@ def _write_advice_locked(run_id, step, env_path, advice, upstream, baseline_ts, 
 
 @register_tool("analysis_agent")
 class AnalysisAgent(BaseTool):
-    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;清洗前置分析(step=pre_join_clean):调 tools/data_clean.py --analyze 产指标统计与预填替换值分析文件并调 LLM 产替换建议供用户逐列确认参考;初筛前置分析(step=fst_var_select):调 tools/fst_var_select.py --analyze 产分位总览/阈值敏感性/方案对比三表分析文件并调 LLM 产阈值调整建议供用户定阈值参考;终筛前置分析(step=final_var_select):调 tools/final_var_select.py --analyze 产存活指标统计量分析文件并调 LLM 产删除建议,协助用户终筛决策;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 reports/{run_id}_final_report.xlsx 与报告 artifact"
+    description = "分析 Agent:任意阶段只读 artifacts/ 与宽表,对中间过程与最终结果输出分析建议,不做数值计算,结论落库 analysis 产物;清洗前置分析(step=pre_join_clean):调 tools/data_clean.py --analyze 产指标统计与预填替换值分析文件并调 LLM 产替换建议供用户逐列确认参考;初筛前置分析(step=fst_var_select):调 tools/fst_var_select.py --analyze 产分位总览/阈值敏感性/方案对比三表分析文件并调 LLM 产阈值调整建议供用户定阈值参考;终筛前置分析(step=final_var_select):调 tools/final_var_select.py --analyze 产存活指标统计量分析文件并调 LLM 产删除建议,协助用户终筛决策;另执行 WORKFLOW 步骤最终报告(final_report),读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,产出 runs/{run_id}/reports/{run_id}_final_report.xlsx 与报告 artifact"
     parameters = {
         "type": "object",
         "properties": {
@@ -74,8 +75,7 @@ class AnalysisAgent(BaseTool):
                 params=p, status="error",
                 error={"code": "missing_param",
                        "message": f"缺少必传参数:{'、'.join(missing)}",
-                       "hint": "请补齐 step(待分析步骤英文名)与 run_id 后重试"},
-                out_dir="errors")
+                       "hint": "请补齐 step(待分析步骤英文名)与 run_id 后重试"})
             return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
         return self.analyze(p)
 
@@ -104,7 +104,7 @@ class AnalysisAgent(BaseTool):
         与 suggested_clean,tools/common/rules.py 校验,固定标注不构成决策);
         用户逐列确认写回 user_confirmed=true 后,预处理 Agent 才执行清洗"""
         run_id = p["run_id"]
-        cfg_path = p.get("config") or f"config/runs/{run_id}.json"
+        cfg_path = p.get("config") or str(paths.run_config_path(run_id))
         line = run_tool("tools/data_clean.py", run_id, "pre_join_clean", cfg_path,
                         extra_args=["--analyze"])
         r = json.loads(line)
@@ -116,7 +116,7 @@ class AnalysisAgent(BaseTool):
         # 上游失效复核基线:column_role_infer 信封 timestamp(缺失记 None)
         upstream = "column_role_infer"
         baseline_ts = _upstream_ts(run_id, upstream)
-        env_path = Path("artifacts") / run_id / f"{run_id}_analysis_pre_join_clean.json"
+        env_path = paths.artifact_path(run_id, f"{run_id}_analysis_pre_join_clean.json")
         env = json.loads(env_path.read_text(encoding="utf-8"))
         res = env["results"]
         clean_values = res.get("clean_values") or []
@@ -160,7 +160,7 @@ class AnalysisAgent(BaseTool):
                 error={"code": "business_error",
                        "message": "清洗前置分析 LLM 建议输出非法(重试耗尽)",
                        "hint": "回复「重试」重新执行清洗前置分析"},
-                out_dir="errors", name=f"{run_id}_analysis_pre_join_clean.json")
+                name=f"{run_id}_analysis_pre_join_clean.json")
             return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
         # llm_advice 写回:锁内复核上游 + 读-改-写(重读信封防覆盖并发确认),失效走失效路径
         advice_payload = {"text": advice["text"], "suggested_clean": advice["suggested_clean"],
@@ -176,7 +176,7 @@ class AnalysisAgent(BaseTool):
         阈值须取自敏感性候选,tools/common/rules.py 校验,固定标注不构成决策);
         用户确认写回 user_confirmed=true 后,筛选 Agent 才执行初筛"""
         run_id = p["run_id"]
-        cfg_path = p.get("config") or f"config/runs/{run_id}.json"
+        cfg_path = p.get("config") or str(paths.run_config_path(run_id))
         line = run_tool("tools/fst_var_select.py", run_id, "fst_var_select", cfg_path,
                         extra_args=["--analyze"])
         r = json.loads(line)
@@ -188,7 +188,7 @@ class AnalysisAgent(BaseTool):
         # 上游失效复核基线:stat_wide_merge 信封 timestamp(缺失记 None)
         upstream = "stat_wide_merge"
         baseline_ts = _upstream_ts(run_id, upstream)
-        env_path = Path("artifacts") / run_id / f"{run_id}_analysis_fst_var_select.json"
+        env_path = paths.artifact_path(run_id, f"{run_id}_analysis_fst_var_select.json")
         env = json.loads(env_path.read_text(encoding="utf-8"))
         res = env["results"]
         rules = cfg.get("screen_rules") or []
@@ -229,7 +229,7 @@ class AnalysisAgent(BaseTool):
                 error={"code": "business_error",
                        "message": "初筛前置分析 LLM 建议输出非法(重试耗尽)",
                        "hint": "回复「重试」重新执行初筛前置分析"},
-                out_dir="errors", name=f"{run_id}_analysis_fst_var_select.json")
+                name=f"{run_id}_analysis_fst_var_select.json")
             return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
         # llm_advice 写回:锁内复核上游 + 读-改-写(重读信封防覆盖并发确认),失效走失效路径
         advice_payload = {"text": advice["text"], "suggested_rules": advice["suggested_rules"],
@@ -244,7 +244,7 @@ class AnalysisAgent(BaseTool):
         (AGENTS.md 3.1 例外三:数值只出自 tools/,LLM 仅产文本建议与 suggested_drop,固定标注不构成决策);
         用户确认写回 user_confirmed=true 后,筛选 Agent 才执行终筛"""
         run_id = p["run_id"]
-        cfg_path = p.get("config") or f"config/runs/{run_id}.json"
+        cfg_path = p.get("config") or str(paths.run_config_path(run_id))
         line = run_tool("tools/final_var_select.py", run_id, "final_var_select", cfg_path,
                         extra_args=["--analyze"])
         r = json.loads(line)
@@ -256,7 +256,7 @@ class AnalysisAgent(BaseTool):
         # 上游失效复核基线:stat_wide_complete 信封 timestamp(缺失记 None)
         upstream = "stat_wide_complete"
         baseline_ts = _upstream_ts(run_id, upstream)
-        env_path = Path("artifacts") / run_id / f"{run_id}_analysis_final_var_select.json"
+        env_path = paths.artifact_path(run_id, f"{run_id}_analysis_final_var_select.json")
         env = json.loads(env_path.read_text(encoding="utf-8"))
         res = env["results"]
         feats = [row["feature"] for row in res["feature_stats"]]
@@ -293,7 +293,7 @@ class AnalysisAgent(BaseTool):
                 error={"code": "business_error",
                        "message": "终筛前置分析 LLM 建议输出非法(重试耗尽)",
                        "hint": "回复「重试」重新执行终筛前置分析"},
-                out_dir="errors", name=f"{run_id}_analysis_final_var_select.json")
+                name=f"{run_id}_analysis_final_var_select.json")
             return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
         # llm_advice 写回:锁内复核上游 + 读-改-写(重读信封防覆盖并发确认),失效走失效路径
         advice_payload = {"text": advice["text"], "suggested_drop": advice["suggested_drop"],
@@ -304,8 +304,8 @@ class AnalysisAgent(BaseTool):
     def final_report(self, p):
         """最终报告(final_report,WORKFLOW 步骤,口径见 AGENT/analysis_agent.md「步骤详细口径」):
         读正式建模评估(model_train_eval)信封分 sheet 整合评估表与图,
-        产出 reports/{run_id}_final_report.xlsx 与 {run_id}_final_report.json artifact,区别于 analysis 文件"""
-        cfg_path = p.get("config") or f"config/runs/{p['run_id']}.json"
+        产出 runs/{run_id}/reports/{run_id}_final_report.xlsx 与 {run_id}_final_report.json artifact,区别于 analysis 文件"""
+        cfg_path = p.get("config") or str(paths.run_config_path(p["run_id"]))
         cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
         if cfg.get("mock_mode"):
             # MOCK 通路:schema 与真实实现对齐,不产 xlsx
@@ -317,6 +317,5 @@ class AnalysisAgent(BaseTool):
         """协议 4.5:未实现步骤统一 tool_missing 直返,信封 step=入参步骤英文名,落 errors/"""
         out = write_artifact(
             p["run_id"], p["step"], "agents/analysis_agent.py", params=p, status="tool_missing",
-            error={"code": "tool_missing", "message": message, "hint": hint},
-            out_dir="errors")
+            error={"code": "tool_missing", "message": message, "hint": hint})
         return json.dumps({"out": out, "status": "tool_missing", "summary": {}, "exit_code": 3}, ensure_ascii=False)

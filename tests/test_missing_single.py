@@ -31,8 +31,8 @@ BASE_ROLES = _roles([("f1", "feature", "x1"), ("f2", "feature", "x2"), ("f3", "f
 
 
 def _setup(sandbox, envelope, wide=WIDE_CSV, roles=None, with_join=True, with_roles=True):
-    (sandbox / "data").mkdir(exist_ok=True)
-    p = sandbox / "data" / f"{RUN}_joined.csv"
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
+    p = sandbox / "runs" / RUN / "data" / f"{RUN}_joined.csv"
     p.write_text(wide, encoding="utf-8")
     if with_join:
         envelope("data_join", {"wide_path": str(p)})
@@ -114,7 +114,7 @@ def test_cli_success(sandbox, envelope, cfg):
         cwd=sandbox, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_missing_single_stats.json"
+    assert s["status"] == "success" and s["out"] == f"runs/{RUN}/artifacts/{RUN}_missing_single_stats.json"
     assert s["summary"] == {"features": 3}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["run_id"] == RUN and env["step"] == "missing_single_stats"

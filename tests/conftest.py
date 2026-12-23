@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # tests/conftest.py — 调度层单测公共 fixture:临时沙箱 cwd + run 级 config + 手工预置信封
-# 测试只用合成数据(AGENTS.md 8.2),artifacts/errors/config 全落 pytest 临时目录,仓库零污染
+# 测试只用合成数据(AGENTS.md 8.2),runs/{run_id}/ 全部资源落 pytest 临时目录,仓库零污染
 import json
 import sys
 from pathlib import Path
@@ -20,9 +20,8 @@ def pytest_configure(config):
 
 @pytest.fixture
 def sandbox(tmp_path, monkeypatch):
-    """切 cwd 到临时目录,相对路径 artifacts/errors/config 均落此处"""
+    """切 cwd 到临时目录,相对路径 runs/{run_id}/ 均落此处"""
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "config" / "runs").mkdir(parents=True)
     return tmp_path
 
 
@@ -32,7 +31,8 @@ def cfg(sandbox):
     def _write(**overrides):
         c = {"tool_timeout_seconds": 5, "max_retries": 1}
         c.update(overrides)
-        p = sandbox / "config" / "runs" / f"{RUN}.json"
+        p = sandbox / "runs" / RUN / "config.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
         return str(p)
     return _write

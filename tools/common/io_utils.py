@@ -7,6 +7,7 @@ import time
 
 import pandas as pd
 
+from common import paths
 from common.artifact import BusinessError, InvalidDataError
 
 #============== run_id 管理 ===============
@@ -16,7 +17,7 @@ def new_run_id():
     同号 run 级 config 已存在(同秒起 run)则等待下一秒再生成,消除撞号"""
     while True:
         run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
-        if not Path(f"config/runs/{run_id}.json").exists():
+        if not paths.run_config_path(run_id).exists():
             return run_id
         time.sleep(0.05)
 
@@ -34,8 +35,8 @@ def load_table(path):
 
 
 def load_wide_table(run_id):
-    """加载建模宽表 data/{run_id}_joined.csv(宽表连接 data_join 产物)"""
-    return load_table(Path("data") / f"{run_id}_joined.csv")
+    """加载建模宽表 runs/{run_id}/data/{run_id}_joined.csv(宽表连接 data_join 产物)"""
+    return load_table(paths.data_path(run_id, f"{run_id}_joined.csv"))
 
 #============== 数据校验 ===============
 

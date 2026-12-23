@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/ 入 path,
 
 import pandas as pd
 
+from common import paths
 from common.artifact import BusinessError, InvalidDataError, cli_main
 
 TOOL = "tools/mocks/csv_peek.py"
@@ -30,7 +31,7 @@ def peek(cfg, run_id, input_path):
              "n_rows": n_rows,
              "preview": json.loads(df.to_json(orient="records"))}
     # 信封合并:读已有成功信封 results,按 file_key 覆盖更新
-    env_path = Path("artifacts") / run_id / f"{run_id}_data_peek.json"
+    env_path = paths.artifact_path(run_id, f"{run_id}_data_peek.json")
     results = {}
     if env_path.exists():
         old = json.loads(env_path.read_text(encoding="utf-8"))

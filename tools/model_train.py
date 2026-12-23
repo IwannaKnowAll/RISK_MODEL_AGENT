@@ -15,6 +15,7 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 
 from bayes_search import ALIAS, FIXED, _need, _pos_int, _score_cfg, _shape_cfg  # 复用寻参的别名/固定参数/校验,不重复造轮子
+from common import paths
 from common.artifact import BusinessError, InvalidDataError, cli_main, read_latest
 from common.binning import apply_bins, equal_freq_bins
 from common.eval_tables import (bin_table, dist_plot_data, dist_stats, effect_monthly, effect_row,
@@ -106,7 +107,7 @@ def model_train(cfg, run_id):
                         valid_sets=[dtest], callbacks=[lgb.early_stopping(p["early_stopping_rounds"], verbose=False)])
     best_it = booster.best_iteration
     # 模型落盘(A 案):num_iteration=best_iteration,交模型登记保存校验(model_save)校验
-    model_path = Path("models") / f"{run_id}_model.txt"
+    model_path = paths.model_path(run_id)
     model_path.parent.mkdir(parents=True, exist_ok=True)
     booster.save_model(str(model_path), num_iteration=best_it)
     # 指标扁平行:口径与 bayes_search trials 行一致(去掉 trial_id/objective_value/overfit)

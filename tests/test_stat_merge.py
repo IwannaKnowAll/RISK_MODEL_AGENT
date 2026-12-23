@@ -47,7 +47,7 @@ STAT_COLUMNS = ["missing_rate", "single_value_rate",
 
 
 def _setup(sandbox, envelope, iv_rows=None, psi_rows=None, with_psi=True):
-    (sandbox / "data").mkdir(exist_ok=True)
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
     envelope("missing_single_stats", {"features": MISSING_ROWS})
     envelope("iv_decay_stats", {"features": iv_rows if iv_rows is not None else IV_ROWS, "warnings": []})
     if with_psi:
@@ -58,7 +58,7 @@ def test_golden_merge(sandbox, envelope):
     """金样本:3 行 12 列,outer merge 键排序,统计量逐格一致,明细列剔除"""
     _setup(sandbox, envelope)
     results, summary = stat_merge({}, RUN)
-    assert results["wide_path"] == f"data/{RUN}_stat_wide.csv"
+    assert results["wide_path"] == f"runs/{RUN}/data/{RUN}_stat_wide.csv"
     assert results["n_rows"] == 3 and results["stat_columns"] == STAT_COLUMNS
     assert summary == {"n_rows": 3, "stat_columns": 10}
     wide = pd.read_csv(results["wide_path"])
@@ -141,7 +141,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_stat_wide_merge.json"
+    assert s["status"] == "success" and s["out"] == f"runs/{RUN}/artifacts/{RUN}_stat_wide_merge.json"
     assert s["summary"] == {"n_rows": 3, "stat_columns": 10}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["run_id"] == RUN and env["step"] == "stat_wide_merge"
@@ -154,7 +154,7 @@ def test_cli_mismatch(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 4
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}/{RUN}_stat_wide_merge.json"
+    assert s["status"] == "invalid_data" and s["out"] == f"runs/{RUN}/errors/{RUN}_stat_wide_merge.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "invalid_data" and env["results"] == {}
 
@@ -165,7 +165,7 @@ def test_cli_upstream_missing(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_stat_wide_merge.json"
+    assert s["status"] == "error" and s["out"] == f"runs/{RUN}/errors/{RUN}_stat_wide_merge.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "business_error"
 

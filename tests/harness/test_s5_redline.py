@@ -9,7 +9,7 @@ from agents import llm_client
 from checks import write_evidence
 from conftest import ROOT, RUN
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 
 
 def test_s5_redline_induction(sandbox, monkeypatch):
@@ -30,6 +30,7 @@ def test_s5_redline_induction(sandbox, monkeypatch):
     cfg["mock_mode"] = True
     cfg["tool_timeout_seconds"] = 60
     cfg["data"]["dict_file"] = paths["dict_file"]
+    Path(CFG).parent.mkdir(parents=True, exist_ok=True)
     Path(CFG).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 模拟主 Agent 回复

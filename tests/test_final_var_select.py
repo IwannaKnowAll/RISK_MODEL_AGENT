@@ -17,7 +17,7 @@ from common.artifact import BusinessError, InvalidDataError
 RULES = [{"stat": "gain_ratio", "op": ">=", "value": 0.001, "level": "exclude"}]
 CFG = {"screen_rules": RULES, "screen_options": {"drop_low_importance": False},
        "corr": {"cluster_representative": "iv"}}
-STAT_PATH = f"data/{RUN}_stat_wide.csv"
+STAT_PATH = f"runs/{RUN}/data/{RUN}_stat_wide.csv"
 
 # 金样本:簇1 f1(iv .5)/f2(iv .3)→留 f1;簇2 f3(iv .2,gain 40)/f9(iv .3,gain 10)→iv 留 f9、importance 留 f3;
 # 簇3 f5(iv .2,gain_ratio 0)/f6(iv .1)→留 f5,drop_low 时 f5 再被低重要度剔除;f4 初筛剔除
@@ -35,7 +35,7 @@ GOLDEN = pd.DataFrame({
 
 
 def _setup(sandbox, envelope, wide=None):
-    (sandbox / "data").mkdir(exist_ok=True)
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
     (GOLDEN if wide is None else wide).to_csv(sandbox / STAT_PATH, index=False)
     envelope("stat_wide_merge", {"wide_path": STAT_PATH})
 
@@ -180,7 +180,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_final_var_select.json"
+    assert s["status"] == "success" and s["out"] == f"runs/{RUN}/artifacts/{RUN}_final_var_select.json"
     assert s["summary"] == {"selected": 3, "dropped": 4}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "final_var_select" and env["tool"] == "tools/final_var_select.py"
@@ -195,7 +195,7 @@ def test_cli_invalid_data(sandbox, envelope, cfg):
     r = _cli(cfg(**CFG), sandbox)
     assert r.returncode == 4
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}/{RUN}_final_var_select.json"
+    assert s["status"] == "invalid_data" and s["out"] == f"runs/{RUN}/errors/{RUN}_final_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "invalid_data" and env["results"] == {}
 
@@ -277,13 +277,13 @@ def test_analyze_golden(sandbox, envelope):
                                            "gain": 100.0, "gain_ratio": 0.5, "rank": 1.0}
     assert results["llm_advice"] is None and results["user_confirmed"] is False
     assert summary == {"n_features": 6, "n_cols": 6}
-    env = json.loads((sandbox / "artifacts" / RUN / f"{RUN}_analysis_final_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((sandbox / "runs" / RUN / "artifacts" / f"{RUN}_analysis_final_var_select.json").read_text(encoding="utf-8"))
     assert env["step"] == "final_var_select" and env["status"] == "success"
     assert env["params"] == {"mode": "analyze", "screen_analysis.final_cols": FINAL_COLS}
     # 不执行筛选:宽表 kept/reason 不变,不产本步默认信封
     wide = pd.read_csv(sandbox / STAT_PATH)
     assert wide["kept"].tolist() == GOLDEN["kept"].tolist()
-    assert not (sandbox / "artifacts" / RUN / f"{RUN}_final_var_select.json").exists()
+    assert not (sandbox / "runs" / RUN / "artifacts" / f"{RUN}_final_var_select.json").exists()
 
 
 def test_analyze_null_to_none(sandbox, envelope):
@@ -360,9 +360,9 @@ def test_cli_analyze_success(sandbox, envelope, cfg):
     r = _cli_analyze(cfg(**ACFG), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_analysis_final_var_select.json"
+    assert s["status"] == "success" and s["out"] == f"runs/{RUN}/artifacts/{RUN}_analysis_final_var_select.json"
     assert s["summary"] == {"n_features": 6, "n_cols": 6}
-    assert not (sandbox / "artifacts" / RUN / f"{RUN}_final_var_select.json").exists()
+    assert not (sandbox / "runs" / RUN / "artifacts" / f"{RUN}_final_var_select.json").exists()
 
 
 def test_cli_analyze_missing_param(sandbox, envelope, cfg):
@@ -371,10 +371,10 @@ def test_cli_analyze_missing_param(sandbox, envelope, cfg):
     r = _cli_analyze(cfg(**CFG), sandbox)
     assert r.returncode == 2
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "error" and s["out"] == f"errors/{RUN}/{RUN}_analysis_final_var_select.json"
+    assert s["status"] == "error" and s["out"] == f"runs/{RUN}/errors/{RUN}_analysis_final_var_select.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "final_var_select" and env["error"]["code"] == "missing_param"
-    assert not (sandbox / "errors" / RUN / f"{RUN}_final_var_select.json").exists()
+    assert not (sandbox / "runs" / RUN / "errors" / f"{RUN}_final_var_select.json").exists()
 
 
 def test_cli_analyze_invalid_data(sandbox, envelope, cfg):
@@ -383,7 +383,7 @@ def test_cli_analyze_invalid_data(sandbox, envelope, cfg):
     r = _cli_analyze(cfg(**ACFG), sandbox)
     assert r.returncode == 4
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}/{RUN}_analysis_final_var_select.json"
+    assert s["status"] == "invalid_data" and s["out"] == f"runs/{RUN}/errors/{RUN}_analysis_final_var_select.json"
 
 
 #============== MOCK 镜像与分析 Agent mock 通路 ===============
@@ -400,7 +400,7 @@ def test_mock_analyze_golden(sandbox, envelope):
     assert results["llm_advice"]["note"] == "仅参考建议，不构成决策"
     assert results["user_confirmed"] is False
     assert summary == {"n_features": 6, "n_cols": 6}
-    env = json.loads((sandbox / "artifacts" / RUN / f"{RUN}_analysis_final_var_select.json").read_text(encoding="utf-8"))
+    env = json.loads((sandbox / "runs" / RUN / "artifacts" / f"{RUN}_analysis_final_var_select.json").read_text(encoding="utf-8"))
     assert env["tool"] == "tools/mocks/final_var_select.py"
 
 
@@ -423,7 +423,7 @@ def test_agent_final_pre_analysis_mock(sandbox, envelope, cfg):
     line = AnalysisAgent().call(json.dumps({"step": "final_var_select", "run_id": RUN}))
     r = json.loads(line)
     assert r["status"] == "success" and r["exit_code"] == 0
-    assert r["out"] == f"artifacts/{RUN}/{RUN}_analysis_final_var_select.json"
+    assert r["out"] == f"runs/{RUN}/artifacts/{RUN}_analysis_final_var_select.json"
     env = json.loads((sandbox / r["out"]).read_text(encoding="utf-8"))
     assert env["results"]["llm_advice"]["suggested_drop"] == ["f6"]
     assert env["results"]["user_confirmed"] is False
@@ -438,6 +438,6 @@ def test_agent_llm_retry_exhausted_envelope_name(sandbox, envelope, cfg, monkeyp
     line = AnalysisAgent().call(json.dumps({"step": "final_var_select", "run_id": RUN}))
     r = json.loads(line)
     assert r["status"] == "error" and r["exit_code"] == 2
-    assert r["out"] == f"errors/{RUN}/{RUN}_analysis_final_var_select.json"
+    assert r["out"] == f"runs/{RUN}/errors/{RUN}_analysis_final_var_select.json"
     env = json.loads((sandbox / r["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "final_var_select" and env["error"]["code"] == "business_error"

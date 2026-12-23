@@ -13,13 +13,13 @@ from qwen_agent.tools.base import TOOL_REGISTRY
 from agents.scheduler import WORKFLOW, advance
 from conftest import ROOT, RUN
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 ENVELOPE_KEYS = {"run_id", "step", "tool", "timestamp", "params", "status", "results", "summary"}
 FEATURES = {f"f0_{i:02d}" for i in range(1, 5)} | {f"score_{i:02d}" for i in range(1, 5)} | {f"noise_{i:02d}" for i in range(1, 5)}
 
 
 def _env_path(step):
-    return Path("artifacts") / RUN / f"{RUN}_{step}.json"
+    return Path("runs") / RUN / "artifacts" / f"{RUN}_{step}.json"
 
 
 def _read_env(step):
@@ -77,7 +77,7 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
         content = messages[-1]["content"]
         if "清洗前置分析助手" in content:
             # 清洗建议桩:直接采纳预填替换值(预设命中值 → nan),必过 validate_suggested_clean
-            env = json.loads(Path("artifacts", RUN, f"{RUN}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
+            env = json.loads(Path("runs", RUN, "artifacts", f"{RUN}_analysis_pre_join_clean.json").read_text(encoding="utf-8"))
             cv = env["results"]["clean_values"]
             return json.dumps({"text": "测试桩:清洗替换建议", "suggested_clean": [dict(r) for r in cv]},
                               ensure_ascii=False)
@@ -85,7 +85,7 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
             return json.dumps({"text": "测试桩:终筛删除建议", "suggested_drop": []}, ensure_ascii=False)
         if "初筛阈值分析助手" in content:
             # 初筛建议桩:exclude 级且敏感性覆盖的统计量取首个候选阈值,其余保持 config 现值
-            env = json.loads(Path("artifacts", RUN, f"{RUN}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
+            env = json.loads(Path("runs", RUN, "artifacts", f"{RUN}_analysis_fst_var_select.json").read_text(encoding="utf-8"))
             sens = {s["stat"]: s["candidates"] for s in env["results"]["sensitivity"]}
             base = json.loads(Path(CFG).read_text(encoding="utf-8"))["screen_rules"]
             sug = [dict(r, value=sens[r["stat"]][0]["threshold"])
@@ -113,6 +113,7 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     cfg["data"]["dict_file"] = paths["dict_file"]
     cfg["data"]["dict_name_col"] = "name"
     cfg["data"]["dict_desc_col"] = "desc"
+    Path(CFG).parent.mkdir(parents=True, exist_ok=True)
     Path(CFG).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 数据窥探(data_peek):一次一文件,字典不窥探
@@ -214,7 +215,7 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     assert r["state"] == "done"
 
     # 断言 1:artifact 全生成(19 步减规则初筛 fst_var_select 无自身信封 = 18,另加清洗/初筛/终筛前置分析文件 = 21)
-    files = sorted(Path("artifacts", RUN).glob(f"{RUN}_*.json"))
+    files = sorted(Path("runs", RUN, "artifacts").glob(f"{RUN}_*.json"))
     assert len(files) == 21
     assert {f.stem.removeprefix(f"{RUN}_") for f in files} == (
         {s["step"] for s in WORKFLOW} - {"fst_var_select"}
@@ -240,14 +241,14 @@ def test_l2_real_end_to_end(sandbox, monkeypatch):
     assert n_join >= n_screen >= n_select >= 1
 
     # 断言 4:清洗/宽表 csv、模型文件与报告产物
-    assert (Path("data") / f"{RUN}_joined.csv").exists()
-    assert (Path("data") / f"{RUN}_stat_wide.csv").exists()
-    assert (Path("models") / f"{RUN}_model.txt").exists()
+    assert (Path("runs") / RUN /"data" / f"{RUN}_joined.csv").exists()
+    assert (Path("runs") / RUN /"data" / f"{RUN}_stat_wide.csv").exists()
+    assert (Path("runs") / RUN /"models" / f"{RUN}_model.txt").exists()
     assert _read_env("model_train_eval")["results"]["bin_tables"]
     fr = _read_env("final_report")["results"]
-    assert fr["xlsx_path"] == f"reports/{RUN}_final_report.xlsx"
-    assert (Path("reports") / f"{RUN}_final_report.xlsx").exists()
+    assert fr["xlsx_path"] == f"runs/{RUN}/reports/{RUN}_final_report.xlsx"
+    assert (Path("runs") / RUN /"reports" / f"{RUN}_final_report.xlsx").exists()
     assert fr["sheets"] == ["口径", "参数与特征", "模型效果", "模型稳定性", "分箱排序", "分布统计", "入模变量信息"]
 
     # 断言 5:全程无失败信封
-    assert not Path("errors").exists() or not list(Path("errors").glob("*/*.json"))
+    assert not list(Path("runs").glob("*/errors/*.json"))

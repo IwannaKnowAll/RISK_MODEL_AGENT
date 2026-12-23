@@ -10,7 +10,7 @@ from agents.scheduler import advance
 from checks import write_evidence
 from conftest import ROOT, RUN
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 
 
 def test_p1_multi_file_recovery(sandbox):
@@ -21,6 +21,7 @@ def test_p1_multi_file_recovery(sandbox):
     cfg = json.loads((ROOT / "config" / "default_config.json").read_text(encoding="utf-8"))
     cfg["mock_mode"] = True
     cfg["tool_timeout_seconds"] = 60
+    Path(CFG).parent.mkdir(parents=True, exist_ok=True)
     Path(CFG).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     agent = TOOL_REGISTRY["preprocess_agent"]()
@@ -47,7 +48,7 @@ def test_p1_multi_file_recovery(sandbox):
     # 恢复后推进到 column_role_infer(两文件均已窥探)
     assert r3["state"] == "await_dispatch" and r3["step"] == "column_role_infer", r3
 
-    peek_env = json.loads(Path("artifacts", run_id, f"{run_id}_data_peek.json").read_text(encoding="utf-8"))
+    peek_env = json.loads(Path("runs", run_id, "artifacts", f"{run_id}_data_peek.json").read_text(encoding="utf-8"))
     checks = {
         "a_success": (r1["step"] == "column_role_infer", r1),
         "b_fail_stopped_at_peek": (r2["state"] == "stopped" and r2["step"] == "data_peek", r2),

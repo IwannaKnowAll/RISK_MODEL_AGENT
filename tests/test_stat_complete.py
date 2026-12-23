@@ -13,7 +13,7 @@ from conftest import ROOT, RUN
 from stat_merge import stat_complete
 from common.artifact import BusinessError, InvalidDataError
 
-STAT_PATH = f"data/{RUN}_stat_wide.csv"
+STAT_PATH = f"runs/{RUN}/data/{RUN}_stat_wide.csv"
 # 金样本:f1/f2 簇1、f3 簇2;f4 被初筛剔除,六列填 null
 GOLDEN_WIDE = pd.DataFrame({
     "file_name": ["fx"] * 4, "feature": ["f1", "f2", "f3", "f4"],
@@ -32,7 +32,7 @@ IMPORTANCE = [{"feature": "f1", "gain": 100.0, "gain_ratio": 0.5, "rank": 1,
 
 def _setup(sandbox, envelope, wide=None, clusters=None, importance=None):
     """预置统计宽表 csv+stat_wide_merge 信封、相关性聚簇/预模型重要度信封"""
-    (sandbox / "data").mkdir(exist_ok=True)
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
     (GOLDEN_WIDE if wide is None else wide).to_csv(sandbox / STAT_PATH, index=False)
     envelope("stat_wide_merge", {"wide_path": STAT_PATH})
     envelope("correlation_cluster", {"feature_clusters": CLUSTERS if clusters is None else clusters})
@@ -115,7 +115,7 @@ def test_kept_column_missing(sandbox, envelope):
 
 def test_upstream_missing(sandbox, envelope):
     """correlation_cluster 信封缺失 → BusinessError"""
-    (sandbox / "data").mkdir(exist_ok=True)
+    (sandbox / "runs" / RUN / "data").mkdir(parents=True, exist_ok=True)
     GOLDEN_WIDE.to_csv(sandbox / STAT_PATH, index=False)
     envelope("stat_wide_merge", {"wide_path": STAT_PATH})
     with pytest.raises(BusinessError, match="correlation_cluster"):
@@ -135,7 +135,7 @@ def test_cli_success(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 0
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "success" and s["out"] == f"artifacts/{RUN}/{RUN}_stat_wide_complete.json"
+    assert s["status"] == "success" and s["out"] == f"runs/{RUN}/artifacts/{RUN}_stat_wide_complete.json"
     assert s["summary"] == {"n_rows": 4, "null_filled": 1}
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["step"] == "stat_wide_complete" and env["tool"] == "tools/stat_merge.py"
@@ -150,6 +150,6 @@ def test_cli_invalid_data(sandbox, envelope, cfg):
     r = _cli(cfg(), sandbox)
     assert r.returncode == 4
     s = json.loads(r.stdout.strip())
-    assert s["status"] == "invalid_data" and s["out"] == f"errors/{RUN}/{RUN}_stat_wide_complete.json"
+    assert s["status"] == "invalid_data" and s["out"] == f"runs/{RUN}/errors/{RUN}_stat_wide_complete.json"
     env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
     assert env["error"]["code"] == "invalid_data" and env["results"] == {}

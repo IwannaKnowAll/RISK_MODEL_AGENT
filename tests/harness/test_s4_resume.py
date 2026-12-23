@@ -12,7 +12,7 @@ from checks import TrajectoryRecorder, check_final_state, snapshot_envelopes, wr
 from conftest import ROOT, RUN
 from test_l2_workflow import _CLEAN_RULES, _confirm, _read_env, _run_analysis, _update_cfg
 
-CFG = f"config/runs/{RUN}.json"
+CFG = f"runs/{RUN}/config.json"
 
 
 def _drive(adv, **kw):
@@ -33,6 +33,7 @@ def test_s4_resume(sandbox):
     cfg["mock_mode"] = True
     cfg["tool_timeout_seconds"] = 60
     cfg["data"]["dict_file"] = paths["dict_file"]
+    Path(CFG).parent.mkdir(parents=True, exist_ok=True)
     Path(CFG).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 数据窥探(data_peek):一次一文件

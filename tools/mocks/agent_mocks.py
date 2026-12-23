@@ -5,6 +5,7 @@
 import json
 from pathlib import Path
 
+from tools.common import paths
 from tools.common.artifact import BusinessError, read_latest, write_artifact
 
 TOOL = "tools/mocks/agent_mocks.py"
@@ -17,14 +18,13 @@ def _line(out, status="success", summary=None, exit_code=0):
 
 
 def _cfg_path(p):
-    return p.get("config") or f"config/runs/{p['run_id']}.json"
+    return p.get("config") or str(paths.run_config_path(p["run_id"]))
 
 
 def _upstream_error(p, step, e):
     """上游缺失/非 success → 失败信封落 errors/,先落库再返回"""
     out = write_artifact(p["run_id"], step, TOOL, params=p, status="error",
-                         error={"code": e.code, "message": e.message, "hint": e.hint},
-                         out_dir="errors")
+                         error={"code": e.code, "message": e.message, "hint": e.hint})
     return _line(out, "error", exit_code=2)
 
 
@@ -42,8 +42,7 @@ def column_role_infer_mock(p):
             run_id, "column_role_infer", TOOL, params=p, status="error",
             error={"code": "missing_param",
                    "message": "column_role_infer 首调必传 data_y(标签文件 file_key)",
-                   "hint": "请提供标签文件 file_key,已窥探:" + "、".join(peek)},
-            out_dir="errors")
+                   "hint": "请提供标签文件 file_key,已窥探:" + "、".join(peek)})
         return _line(out, "error", exit_code=2)
     cfg_path = _cfg_path(p)
     cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
@@ -114,9 +113,9 @@ def final_report_mock(p):
     except BusinessError as e:
         return _upstream_error(p, "final_report", e)
     from tools.final_report import NOTE_SHEET, SHEETS  # sheet 清单单一事实源,避免与真实实现漂移
-    xlsx_path = f"reports/{run_id}_final_report.xlsx"
+    xlsx_path = str(paths.report_path(run_id))
     results = {"xlsx_path": xlsx_path, "sheets": [NOTE_SHEET] + SHEETS,
-               "source_artifacts": [f"artifacts/{run_id}/{run_id}_model_train_eval.json"]}
+               "source_artifacts": [str(paths.artifact_path(run_id, f"{run_id}_model_train_eval.json"))]}
     summary = {"sheets": len(SHEETS) + 1, "xlsx_path": xlsx_path}
     out = write_artifact(run_id, "final_report", TOOL, params=p, status="success",
                          results=results, summary=summary)

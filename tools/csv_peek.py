@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # tools/ 入 path,供 
 
 import pandas as pd
 
+from common import paths
 from common.artifact import BusinessError, InvalidDataError, cli_main
 
 STEP = "data_peek"
@@ -73,7 +74,7 @@ def peek(cfg, run_id, input_path):
         "mem_estimate": {"bytes": mem_bytes, "human": _human_size(mem_bytes)},
     }
     # 信封合并:读已有成功信封 results,按 file_key(文件名去扩展名)覆盖更新
-    env_path = Path("artifacts") / run_id / f"{run_id}_data_peek.json"
+    env_path = paths.artifact_path(run_id, f"{run_id}_data_peek.json")
     results = {}
     if env_path.exists():
         old = json.loads(env_path.read_text(encoding="utf-8"))
