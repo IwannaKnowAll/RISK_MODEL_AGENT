@@ -409,10 +409,11 @@ def test_data_peek_reentry_merges_new_file(sandbox, cfg):
 
 
 def test_is_dispatch_release():
-    """放行匹配器:「继续/执行/开始」开头即放行;JSON 入参登记与其他文本不匹配"""
-    for q in ("继续", "执行", "开始", "  继续执行", "执行吧"):
+    """放行匹配器:无歧义短指令全匹配才放行;疑问/否定/从句(P0 回归)与 JSON 登记不匹配"""
+    for q in ("继续", "执行", "开始", "  继续执行", "执行吧", "开始吧", "继续执行吧"):
         assert scheduler.is_dispatch_release(q)
-    for q in ('{"data_peek": {"input": "data/x.csv"}}', "请继续", "帮我看看数据", ""):
+    for q in ('{"data_peek": {"input": "data/x.csv"}}', "请继续", "帮我看看数据", "",
+              "执行了吗？", "开始前需要准备什么？", "继续之前，先告诉我会读取哪个文件，先别执行。"):
         assert not scheduler.is_dispatch_release(q)
 
 

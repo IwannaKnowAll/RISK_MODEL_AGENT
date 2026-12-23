@@ -506,7 +506,7 @@ def _chat_turn(sess, run_id, query, q):
             p = json.loads(query)
         except json.JSONDecodeError:
             p = None
-        release = is_dispatch_release(query)  # 前缀放行匹配单源,命中则免解析器 LLM 调用
+        release = is_dispatch_release(query)  # 短指令全匹配放行单源,命中则免解析器 LLM 调用
         parsed_note = ""  # 自然语言解析入参注记:随用户消息附上,供 LLM 回显
         if isinstance(p, dict):
             if "list_files" in p:
