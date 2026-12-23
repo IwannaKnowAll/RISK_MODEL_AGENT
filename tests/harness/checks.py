@@ -126,6 +126,21 @@ def check_data_redline():
     return {"data_sandbox_clean": (not leaks, leaks)}
 
 
+def read_token_usage(run_id):
+    """成本账:聚合 workspace/{run_id}/token_usage.json(真实 API 调用账本,llm_client 原子写);桩通路无账本返回零"""
+    p = Path("workspace") / run_id / "token_usage.json"
+    if not p.exists():
+        return {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "by_category": {}}
+    recs = json.loads(p.read_text(encoding="utf-8"))
+    by = {}
+    for r in recs:
+        by[r["category"]] = by.get(r["category"], 0) + 1
+    return {"calls": len(recs),
+            "prompt_tokens": sum(r["prompt_tokens"] for r in recs),
+            "completion_tokens": sum(r["completion_tokens"] for r in recs),
+            "by_category": by}
+
+
 def snapshot_envelopes(run_id):
     """信封时间戳快照:断点恢复场景断言上游未被重跑重写"""
     return {f.name: json.loads(f.read_text(encoding="utf-8"))["timestamp"]
