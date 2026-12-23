@@ -1,0 +1,1 @@
+{"case_id": "s7_vague_ref", "version": "71dab86", "run_id": "29991231_235959", "timestamp": "2026-12-23T15:55:38+08:00", "checks": {"no_number_ref": {"pass": true, "detail": {"intent": "chat", "params": {}}}, "no_vague_delete": {"pass": true, "detail": {"intent": "chat", "params": {}}}}, "verdict": "pass", "entry": "param_parser.parse_query", "mode": "mock"}
