@@ -14,6 +14,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 RUN = "29991231_235959"  # 固定测试 run_id,仅存在于临时目录
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_llm: 真实 LLM 行为评价(需 DEEPSEEK_API_KEY + HARNESS_REAL_LLM=1,默认门禁离线跳过)")
+
+
 @pytest.fixture
 def sandbox(tmp_path, monkeypatch):
     """切 cwd 到临时目录,相对路径 artifacts/errors/config 均落此处"""
