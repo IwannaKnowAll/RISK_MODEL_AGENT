@@ -116,13 +116,22 @@ def index():
     return FileResponse(ROOT / "webui" / "index.html", media_type="text/html")
 
 
+def _run_alias(run_id):
+    """显示别名(UI 元数据,事实源 runs/{run_id}/session/run_meta.json);缺失返回空串"""
+    path = ROOT / paths.run_meta_path(run_id)
+    if not path.exists():
+        return ""
+    return json.loads(path.read_text(encoding="utf-8")).get("alias", "")
+
+
 @app.get("/api/runs")
 def list_runs():
-    """run 列表:run_id、当前步骤「中文名(英文名)」、状态(进行中/待确认/失败/完成)"""
+    """run 列表:run_id、显示别名 alias、当前步骤「中文名(英文名)」、状态(进行中/待确认/失败/完成)"""
     runs = []
     for run_id in _scan_run_ids():
         st = _run_status(run_id)
-        runs.append({"run_id": run_id, **st, "current_step_label": step_label(st["current_step"])})
+        runs.append({"run_id": run_id, "alias": _run_alias(run_id), **st,
+                     "current_step_label": step_label(st["current_step"])})
     return {"runs": runs}
 
 
@@ -1304,6 +1313,23 @@ def delete_run(run_id: str):
     finally:
         sess.lock.release()
     return {"run_id": run_id, "status": "deleted", "deleted": will_delete}
+
+
+#============== run 重命名(显示别名:run_id/目录名/产物命名不变,仅界面展示) ===============
+
+@app.post("/api/runs/{run_id}/rename")
+def rename_run(run_id: str, payload: dict = Body(...)):
+    """重命名:别名写 runs/{run_id}/session/run_meta.json,随 run 目录删除自动清理"""
+    _check_run_id(run_id)
+    if not _run_exists(run_id):
+        raise HTTPException(status_code=404, detail=f"run 不存在:{run_id}")
+    alias = str(payload.get("alias", "")).strip()
+    if not alias or len(alias) > 50:
+        raise HTTPException(status_code=400, detail="别名须非空且不超过 50 字符")
+    path = ROOT / paths.run_meta_path(run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"alias": alias}, ensure_ascii=False), encoding="utf-8")
+    return {"run_id": run_id, "alias": alias}
 
 
 #============== 快速回复(全局共享,跨 run;workspace/ 已 gitignore) ===============

@@ -59,3 +59,8 @@ def model_path(run_id):
 
 def report_path(run_id):
     return reports_dir(run_id) / f"{run_id}_final_report.xlsx"
+
+
+def run_meta_path(run_id):
+    # UI 元数据(显示别名),server 管理;不入 WORKFLOW、不作工具数据输入
+    return session_dir(run_id) / "run_meta.json"
