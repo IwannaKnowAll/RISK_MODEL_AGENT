@@ -1256,11 +1256,11 @@ def test_chat_nl_release_intent(client, tmp_path, stub_advance, monkeypatch):
 
 
 def test_chat_prefix_release_skips_parser(client, tmp_path, stub_advance, monkeypatch):
-    """「继续/执行/开始」前缀放行命中即免解析器 LLM 调用"""
+    """「继续/执行/开始」短指令全匹配放行命中即免解析器 LLM 调用"""
     _stub_bot(monkeypatch)
 
     def _boom(*a, **k):
-        raise AssertionError("前缀放行不应调用解析器")
+        raise AssertionError("短指令放行不应调用解析器")
 
     monkeypatch.setattr(server, "parse_query", _boom)
     rid = client.post("/api/runs").json()["run_id"]

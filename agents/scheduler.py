@@ -92,9 +92,10 @@ def locate_next(run_id):
 
 #============== 确定性推进 ===============
 
-# 放行匹配器(单源,server.py 与 main.py 共用):对话自然语言「继续/执行/开始」开头即显式放行;
+# 放行匹配器(单源,server.py 与 main.py 共用):仅无歧义短放行指令全匹配才免解析器;
+# 疑问/否定/带从句话术(如「执行了吗」「继续之前先别执行」)不命中,交解析器判 intent 或停调度门;
 # JSON 入参登记以 { 开头,自然不匹配
-DISPATCH_RELEASE_RE = re.compile(r"^(继续|执行|开始)")
+DISPATCH_RELEASE_RE = re.compile(r"(继续|执行|开始)(执行|运行|吧|啊|呀|下一步)*[。！!]?")
 
 # 调度豁免步骤表(统计 Agent 7 步,单源,AGENT/main_agent.md「全步骤逐停调度纪律」同源改则同改):
 # 纯统计量计算无决策语义,跳调度门且同一次 advance 连续执行,遇非豁免待执行步返 await_dispatch;
@@ -106,8 +107,8 @@ DISPATCH_EXEMPT_STEPS = {
 
 
 def is_dispatch_release(query):
-    """判定用户本轮输入是否为显式调度放行(「继续/执行/开始」开头,strip 后匹配)"""
-    return bool(DISPATCH_RELEASE_RE.match(query.strip()))
+    """判定用户本轮输入是否为显式调度放行(无歧义短指令全匹配,strip 后判定;疑问/否定/从句不命中)"""
+    return bool(DISPATCH_RELEASE_RE.fullmatch(query.strip()))
 
 
 # 入参值合法性单源:空串或 <...> 占位形态视同缺值(server 登记复核与 advance 缺参门共用);
