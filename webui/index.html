@@ -76,8 +76,9 @@ select { font: inherit; max-width: 100%; }
 .msg-toolbar .msg-time { font-size: 11px; color: var(--muted); }
 .msg-toolbar button { font-size: 11px; padding: 0 6px; display: inline-flex; align-items: center; }
 .msg-toolbar button svg { display: block; }
-/* 调度参数气泡:头部可点击收缩/展开,默认展开;收缩后内容区隐藏仅剩头部一行 */
+/* 调度参数气泡:头部可点击收缩/展开,默认收缩;收缩行=调度参数+概况(执行 Agent|步骤中文名|工具) */
 .dispatch-head { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.dispatch-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dispatch-toggle { font-size: 11px; padding: 0 6px; flex: none; }
 .dispatch-content { margin-top: 4px; }
 .msg-dispatch.collapsed .dispatch-content { display: none; }
@@ -971,7 +972,7 @@ function splitBlocks(text) {
   if (cur && cur.lines.join("\n").trim()) blocks.push(cur);
   return blocks.map((b) => ({ kind: b.kind, text: b.lines.join("\n").trim() }));
 }
-/* 调度参数气泡:默认展开,头部点击收缩/展开;收缩后仅剩一行「调度参数 工具:`脚本名`」 */
+/* 调度参数气泡:默认收缩,头部点击收缩/展开;收缩行=「调度参数」+概况「执行 Agent:<值> | <步骤中文名> | 工具:`脚本名`」 */
 /* ============ 调度参数确定性着色(展示规范第4章:颜色层归前端,LLM 只出结构层) ============ */
 /* 按 li 行首字段名匹配,不依赖粗体/行内代码是否存在;字段名蓝 #2563EB,性质「」值橙 #B45309 */
 const DISPATCH_FIELD_RE = /^(执行 Agent|工具|入参|出参|目录|性质)\s*[:：]/;
@@ -1012,12 +1013,31 @@ function colorDispatchContent(content) {
     }
   }
 }
+/* 调度块字段行确定性解析:执行 Agent/工具取同名字段行;性质「·」后取中文名,括号内取英文名(仅 WORKFLOW 步骤) */
+function dispatchMeta(text) {
+  const field = (name) => {
+    const re = new RegExp("^\\s*[-*+]?\\s*(\\*\\*)?" + name + "(\\*\\*)?\\s*[:：]");
+    const ln = text.split("\n").find((l) => re.test(l)) || "";
+    return ln.replace(/^.*?[:：]\s*/, "").replace(/\*\*/g, "").replace(/`/g, "").trim();
+  };
+  const nature = field("性质").replace(/[「」]/g, "");
+  const tail = nature.includes("·") ? nature.slice(nature.indexOf("·") + 1) : nature;
+  const pm = tail.match(/^(.*?)\(([^)]+)\)\s*$/);
+  return {
+    agent: field("执行 Agent"),
+    tool: field("工具"),
+    stepCn: pm ? pm[1].trim() : tail.trim(),
+    stepEn: nature.startsWith("WORKFLOW 步骤") && pm ? pm[2].trim() : "",
+  };
+}
 function addDispatchBubble(text) {
   const box = $("chat-messages");
   const ph = box.querySelector(".placeholder");
   if (ph) ph.remove();
+  const meta = dispatchMeta(text);
   const wrap = document.createElement("div");
   wrap.className = "msg msg-assistant msg-dispatch";
+  if (meta.stepEn) wrap.dataset.step = meta.stepEn; /* 按步交错锚定用 */
   const r = document.createElement("div");
   r.className = "msg-role";
   r.textContent = "🤖AGENT";
@@ -1027,6 +1047,7 @@ function addDispatchBubble(text) {
   const head = document.createElement("div");
   head.className = "dispatch-head";
   const title = document.createElement("span");
+  title.className = "dispatch-title";
   const spacer = document.createElement("span");
   spacer.className = "spacer";
   const toggle = document.createElement("button");
@@ -1036,33 +1057,59 @@ function addDispatchBubble(text) {
   content.className = "dispatch-content";
   content.innerHTML = renderMd(text); /* 先转义后转换,防注入 */
   colorDispatchContent(content); /* 颜色层前端确定性渲染,不依赖 LLM 输出 span */
-  /* 工具名:块内「工具」行值(行内代码优先,粗体/代码丢失时取冒号后纯文本) */
-  const toolLine = text.split("\n").find((l) => /^\s*[-*+]?\s*(\*\*)?工具(\*\*)?\s*[:：]/.test(l)) || "";
-  const tm = toolLine.match(/`([^`]+)`/);
-  const toolName = tm ? tm[1] : toolLine.replace(/^.*?[:：]\s*/, "").replace(/\*/g, "").trim();
   const setCollapsed = (collapsed) => {
     wrap.classList.toggle("collapsed", collapsed);
     if (collapsed) {
-      /* 收缩行 DOM 构建:字段名蓝色粗体,工具名行内代码,不走 mdInline */
+      /* 收缩行 DOM 构建:字段名蓝、步骤中文名橙(性质强调色)、工具行内代码,前景恰 3 色,不走 mdInline */
       title.textContent = "";
-      const f = document.createElement("strong");
-      f.style.color = "#2563EB";
-      f.textContent = "工具";
-      title.append("调度参数 ", f, ":");
-      if (toolName) {
-        const c = document.createElement("code");
-        c.textContent = toolName;
-        title.appendChild(c);
+      title.append("调度参数");
+      const segs = [];
+      if (meta.agent) {
+        const f = document.createElement("strong");
+        f.style.color = "#2563EB";
+        f.textContent = "执行 Agent";
+        segs.push([f, ":" + meta.agent]);
       }
+      if (meta.stepCn) {
+        const s = document.createElement("span");
+        s.style.color = "#B45309";
+        s.textContent = meta.stepCn;
+        segs.push([s]);
+      }
+      if (meta.tool) {
+        const f = document.createElement("strong");
+        f.style.color = "#2563EB";
+        f.textContent = "工具";
+        const c = document.createElement("code");
+        c.textContent = meta.tool;
+        segs.push([f, ":", c]);
+      }
+      segs.forEach((nodes, i) => {
+        if (i > 0) title.append(" | ");
+        title.append(...nodes);
+      });
+      /* 超长 ellipsis 截断时悬停可见全概况 */
+      title.title = [meta.agent && "执行 Agent:" + meta.agent, meta.stepCn, meta.tool && "工具:" + meta.tool]
+        .filter(Boolean).join(" | ");
       toggle.textContent = "展开";
     }
-    else { title.textContent = "调度参数"; toggle.textContent = "收缩"; }
+    else { title.textContent = "调度参数"; title.title = ""; toggle.textContent = "收缩"; }
   };
   head.addEventListener("click", () => setCollapsed(!wrap.classList.contains("collapsed")));
-  setCollapsed(false);
+  setCollapsed(true); /* 默认收缩 */
   body.append(head, content);
   wrap.appendChild(body);
-  box.appendChild(wrap);
+  /* 按步交错:插该步最后一个未消费「正在执行」锚行后(插入即消费,重试多 attempt 不错位);
+     无锚(临时分析/通用工具/偏差合并块)保持末尾追加 */
+  let anchor = null;
+  if (meta.stepEn) {
+    const rows = box.querySelectorAll('.msg-system[data-step="' + meta.stepEn + '"]:not([data-consumed])');
+    for (let k = rows.length - 1; k >= 0; k--) {
+      if (rows[k].textContent.startsWith("正在执行")) { anchor = rows[k]; break; }
+    }
+  }
+  if (anchor) { anchor.dataset.consumed = "1"; anchor.after(wrap); }
+  else box.appendChild(wrap);
   box.scrollTop = box.scrollHeight;
   return wrap;
 }
@@ -1084,11 +1131,12 @@ function addLine(text, cls) {
   box.scrollTop = box.scrollHeight;
   return d;
 }
-/* 事件行拆色:动作文本黑 + 步骤名蓝;e.label 为结构化字段,DOM 拆段不用正则猜名 */
-function addStepLine(prefix, label, tail) {
+/* 事件行拆色:动作文本黑 + 步骤名蓝;e.label 为结构化字段,DOM 拆段不用正则猜名;step 供调度卡锚定 */
+function addStepLine(prefix, label, tail, step) {
   const box = $("chat-messages");
   const d = document.createElement("div");
   d.className = "msg-system";
+  if (step) d.dataset.step = step;
   d.appendChild(document.createTextNode(prefix));
   const s = document.createElement("span");
   s.className = "step-name";
@@ -2267,23 +2315,29 @@ function renderNeedParamsCard(e) {
   card.appendChild(miss);
   if (e.param_template) card.appendChild(paramTplBox(e.step, e.param_template));
 }
-function handleProcessEvent(e) {
-  if (e.type === "state_read_start") {
-    addLine("正在检索运行状态…", "msg-system");
-  } else if (e.type === "state_read_end") {
-    addLine("已完成检索，正在生成回答", "msg-system");
-  } else if (e.type === "step_start") {
+/* 步骤事件渲染,实时/历史回放共用:「正在执行」锚行带 data-step,供调度卡按步插入 */
+function renderStepEvent(e) {
+  if (e.type === "step_start") {
     const np = document.querySelector('.confirm-card[data-kind="need_params"][data-step="' + e.step + '"]');
     if (np) np.remove(); // 补参后步骤开始执行,引导卡撤下
-    addStepLine("正在执行 ", e.label, "…");
+    addStepLine("正在执行 ", e.label, "…", e.step);
   } else if (e.type === "step_end") {
     if (e.status === "success") {
-      addStepLine("已完成 ", e.label, "");
+      addStepLine("已完成 ", e.label, "", e.step);
     } else {
       addLine("失败 " + e.label + "(" + e.status + ")", "msg-error");
     }
     if (e.out) addSource("来源: " + e.out); // 可追溯到信封路径/工具状态行
     refreshTree(); // 步骤落库后目录树刷新
+  }
+}
+function handleProcessEvent(e) {
+  if (e.type === "state_read_start") {
+    addLine("正在检索运行状态…", "msg-system");
+  } else if (e.type === "state_read_end") {
+    addLine("已完成检索，正在生成回答", "msg-system");
+  } else if (e.type === "step_start" || e.type === "step_end") {
+    renderStepEvent(e);
   } else if (e.type === "state") {
     if (e.state === "paused") {
       addStepLine("待确认 ", e.label, ",请在确认卡完成确认");
@@ -2322,7 +2376,19 @@ function handleProcessEvent(e) {
     addLine("推进异常:" + e.message, "msg-error");
     setChatEnabled(!store.streaming && !!store.runId);
   } else if (e.type === "rollback") {
-    /* 展示历史已服务端截断:重渲染同步回撤(信封即事实源);scope=turn 为轮级回退 */
+    /* 历史回放:回退是既往事件,截断已体现在持久化历史与信封中,只渲染事件行,
+       禁止重入 switchRun(重入会重置回放缓冲并再次触发本事件,造成递归) */
+    if (replayBuf) {
+      if (e.scope === "turn") {
+        addLine(e.step
+          ? "已回退至本轮对话发起前," + e.label + " 及下游信封已作废,发送消息继续推进"
+          : "已回退至本轮对话发起前(纯对话轮,仅截断对话)", "msg-system");
+      } else {
+        addStepLine("已回退至 ", e.label, ",目标步及下游信封已作废,发送消息继续推进");
+      }
+      return;
+    }
+    /* 实时:展示历史已服务端截断,重渲染同步回撤(信封即事实源);scope=turn 为轮级回退 */
     switchRun(store.runId).then(() => {
       if (e.scope === "turn") {
         addLine(e.step
@@ -2335,18 +2401,62 @@ function handleProcessEvent(e) {
     refreshTree();
   }
 }
+let replayBuf = null; // 非 null=历史回放缓冲模式:SSE 事件只缓冲不渲染,由 switchRun 按消息序消费
 function openEvents(runId) {
   if (es) { es.close(); es = null; }
   if (!runId) return;
   es = new EventSource("/api/runs/" + runId + "/events?last_id=" + (lastEventIds[runId] || 0));
   es.onmessage = (m) => {
     lastEventIds[runId] = Number(m.lastEventId);
-    handleProcessEvent(JSON.parse(m.data));
+    const e = JSON.parse(m.data);
+    if (replayBuf) replayBuf.push(e);
+    else handleProcessEvent(e);
   };
 }
+/* 等待 SSE 全量补发批到达:连续 3 次 40ms 轮询无新增即视为到齐,上限 2 秒 */
+async function waitReplayBurst() {
+  let last = -1, stable = 0;
+  for (let t = 0; t < 2000; t += 40) {
+    await new Promise((r) => setTimeout(r, 40));
+    const n = replayBuf ? replayBuf.length : 0;
+    if (n === last) { if (++stable >= 3) return; }
+    else { stable = 0; last = n; }
+  }
+}
+/* 历史回放拆块:调度卡按序夹卡渲染该步 step_start/step_end(正在执行→卡→已完成/来源);
+   回答前 flush 本轮非步骤事件(遇终态 state 或下一步骤事件即止);无匹配步骤事件的块末尾追加 */
+function addAssistantBlocksReplay(text) {
+  let last = null;
+  for (const b of splitBlocks(text)) {
+    if (b.kind === "dispatch") {
+      const meta = dispatchMeta(b.text);
+      const i = meta.stepEn ? replayBuf.findIndex((e) => e.type === "step_start" && e.step === meta.stepEn) : -1;
+      if (i >= 0) {
+        for (const e of replayBuf.splice(0, i)) handleProcessEvent(e);
+        renderStepEvent(replayBuf.shift());
+        last = addDispatchBubble(b.text);
+        const j = replayBuf.findIndex((e) => e.type === "step_end" && e.step === meta.stepEn);
+        if (j >= 0) for (const e of replayBuf.splice(0, j + 1)) handleProcessEvent(e);
+      } else {
+        last = addDispatchBubble(b.text);
+      }
+    } else {
+      while (replayBuf.length) {
+        const h = replayBuf[0];
+        if (h.type === "step_start" || h.type === "step_end") break;
+        handleProcessEvent(replayBuf.shift());
+        if (h.type === "state") break; // 终态=本轮结束,后续事件留给后续消息
+      }
+      last = addMsg("assistant", b.text).parentElement;
+    }
+  }
+  return last;
+}
 
-/* run 切换:拉展示历史恢复消息流 */
+/* run 切换:拉展示历史恢复消息流;历史同构——SSE 自 0 全量补发入缓冲,与消息流按步交错渲染 */
+let switchSeq = 0; // 切换重入保护:异步间隙后过期调用丢弃渲染
 async function switchRun(runId) {
+  const seq = ++switchSeq;
   store.runId = runId || null;
   store.viewRunId = runId || null; // 预览框详情/画布跟随 CHAT 切换
   refreshRunViews();
@@ -2356,20 +2466,30 @@ async function switchRun(runId) {
   setChatEnabled(false);
   $("run-rollback").disabled = !runId;
   $("run-delete").disabled = !runId;
+  replayBuf = runId ? [] : null;
+  if (runId) lastEventIds[runId] = 0; // 全量补发,事件行与消息流交错恢复
   openEvents(runId);
   if (!runId) {
     box.innerHTML = '<div class="placeholder">选择或新建 run 开始对话</div>';
     return;
   }
   const data = await (await fetch("/api/runs/" + runId + "/chat")).json();
+  if (seq !== switchSeq) return;
+  await waitReplayBurst();
+  if (seq !== switchSeq) return;
   data.messages.forEach((m, idx) => {
-    if (m.role === "assistant") addAssistantBlocks(m.content); /* 历史恢复同走双 chunk 拆块 */
+    if (m.role === "assistant") addAssistantBlocksReplay(m.content); /* 历史恢复:双 chunk 拆块+按步夹卡 */
     else {
       const body = addMsg(m.role, m.content);
       if (m.role === "user") attachUserToolbar(body.parentElement, m, idx);
     }
   });
   if (!data.messages.length) box.innerHTML = '<div class="placeholder">暂无对话,输入消息开始</div>';
+  /* 消息流尽:flush 剩余事件,关缓冲模式转实时 */
+  const rest = replayBuf || [];
+  replayBuf = null;
+  for (const e of rest) handleProcessEvent(e);
+  if (seq !== switchSeq) return; // flush 中 rollback 事件可能重入 switchRun
   // run 切换/刷新按 locate 补渲染确认卡/失败卡(信封即事实源;与事件渲染经 activeCard 去重)
   const st = await (await fetch("/api/runs/" + runId + "/steps")).json();
   if (st.locate.state === "paused") {
