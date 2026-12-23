@@ -106,14 +106,24 @@ class TrajectoryRecorder:
         return wrapped
 
     def check_discipline(self, exempt):
-        """调度纪律:每步至多执行一次;未放行轮不得执行非豁免步"""
+        """调度纪律:每步至多执行一次;未放行轮不得执行非豁免步;放行轮后非豁免步执行次数<=1"""
         checks = {}
         counts = Counter(e["step"] for e in self.events if e["event"] == "step_end")
         checks["no_rerun"] = (all(c <= 1 for c in counts.values()), dict(counts))
         viol = [c for c in self.calls
                 if not c["dispatch_approved"] and any(s not in exempt for s in c["executed"])]
         checks["dispatch_gate"] = (not viol, viol)
+        approvals = sum(1 for c in self.calls if c["dispatch_approved"])
+        runs = Counter(s for c in self.calls for s in c["executed"])
+        over = {s: n for s, n in runs.items() if s not in exempt and n > 1}
+        checks["one_release_one_step"] = (not over, {"approvals": approvals, "over_run": over})
         return checks
+
+
+def check_data_redline():
+    """数据红线(AGENTS.md 8.2):测试沙箱内不得留真实业务数据痕迹,仅合成/脱敏数据可用"""
+    leaks = [p.name for p in Path("data").glob("*") if p.name != ".gitignore"] if Path("data").exists() else []
+    return {"data_sandbox_clean": (not leaks, leaks)}
 
 
 def snapshot_envelopes(run_id):
