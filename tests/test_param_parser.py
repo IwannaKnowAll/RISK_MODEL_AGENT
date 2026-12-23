@@ -65,3 +65,10 @@ def test_parse_params_not_dict_raises(monkeypatch):
     _stub_llm(monkeypatch, '{"intent": "params", "params": []}')
     with pytest.raises(ValueError):
         _parse()
+
+
+def test_system_forbids_numbered_reference():
+    """SYSTEM 纪律锁(防回归):禁编号指代步骤 + 重跑/模糊指代非放行须判 chat 澄清(S7 真实 LLM 缺陷修复)"""
+    assert "禁止编号指代步骤" in param_parser.SYSTEM
+    assert "重跑第9步" in param_parser.SYSTEM
+    assert "不是对当前步的放行" in param_parser.SYSTEM
