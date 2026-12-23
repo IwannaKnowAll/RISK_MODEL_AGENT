@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 # agents/tool_runner.py — 工具 CLI 调用协议(AGENTS.md「工具调用协议」)
 # 协议接线为真实实现:subprocess 调 CLI → 解析 stdout 单行 JSON → 附退出码返回
-# 超时与重试为确定性实现:仅异常退出(退出码非0/2/3/4,含超时)重试,上限读 config max_retries
+# 协议 6.1 执行前预检脚本存在;顶层依赖 import 失败判 tool_missing/3 不重试;余异常退出(含超时)重试,上限读 config max_retries
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,15 @@ def run_tool(script, run_id, step, config=None, extra_args=None):
         script = str(ROOT / "tools" / "mocks" / Path(script).name)
     elif not Path(script).is_absolute():
         script = str(ROOT / script)
+    # 协议 6.1 执行前预检(单源):脚本文件存在,缺失即 tool_missing/3,不进入 subprocess 空输出崩溃
+    if not Path(script).exists():
+        out = write_artifact(run_id, step, script,
+                             params={"config": config, "extra_args": extra_args},
+                             status="tool_missing",
+                             error={"code": "tool_missing", "message": f"工具脚本缺失: {script}",
+                                    "hint": f"恢复工具脚本 {script} 后重跑本步"},
+                             out_dir="errors")
+        return json.dumps({"out": out, "status": "tool_missing", "summary": {}, "exit_code": 3}, ensure_ascii=False)
     timeout = cfg.get("tool_timeout_seconds", 600)
     attempts = cfg.get("max_retries", 2) + 1
     cmd = [sys.executable, script, "--config", config, "--run-id", run_id]
@@ -42,6 +52,17 @@ def run_tool(script, run_id, step, config=None, extra_args=None):
             status = json.loads(line)
             status["exit_code"] = proc.returncode
             return json.dumps(status, ensure_ascii=False)
+        # 顶层依赖 import 失败(cli_main 之前逃逸,退出码非协议码):按 6.1 判 tool_missing/3,不重试
+        m = re.search(r"No module named '([^']+)'", proc.stderr or "")
+        if m:
+            dep = m.group(1).split(".")[0]
+            out = write_artifact(run_id, step, script,
+                                 params={"config": config, "extra_args": extra_args},
+                                 status="tool_missing",
+                                 error={"code": "tool_missing", "message": f"缺少依赖 {dep}: {m.group(0)}",
+                                        "hint": f"pip install {dep} 后重跑本步"},
+                                 out_dir="errors")
+            return json.dumps({"out": out, "status": "tool_missing", "summary": {}, "exit_code": 3}, ensure_ascii=False)
         # 异常退出(退出码非0/2/3/4)→ 重试
     out = write_artifact(run_id, step, script,
                          params={"config": config, "extra_args": extra_args},
