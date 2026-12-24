@@ -138,7 +138,7 @@
   - L2 流程集成测试:1000 行合成数据(固定 seed,含 6 个月份,按 split_col 切分点可划出 base_data/test_data)端到端执行 WORKFLOW 中的所有步骤,断言应产出的 artifact 全部生成(以命名注册表为准)、信封 schema 合法、上下游特征数单调不增
   - L3 复现性测试:同 run 配置重跑两次,测试场景固定 TPE_seed 与超参数,贝叶斯寻参(bayes_search)best_params 一致;正式建模评估(model_train_eval)输出模型预测逐位一致
 - 8.2 数据红线:测试只用合成/脱敏数据,tests/fixtures 纳入 git,真实业务数据禁止入库(.gitignore 排除 data/)。
-- 8.3 运行约定:「pytest tests/ -q」为迭代改码后的最低门禁;L1 未过不得进入 L2。
+- 8.3 运行约定:「pytest tests/ -q」为迭代改码后的最低门禁;L1 未过不得进入 L2。harness 评估层(tests/harness/)默认门禁跳过,HARNESS_EVAL=1 重跑(机制 tests/conftest.py,同源同改);评估证据归档 HARNESS评估/证据,迭代门禁不重跑评估场景。
 
 9. 依赖环境
 
