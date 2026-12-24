@@ -116,6 +116,28 @@ def index():
     return FileResponse(ROOT / "webui" / "index.html", media_type="text/html")
 
 
+# 数据窥探(data_peek)合法文件后缀:与 tools/csv_peek.py 仅支持 CSV 同源,改则同改
+_PEEK_LEGAL_EXTS = {".csv"}
+
+
+@app.get("/api/files")
+def list_dir(dir: str | None = None):
+    """文件勾选卡目录浏览(只读,不落库):单层列出目录下文件夹与文件,默认项目根目录;
+    排序:合法后缀文件 → 文件夹 → 其他文件,组内按名;legal=可勾选(数据窥探仅支持 csv)"""
+    root = Path(dir).resolve() if dir else ROOT
+    if not root.is_dir():
+        raise HTTPException(400, detail=f"路径不存在或非目录:{root}")
+    try:
+        entries = [{"name": p.name, "is_dir": p.is_dir(), "abs": str(p),
+                    "legal": not p.is_dir() and p.suffix.lower() in _PEEK_LEGAL_EXTS}
+                   for p in root.iterdir()]
+    except OSError as e:
+        raise HTTPException(400, detail=f"目录不可读:{root}({e})")
+    entries.sort(key=lambda x: (0 if x["legal"] else 1 if x["is_dir"] else 2, x["name"]))
+    parent = str(root.parent) if root.parent != root else None
+    return {"dir": str(root), "parent": parent, "entries": entries}
+
+
 def _run_alias(run_id):
     """显示别名(UI 元数据,事实源 runs/{run_id}/session/run_meta.json);缺失返回空串"""
     path = ROOT / paths.run_meta_path(run_id)
@@ -287,6 +309,9 @@ def create_run():
     sess.messages.append({"role": "user",
                           "content": f"[系统注记] 新 run 已启动,开场引导已呈现给用户:\n{text}"})
     sess.display.append({"role": "assistant", "content": text, "step_idx": None})
+    # 起 run 即推文件勾选卡事件(仅 Web 渲染,CLI 无此通路);回放同机制重建
+    sess.events.emit({"type": "peek_select", "step": "data_peek",
+                      "label": step_label("data_peek"), "dir": str(ROOT)})
     _save_session(sess)
     return {"run_id": run_id, "config": str(run_cfg.relative_to(ROOT))}
 

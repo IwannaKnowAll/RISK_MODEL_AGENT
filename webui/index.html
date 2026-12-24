@@ -220,6 +220,20 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .cc-advice b { font-weight: 700; }
 .cc-note-it { font-style: italic; margin-left: 6px; }
 
+/* 文件勾选卡(data_peek):目录栏 + 单层文件列表 + 已勾选计数 */
+.peek-dir-bar { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.peek-dir-bar input { flex: 1; min-width: 80px; font: inherit; font-size: 12px; padding: 2px 6px;
+  border: 1px solid var(--border); border-radius: 3px; }
+.peek-list { max-height: 260px; overflow: auto; border: 1px solid var(--border);
+  border-radius: 3px; margin-bottom: 6px; font-size: 12px; }
+.peek-row { display: flex; align-items: center; gap: 6px; padding: 2px 6px; }
+.peek-row:hover { background: var(--bg-head); }
+.peek-row.dir { cursor: pointer; }
+.peek-row .peek-name { word-break: break-all; }
+.peek-row.dir .peek-name { font-weight: 600; }
+.peek-row.illegal .peek-name { color: var(--muted); }
+.peek-count { font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+
 /* 拼表前预检结果(角色卡内,只读展示,可反复预检刷新) */
 .precheck-result { margin: 6px 0; font-size: 12px; }
 .precheck-result:empty { display: none; }
@@ -2352,6 +2366,97 @@ function addSource(text) {
   d.textContent = text;
   box.appendChild(d);
 }
+/* 文件勾选卡(data_peek):勾选 csv 文件登记入参,替代手输绝对路径;
+   与缺参引导卡同 data-kind=need_params,step_start 自动撤卡;勾选集合跨目录保留;
+   登记走现有 sendChat JSON 链路(_vet_params 校验 + peek_queue 拆分 + rerun_peek 复用) */
+function renderPeekSelectCard(dir) {
+  const old = document.querySelector('.confirm-card[data-kind="need_params"][data-step="data_peek"]');
+  if (old) return; // 起 run 推卡与缺参推卡去重:保留现有卡
+  const card = cardShell("data_peek", "文件勾选 " + stepLabel("data_peek"), false, true);
+  card.dataset.kind = "need_params";
+  const checked = new Set();
+  const bar = document.createElement("div");
+  bar.className = "peek-dir-bar";
+  const dirInput = inp("text", dir || "");
+  const go = document.createElement("button");
+  go.textContent = "跳转";
+  const up = document.createElement("button");
+  up.textContent = "上一级";
+  bar.appendChild(dirInput);
+  bar.appendChild(go);
+  bar.appendChild(up);
+  card.appendChild(bar);
+  const list = document.createElement("div");
+  list.className = "peek-list";
+  card.appendChild(list);
+  const count = document.createElement("div");
+  count.className = "peek-count";
+  card.appendChild(count);
+  const updCount = () => { count.textContent = "已勾选 " + checked.size + " 个文件(仅 csv 可勾选)"; };
+  updCount();
+  let parent = null;
+  async function load(d) {
+    let data;
+    try {
+      const resp = await fetch("/api/files?dir=" + encodeURIComponent(d || ""));
+      if (!resp.ok) {
+        addLine("目录读取失败:" + ((await resp.json()).detail || resp.status), "msg-error");
+        return;
+      }
+      data = await resp.json();
+    } catch (err) {
+      addLine("目录读取失败:" + err, "msg-error");
+      return;
+    }
+    dirInput.value = data.dir;
+    parent = data.parent;
+    list.innerHTML = "";
+    for (const en of data.entries) {
+      const row = document.createElement("div");
+      row.className = "peek-row" + (en.is_dir ? " dir" : en.legal ? "" : " illegal");
+      row.title = en.abs;
+      if (en.legal) {
+        const cb = inp("checkbox", "");
+        cb.checked = checked.has(en.abs);
+        cb.addEventListener("change", () => {
+          if (cb.checked) checked.add(en.abs); else checked.delete(en.abs);
+          updCount();
+        });
+        row.appendChild(cb);
+      }
+      const name = document.createElement("span");
+      name.className = "peek-name";
+      name.textContent = (en.is_dir ? "[目录] " : "") + en.name;
+      row.appendChild(name);
+      if (en.is_dir) row.addEventListener("dblclick", () => load(en.abs));
+      list.appendChild(row);
+    }
+    if (!data.entries.length) list.textContent = "(空目录)";
+  }
+  go.addEventListener("click", () => load(dirInput.value.trim()));
+  up.addEventListener("click", () => { if (parent) load(parent); });
+  dirInput.addEventListener("keydown", (e) => { if (e.key === "Enter") load(dirInput.value.trim()); });
+  const row = document.createElement("div");
+  row.className = "cc-actions";
+  const btn = document.createElement("button");
+  btn.textContent = "登记";
+  btn.addEventListener("click", () => {
+    if (!checked.size) {
+      addLine("未勾选文件:请先勾选 csv 文件再登记", "msg-guide");
+      return;
+    }
+    if (store.streaming) return;
+    $("chat-input").value = JSON.stringify({ data_peek: { input: [...checked] } });
+    sendChat();
+  });
+  row.appendChild(btn);
+  const hint = document.createElement("span");
+  hint.className = "cc-hint";
+  hint.textContent = "双击文件夹进入;登记后回复「继续」逐文件执行数据窥探";
+  row.appendChild(hint);
+  card.appendChild(row);
+  load(dir || "");
+}
 /* 缺参引导卡:need_params 状态渲染缺失键+模板+说明;同步骤只留最新一张,步骤开始执行即移除 */
 function renderNeedParamsCard(e) {
   const old = document.querySelector('.confirm-card[data-kind="need_params"][data-step="' + e.step + '"]');
@@ -2387,6 +2492,8 @@ function handleProcessEvent(e) {
     addLine("已完成检索，正在生成回答", "msg-system");
   } else if (e.type === "step_start" || e.type === "step_end") {
     renderStepEvent(e);
+  } else if (e.type === "peek_select") {
+    renderPeekSelectCard(e.dir); // 起 run 即出卡;历史回放同机制重建
   } else if (e.type === "state") {
     if (e.state === "paused") {
       addStepLine("待确认 ", e.label, ",请在确认卡完成确认");
@@ -2399,8 +2506,13 @@ function handleProcessEvent(e) {
     } else if (e.state === "done") {
       addLine("全流程完成", "msg-system");
     } else if (e.state === "need_params") {
-      addLine("缺少入参 " + e.label + ":" + (e.missing_params || []).join(", ") + ",请按模板补参发送,登记后回复「继续」执行", "msg-guide");
-      renderNeedParamsCard(e);
+      if (e.step === "data_peek") {
+        addLine("缺少入参 " + e.label + ":请在文件勾选卡勾选文件登记,登记后回复「继续」执行", "msg-guide");
+        renderPeekSelectCard();
+      } else {
+        addLine("缺少入参 " + e.label + ":" + (e.missing_params || []).join(", ") + ",请按模板补参发送,登记后回复「继续」执行", "msg-guide");
+        renderNeedParamsCard(e);
+      }
     } else if (e.state === "await_dispatch") {
       addLine("待调度确认 " + e.label + ",回复「继续」后执行", "msg-guide");
     }
