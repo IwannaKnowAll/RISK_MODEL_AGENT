@@ -2535,11 +2535,12 @@ async function switchRun(runId) {
     }
   });
   if (!data.messages.length) box.innerHTML = '<div class="placeholder">暂无对话,输入消息开始</div>';
-  /* 消息流尽:flush 剩余事件,关缓冲模式转实时 */
+  /* 消息流尽:flush 剩余事件;flush 同步执行无 SSE 插队,期间保持缓冲模式——
+     尾部 rollback 按回放口径只渲染事件行,不入实时分支重入 switchRun(死循环根因);
+     flush 完毕再关缓冲模式转实时 */
   const rest = replayBuf || [];
-  replayBuf = null;
   for (const e of rest) handleProcessEvent(e);
-  if (seq !== switchSeq) return; // flush 中 rollback 事件可能重入 switchRun
+  replayBuf = null;
   // run 切换/刷新按 locate 补渲染确认卡/失败卡(信封即事实源;与事件渲染经 activeCard 去重)
   const st = await (await fetch("/api/runs/" + runId + "/steps")).json();
   if (st.locate.state === "paused") {
