@@ -181,11 +181,15 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .param-guide { font-size: 12px; color: var(--muted); white-space: pre-wrap; margin-top: 4px; }
 
 /* ============ 确认卡/失败卡:确认卡族在预览列【确认卡】视图,失败卡/缺参引导卡留 CHAT ============ */
+/* 卡族底色口径:未处理淡红底+标题右侧红字加粗「待确认」,已处理(.done)淡蓝底撤徽标;
+   --cc-bg 供卡内冻结列等不透明背景引用,随状态同变 */
 #confirm-cards { padding: 8px; }
 .confirm-card { border: 1px solid var(--accent); border-radius: 6px; padding: 8px;
-  margin: 8px 0; background: #fff; }
-.confirm-card.done { opacity: .55; }
-.confirm-card h4 { font-size: 13px; margin-bottom: 6px; color: var(--accent); }
+  margin: 8px 0; --cc-bg: #fdecec; background: var(--cc-bg); }
+.confirm-card.done { --cc-bg: #e8f1fb; background: var(--cc-bg); }
+.confirm-card h4 { font-size: 13px; margin-bottom: 6px; color: var(--accent);
+  display: flex; align-items: center; gap: 6px; }
+.cc-badge { margin-left: auto; color: var(--danger); font-weight: 700; font-size: 12px; }
 .confirm-card.fail-card { border-color: var(--danger); }
 .confirm-card.fail-card h4 { color: var(--danger); }
 .cc-toolbar { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
@@ -210,9 +214,9 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .final-main th { cursor: pointer; z-index: 2; }
 .final-main th:nth-child(1), .final-main td:nth-child(1) {
   position: sticky; left: 0; width: 64px; min-width: 64px; max-width: 64px;
-  box-sizing: border-box; background: #fff; z-index: 1; }
+  box-sizing: border-box; background: var(--cc-bg); z-index: 1; }
 .final-main th:nth-child(2), .final-main td:nth-child(2) {
-  position: sticky; left: 64px; background: #fff; z-index: 1; }
+  position: sticky; left: 64px; background: var(--cc-bg); z-index: 1; }
 .final-main th:nth-child(1), .final-main th:nth-child(2) { z-index: 3; background: var(--bg-head); }
 .sort-arrow { font-size: 10px; }
 .cc-actions .cc-hint { font-style: italic; }
@@ -229,6 +233,7 @@ table.preview-table { border-collapse: separate; border-spacing: 0; white-space:
 .peek-row { display: flex; align-items: center; gap: 6px; padding: 2px 6px; }
 .peek-row:hover { background: var(--bg-head); }
 .peek-row.dir { cursor: pointer; }
+.peek-row.legal { cursor: pointer; }
 .peek-row .peek-name { word-break: break-all; }
 .peek-row.dir .peek-name { font-weight: 600; }
 .peek-row.illegal .peek-name { color: var(--muted); }
@@ -1197,7 +1202,7 @@ const stepLabel = (s) => (STEP_CN[s] || s) + "(" + s + ")";
 /* 用户命令模板入参引导:固定句+逐键说明;键与 scheduler PARAM_TEMPLATES 同源,改则同改 */
 const PARAM_GUIDE_INTRO = "将入参填入模板后发送至对话框(JSON 对象视为入参登记);各键说明:";
 const PARAM_GUIDE = {
-  data_peek: ["input:必填。待窥探文件实际路径,一次一文件;多文件分别发送"],
+  data_peek: ["input:必填。待窥探文件实际路径,单个路径或路径列表;多文件批量一次执行"],
   column_role_infer: [
     "data_y:首调必填。标签文件 file_key(数据窥探信封登记)",
     "可选键:mode=manual 走人工指定通路(默认 auto);data_x=指标文件 file_key 列表(默认窥探信封其余文件)",
@@ -1259,14 +1264,18 @@ function paramTplBox(step, template) {
 function activeCard(step) {
   return document.querySelector('.confirm-card[data-step="' + step + '"]:not(.done)');
 }
-/* 卡族路由:默认入预览列【确认卡】视图(决策确认/回退/删除卡),创建即切视图,CHAT 留系统行占位;
-   chat=true 留 CHAT 消息流(失败卡/缺参引导卡) */
+/* 卡族路由:默认入预览列【确认卡】视图(决策确认/回退/删除卡/文件勾选卡),创建即切视图,CHAT 留系统行占位;
+   chat=true 留 CHAT 消息流(失败卡/缺参引导卡);新卡一律 scrollIntoView 定位,保证弹出即可见 */
 function cardShell(step, title, fail, chat) {
   const card = document.createElement("div");
   card.className = "confirm-card" + (fail ? " fail-card" : "");
   card.dataset.step = step;
   const h = document.createElement("h4");
   h.textContent = title;
+  const badge = document.createElement("span");
+  badge.className = "cc-badge";
+  badge.textContent = "待确认";
+  h.appendChild(badge);
   card.appendChild(h);
   const box = chat ? $("chat-messages") : $("confirm-cards");
   const ph = box.querySelector(".placeholder");
@@ -1278,10 +1287,13 @@ function cardShell(step, title, fail, chat) {
     switchView("confirm");
     addLine("已生成确认卡:" + title + ",请在预览列【确认卡】视图处理", "msg-system");
   }
+  card.scrollIntoView({ block: "nearest" });
   return card;
 }
 function disableCard(card) {
   card.classList.add("done");
+  const badge = card.querySelector(".cc-badge");
+  if (badge) badge.remove();
   card.querySelectorAll("input,select,button").forEach((el) => (el.disabled = true));
 }
 /* 取消即整卡撤下(零变动);确认卡视图清空时补占位;locate 补渲染可恢复 */
@@ -2366,13 +2378,13 @@ function addSource(text) {
   d.textContent = text;
   box.appendChild(d);
 }
-/* 文件勾选卡(data_peek):勾选 csv 文件登记入参,替代手输绝对路径;
+/* 文件勾选卡(data_peek):勾选 csv 文件登记入参,替代手输绝对路径;入预览列【确认卡】视图;
    与缺参引导卡同 data-kind=need_params,step_start 自动撤卡;勾选集合跨目录保留;
-   登记走现有 sendChat JSON 链路(_vet_params 校验 + peek_queue 拆分 + rerun_peek 复用) */
+   登记走现有 sendChat JSON 链路(_vet_params 整组校验 + rerun_peek 复用,多文件批量一次执行) */
 function renderPeekSelectCard(dir) {
   const old = document.querySelector('.confirm-card[data-kind="need_params"][data-step="data_peek"]');
   if (old) return; // 起 run 推卡与缺参推卡去重:保留现有卡
-  const card = cardShell("data_peek", "文件勾选 " + stepLabel("data_peek"), false, true);
+  const card = cardShell("data_peek", "文件勾选 " + stepLabel("data_peek"));
   card.dataset.kind = "need_params";
   const checked = new Set();
   const bar = document.createElement("div");
@@ -2413,7 +2425,7 @@ function renderPeekSelectCard(dir) {
     list.innerHTML = "";
     for (const en of data.entries) {
       const row = document.createElement("div");
-      row.className = "peek-row" + (en.is_dir ? " dir" : en.legal ? "" : " illegal");
+      row.className = "peek-row" + (en.is_dir ? " dir" : en.legal ? " legal" : " illegal");
       row.title = en.abs;
       if (en.legal) {
         const cb = inp("checkbox", "");
@@ -2423,6 +2435,12 @@ function renderPeekSelectCard(dir) {
           updCount();
         });
         row.appendChild(cb);
+        // 整行点击即切换勾选(点复选框本身走原生 change,不双触发)
+        row.addEventListener("click", (ev) => {
+          if (ev.target === cb) return;
+          cb.checked = !cb.checked;
+          cb.dispatchEvent(new Event("change"));
+        });
       }
       const name = document.createElement("span");
       name.className = "peek-name";
@@ -2452,7 +2470,7 @@ function renderPeekSelectCard(dir) {
   row.appendChild(btn);
   const hint = document.createElement("span");
   hint.className = "cc-hint";
-  hint.textContent = "双击文件夹进入;登记后回复「继续」逐文件执行数据窥探";
+  hint.textContent = "双击文件夹进入;登记后回复「继续」批量执行数据窥探";
   row.appendChild(hint);
   card.appendChild(row);
   load(dir || "");
@@ -2460,7 +2478,7 @@ function renderPeekSelectCard(dir) {
 /* 缺参引导卡:need_params 状态渲染缺失键+模板+说明;同步骤只留最新一张,步骤开始执行即移除 */
 function renderNeedParamsCard(e) {
   const old = document.querySelector('.confirm-card[data-kind="need_params"][data-step="' + e.step + '"]');
-  if (old) old.remove();
+  if (old) removeCard(old);
   const card = cardShell(e.step, "缺少入参:" + e.label, false, true);
   card.dataset.kind = "need_params";
   const miss = document.createElement("div");
@@ -2473,7 +2491,7 @@ function renderNeedParamsCard(e) {
 function renderStepEvent(e) {
   if (e.type === "step_start") {
     const np = document.querySelector('.confirm-card[data-kind="need_params"][data-step="' + e.step + '"]');
-    if (np) np.remove(); // 补参后步骤开始执行,引导卡撤下
+    if (np) removeCard(np); // 补参后步骤开始执行,引导卡撤下(确认卡视图清空补占位)
     addStepLine("正在执行 ", e.label, "…", e.step);
   } else if (e.type === "step_end") {
     if (e.status === "success") {

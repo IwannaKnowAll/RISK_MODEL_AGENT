@@ -75,7 +75,13 @@ def test_new_run_enables_chat(page, live_server):
     assert re.match(r"^\d{8}_\d{6}$", rid), rid
     page.wait_for_selector("#chat-messages .msg-assistant")
     assert f"新 run 已启动,run_id:{rid}" in page.locator("#chat-messages .msg-assistant").first.inner_text()
-    assert f"已起新 run:{rid}" in page.locator("#chat-messages .msg-system").first.inner_text()
+    sys_texts = page.locator("#chat-messages .msg-system").all_inner_texts()
+    assert any(f"已起新 run:{rid}" in t for t in sys_texts)
+    # 文件勾选卡入预览列【确认卡】视图:起 run 自动切页,卡带「待确认」徽标
+    page.wait_for_selector('#confirm-cards .confirm-card[data-step="data_peek"]')
+    assert page.locator("#preview-tabs button.active").inner_text() == "确认卡"
+    card = page.locator('#confirm-cards .confirm-card[data-step="data_peek"]')
+    assert card.locator(".cc-badge").inner_text() == "待确认"
     for sel in ("#chat-input", "#chat-send", "#run-rollback", "#run-delete"):
         assert page.locator(sel).is_enabled(), f"{sel} 应启用"
 

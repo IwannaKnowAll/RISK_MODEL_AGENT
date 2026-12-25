@@ -3,7 +3,7 @@
 【职责边界】
 
 - 文件清单(list_files):调用 tools/common/list_files.py(通用工具,所有 Agent 可语义调用,见 AGENTS.md 2.5);输入=目录实际路径,递归列出全部文件(含子目录),输出三列 Markdown 表(文件名/层级/绝对路径);不落库,仅文字输出;辅助步骤,不入 WORKFLOW、不作任何步骤上游依赖
-- 数据窥探(data_peek):调用 tools/csv_peek.py;对每个输入文件单独执行,结果按 file_key 合并进同一信封
+- 数据窥探(data_peek):调用 tools/csv_peek.py;input 收单路径或路径列表,多文件批量一次执行,结果按 file_key 合并进同一信封;非法文件逐条记 summary.failed(部分成功,信封仍 success),整批全失败则该步失败
 - 列角色推断(column_role_infer):必须环节,不提供跳过选项;单一决策卡(角色 + 连接键 + 新列名合并一张卡,无独立映射卡);8 值封闭枚举:索引 test_id / 身份证 id_number / 日期 ds / 手机号 mobile / 标签 target / 月份 month / 指标 feature / 无关 exclude;exclude 禁止 LLM 推断,仅用户下拉选择;双通路——通路1 预处理 Agent 内部 LLM 语义推断(默认,基于原始列名 + 跨 run 历史确认记录参考,预填进可编辑确认卡),通路2 用户人工指定(mode=manual 空表,搜索/规则筛选批量归入角色),两通路可组合;LLM 判不出的列兜底:data_X → feature,data_Y → target;data_X 中字典不存在的列标 feature+suspect=true(疑似无关,置顶提示);用户确认后由新列名生成 column_mapping,写入 run 级 config 并落库。本步骤无计算(LLM 仅做语义归属,禁止数值计算)
 - 拼表前清洗(pre_join_clean):调用 tools/data_clean.py;决策点单卡(逐列确认替换值,支持规则级搜索+批量归入,类似角色卡);先执行列名映射(config data.column_mapping);仅对【指标】列按 config data.clean_rules(指标级精确列名匹配)执行特殊值替换(fill=null 转 np.nan,可自定义数值);规则由清洗前置分析按 clean_presets 展开预填,用户确认后 server 写 run 级 config,后续流程直接调用无需重复输入;ds 日期列转 %Y%m%d;决策门控=分析信封 {run_id}_analysis_pre_join_clean.json 的 user_confirmed(口径见 AGENT/analysis_agent.md「清洗前置分析」);月份派生与单次写入口径见本文件「步骤详细口径」拼表前清洗(pre_join_clean)。成功产 artifact {run_id}_pre_join_clean.json(清洗摘要写入信封 results),清洗结果写 runs/{run_id}/data/{run_id}_X_Cleaned<file_key>.csv(X 多文件时逐文件产出)与 runs/{run_id}/data/{run_id}_Y_Cleaned.csv;失败信封落 errors/(AGENTS.md「产物落库协议」5.3)
 - 宽表连接(data_join):调用 tools/data_join.py,读取拼表前清洗(pre_join_clean)产出的清洗 csv 文件;连接键来自角色卡连接键标记(join_key):X join X 键将各 data_X 顺序累积 inner join(基文件=可用 x 键最多的 X,每步连接键=该文件可用键与累积宽表已有键的交集,允许部分键文件),Y join X 键再以 data_Y 为基表连接;正式连接前先执行快速预检(--precheck,与正式连接同顺序同每步键集算匹配率),异常先提示不进入正式连接;键缺失、键交集为空、重复匹配或非法角色作键 → 报错提示用户回角色卡改标后重跑,禁止 Agent 推理 join key 候选;按 config split_col 整型切分点与 month_col 派生划分(month <= 切分点 → base_data,month > 切分点 → test_data);清洗摘要见拼表前清洗(pre_join_clean)产物
@@ -113,9 +113,10 @@
 - 单文件剖析:只读前「peek_rows」行(默认 5,用 nrows 限内存)+ 完整列名 + 各列 dtype(样本推断)
 - 总行数:只读最窄列(usecols)计数
 - 文件体积直接取磁盘 stat,不读数据;全量内存按固定公式预估:n_rows×(8+Σ列宽),bool=1、数值/日期=itemsize、object/str=8+49+样本平均串长(四舍五入取整,单值预估);单位自适应 B/KB/MB/GB,信封同存原始字节与可读串
-- 调用接口:--input 路径直传,一次一文件,收任意 CSV 路径;文件缺失 → status=「error」(退出码 2),类型不支持 → 「invalid_data」(退出码 4)
-- Agent 接线:preprocess_agent(step=data_peek) 必传 input=文件实际路径(用户在对话中提供),直传 --input;多文件分别调用
-- 信封合并:多次调用按 file_key(文件名去扩展名)合并 results 进同一 {run_id}_data_peek.json,同文件重跑覆盖更新;失败信封落 runs/{run_id}/errors/{run_id}_data_peek.json
+- 调用接口:--input 收一个或多个路径(nargs+),收任意 CSV 路径;整批全失败抛首个错误——文件缺失 → status=「error」(退出码 2),类型不支持/空文件 → 「invalid_data」(退出码 4)
+- 批量部分成功:合法文件照常合并入信封,非法文件逐条记 summary.failed=[{path,message,hint}],信封仍 success;summary 另含 files(信封总文件数)/peeked(本批成功 file_key)/逐文件 n_rows/columns/file_size/mem_estimate 映射
+- Agent 接线:preprocess_agent(step=data_peek) 必传 input=文件实际路径(单个路径字符串或路径列表,用户在对话中提供),直传 --input 多值,多文件批量一次执行
+- 信封合并:按 file_key(文件名去扩展名)合并 results 进同一 {run_id}_data_peek.json,同文件重跑覆盖更新;失败信封落 runs/{run_id}/errors/{run_id}_data_peek.json
 - 产物:{run_id}_data_peek.json
 
 **列角色推断(column_role_infer,预处理 Agent,无计算)**

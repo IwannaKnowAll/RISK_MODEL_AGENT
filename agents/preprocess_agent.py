@@ -22,14 +22,14 @@ LOCKED_ROLES = ROLE_ENUM - {"feature", "exclude"}  # 新列名锁定 {ROLE}_COL 
 
 @register_tool("preprocess_agent")
 class PreprocessAgent(BaseTool):
-    description = "预处理 Agent:数据接入。step=data_peek 数据窥探(input 必传,一次一文件);step=column_role_infer 列角色推断(需用户确认,mode=manual 走人工通路);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,成功产 artifact);step=data_join 宽表连接(precheck/force 可选)"
+    description = "预处理 Agent:数据接入。step=data_peek 数据窥探(input 必传,单路径或路径列表,批量一次执行);step=column_role_infer 列角色推断(需用户确认,mode=manual 走人工通路);step=pre_join_clean 拼表前清洗(特殊值转nan/日期格式化,成功产 artifact);step=data_join 宽表连接(precheck/force 可选)"
     parameters = {
         "type": "object",
         "properties": {
             "step": {"type": "string", "enum": ["data_peek", "column_role_infer", "pre_join_clean", "data_join"], "description": "执行步骤"},
             "run_id": {"type": "string", "description": "本次运行 ID,格式 YYYYMMDD_HHMMSS"},
             "config": {"type": "string", "description": "配置文件路径,默认 runs/{run_id}/config.json(run 级 config)"},
-            "input": {"type": "string", "description": "step=data_peek 必传:待窥探文件实际路径,一次一文件,直传 --input;多文件分别调用"},
+            "input": {"type": ["string", "array"], "items": {"type": "string"}, "description": "step=data_peek 必传:待窥探文件实际路径,单个路径字符串或路径列表(多文件批量一次执行),直传 --input"},
             "mode": {"type": "string", "enum": ["auto", "manual"], "description": "step=column_role_infer 可选:auto=内部 LLM 推断(默认,通路1);manual=用户人工指定,产空角色表(通路2)"},
             "data_y": {"type": "string", "description": "step=column_role_infer 首调必传:标签文件 file_key,按 peek 信封路径回写 run 级 config"},
             "data_x": {"type": "array", "items": {"type": "string"}, "description": "step=column_role_infer 可选:指标文件 file_key 列表,默认 peek 信封其余文件"},
@@ -44,24 +44,27 @@ class PreprocessAgent(BaseTool):
         step, run_id = p["step"], p["run_id"]
         cfg = p.get("config") or str(paths.run_config_path(run_id))
         if step == "data_peek":
-            if not p.get("input"):
+            inp = p.get("input")
+            if not inp:
                 # 协议 4.5:缺参拦截由本 Agent 先落失败信封到 errors/,再返回统一状态行;主 Agent 只解析不重复落库
                 out = write_artifact(
                     run_id, "data_peek", "tools/csv_peek.py", params={}, status="error",
                     error={"code": "missing_param",
-                           "message": "data_peek 需要 input=待窥探文件实际路径,一次一文件",
+                           "message": "data_peek 需要 input=待窥探文件实际路径(单个路径或路径列表)",
                            "hint": "请提供待窥探文件路径(csv_peek.py缺少input参数)"})
                 return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
-            from agents.scheduler import bad_param_type  # 延迟导入:scheduler 导入链触发本模块注册,避免循环
-            if bad_param_type("data_peek", "input", p["input"]):
+            from agents.scheduler import bad_param_type, bad_param_value  # 延迟导入:scheduler 导入链触发本模块注册,避免循环
+            input_paths = [inp] if isinstance(inp, str) else inp
+            if bad_param_type("data_peek", "input", inp) or not isinstance(input_paths, list) \
+                    or any(not isinstance(x, str) or bad_param_value(x) for x in input_paths):
                 # 协议 4.5:类型非法由本 Agent 拦截,先落失败信封再返回状态行(类型表单源 scheduler.PARAM_TYPES)
                 out = write_artifact(
                     run_id, "data_peek", "tools/csv_peek.py", params=p, status="error",
                     error={"code": "invalid_param",
-                           "message": "data_peek input 须为字符串(单文件路径,一次一文件),多文件请分别调用",
-                           "hint": "请登记单个文件路径后重跑数据窥探(data_peek)"})
+                           "message": "data_peek input 须为路径字符串或路径字符串列表(批量一次执行),元素须全为非占位路径",
+                           "hint": "请登记单个文件路径或路径列表后重跑数据窥探(data_peek)"})
                 return json.dumps({"out": out, "status": "error", "summary": {}, "exit_code": 2}, ensure_ascii=False)
-            return run_tool("tools/csv_peek.py", run_id, "data_peek", cfg, ["--input", p["input"]])
+            return run_tool("tools/csv_peek.py", run_id, "data_peek", cfg, ["--input", *input_paths])
         if step == "column_role_infer":
             return self.column_role_infer(p)
         if step == "pre_join_clean":

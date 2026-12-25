@@ -60,17 +60,17 @@ LLM_OK = json.dumps([
 ], ensure_ascii=False)
 
 
-def test_data_peek_list_input_invalid_param(sandbox, cfg):
-    """协议4.5:data_peek 直调 input 为 list → invalid_param 失败信封,
-    不得混入 subprocess 命令裸抛 TypeError"""
+def test_data_peek_bad_input_invalid_param(sandbox, cfg):
+    """协议4.5:data_peek 直调 input 类型非法(数字/含非字符串或占位元素的 list)
+    → invalid_param 失败信封,不得混入 subprocess 命令裸抛 TypeError"""
     cfg()
     from agents.preprocess_agent import PreprocessAgent
-    r = json.loads(PreprocessAgent().call({"step": "data_peek", "run_id": RUN,
-                                           "input": ["data/a.csv", "data/b.csv"]}))
-    assert r["status"] == "error" and r["exit_code"] == 2
-    env = _env(r)
-    assert env["error"]["code"] == "invalid_param"
-    assert "一次一文件" in env["error"]["message"]
+    for bad in (3, ["data/a.csv", 3], ["data/a.csv", "<文件路径>"]):
+        r = json.loads(PreprocessAgent().call({"step": "data_peek", "run_id": RUN, "input": bad}))
+        assert r["status"] == "error" and r["exit_code"] == 2
+        env = _env(r)
+        assert env["error"]["code"] == "invalid_param"
+        assert "路径字符串或路径字符串列表" in env["error"]["message"]
 
 
 def test_auto_infer_and_config_writeback(sandbox, cfg, envelope, monkeypatch):

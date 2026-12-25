@@ -120,9 +120,10 @@ def bad_param_value(v):
 
 
 # 步骤入参类型表(类型校验唯一事实源,与 REQUIRED_PARAMS 同层):
-# 路径/文件键值必须是 str;未列入的键(布尔开关、data_x 列表等)不受类型门约束
+# data_peek input 收单路径 str 或路径列表 list(批量一次执行,元素合法性由登记复核与 Agent 边界校验);
+# 其余路径/文件键值必须是 str;未列入的键(布尔开关、data_x 列表等)不受类型门约束
 PARAM_TYPES = {
-    "data_peek": {"input": str},
+    "data_peek": {"input": (str, list)},
     "column_role_infer": {"data_y": str},
 }
 
@@ -171,7 +172,7 @@ def step_label(step):
 # 用户命令模板注册表:仅收需要入参的步骤,键结构与 agents/preprocess_agent.py parameters 同源,改则同改
 # <占位符> 由用户填写;其余步骤无入参模板(None)
 PARAM_TEMPLATES = {
-    "data_peek": {"data_peek": {"input": "<待窥探文件路径>"}},
+    "data_peek": {"data_peek": {"input": "<待窥探文件路径或路径列表>"}},
     "column_role_infer": {"column_role_infer": {"data_y": "<标签文件 file_key>"}},
     "data_join": {"data_join": {"precheck": False, "force": False}},
 }
@@ -195,7 +196,7 @@ def opening_text(run_id):
     return (f"新 run 已启动,run_id:{run_id}。\n"
             f"全流程第一步为 {step_label(step)}。Web 端请在「文件勾选卡」勾选 csv 文件登记"
             "(双击文件夹进入,可切换目录);CLI 端请提供入参 input:待窥探文件的实际路径,"
-            "一次一文件;多文件请逐个登记。\n"
+            "单个路径或路径列表,多文件可一次批量登记。\n"
             "两种命令提交方式(各一块,点块上方复制按钮填入对话框):\n"
             "方式一 自然语言:\n"
             "```text\n窥探 data/x.csv\n```\n"

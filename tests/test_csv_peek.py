@@ -34,9 +34,9 @@ def _write_csv(sandbox, name, content):
     return str(p)
 
 
-def _peek(cfg, run_id, path):
-    """直调 peek 后按 cli_main 同款接线落成功信封,供信封合并逻辑读取"""
-    results, summary = peek(cfg, run_id, path)
+def _peek(cfg, run_id, *paths):
+    """直调 peek(路径列表)后按 cli_main 同款接线落成功信封,供信封合并逻辑读取"""
+    results, summary = peek(cfg, run_id, list(paths))
     write_artifact(run_id, "data_peek", "tools/csv_peek.py", params={"peek_rows": cfg.get("peek_rows", 5)},
                    status="success", results=results, summary=summary)
     return results, summary
@@ -55,7 +55,8 @@ def test_golden_sample(sandbox):
     assert len(e["preview"]) == 5 and e["preview"][0] == {"a": 1, "b": 1.5, "s": "ab"}
     assert e["file_size"]["bytes"] == len(GOLD_CSV.encode("utf-8"))
     assert e["mem_estimate"]["bytes"] == 504
-    assert summary["file_key"] == "gold" and summary["files"] == 1
+    assert summary["peeked"] == ["gold"] and summary["files"] == 1
+    assert summary["n_rows"]["gold"] == 6 and summary["failed"] == []
     # 成功信封落 artifacts/,schema 关键字段齐全
     env = json.loads((sandbox / "runs" / RUN / "artifacts" / f"{RUN}_data_peek.json").read_text(encoding="utf-8"))
     assert env["status"] == "success" and env["step"] == "data_peek"
@@ -110,20 +111,47 @@ def test_empty_file(sandbox):
     """零字节文件 → InvalidDataError(退出码 4 语义)"""
     path = _write_csv(sandbox, "empty.csv", "")
     with pytest.raises(InvalidDataError):
-        peek(CFG, RUN, path)
+        peek(CFG, RUN, [path])
 
 
 def test_missing_file(sandbox):
     """文件缺失 → BusinessError(退出码 2 语义)"""
     with pytest.raises(BusinessError):
-        peek(CFG, RUN, str(sandbox / "nope.csv"))
+        peek(CFG, RUN, [str(sandbox / "nope.csv")])
 
 
 def test_bad_suffix(sandbox):
     """非 CSV 后缀 → InvalidDataError"""
     path = _write_csv(sandbox, "data.txt", "a\n1\n")
     with pytest.raises(InvalidDataError):
-        peek(CFG, RUN, path)
+        peek(CFG, RUN, [path])
+
+
+def test_batch_partial_success(sandbox):
+    """批量部分成功:合法文件入信封,非法文件逐条记 summary.failed(含 path/message/hint),
+    信封仍 success;files 计信封总数"""
+    ok = _write_csv(sandbox, "gold.csv", GOLD_CSV)
+    bad_suffix = _write_csv(sandbox, "data.txt", "a\n1\n")
+    missing = str(sandbox / "nope.csv")
+    results, summary = _peek(CFG, RUN, ok, missing, bad_suffix)
+    assert set(results) == {"gold"}
+    assert summary["peeked"] == ["gold"] and summary["files"] == 1
+    assert [f["path"] for f in summary["failed"]] == [missing, bad_suffix]
+    assert all(f["message"] and f["hint"] for f in summary["failed"])
+
+
+def test_batch_all_fail_raises_first(sandbox):
+    """整批全失败:抛首个错误(缺失文件 BusinessError),不落成功信封"""
+    bad_suffix = _write_csv(sandbox, "data.txt", "a\n1\n")
+    with pytest.raises(BusinessError):
+        peek(CFG, RUN, [str(sandbox / "nope.csv"), bad_suffix])
+    assert not (sandbox / "runs" / RUN / "artifacts" / f"{RUN}_data_peek.json").exists()
+
+
+def test_empty_input_list(sandbox):
+    """空路径列表 → BusinessError"""
+    with pytest.raises(BusinessError):
+        peek(CFG, RUN, [])
 
 
 def test_human_size():
@@ -134,11 +162,11 @@ def test_human_size():
     assert _human_size(3 * 1024 ** 3) == "3.00 GB"
 
 
-def _cli(sandbox, cfg_path, input_path):
+def _cli(sandbox, cfg_path, *input_paths):
     """CLI 直调真实脚本,cwd=沙箱,返回 (退出码, stdout 单行 JSON)"""
     r = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "csv_peek.py"),
-         "--config", cfg_path, "--run-id", RUN, "--input", input_path],
+         "--config", cfg_path, "--run-id", RUN, "--input", *input_paths],
         cwd=sandbox, capture_output=True, text=True, timeout=30)
     return r.returncode, json.loads(r.stdout.strip())
 
@@ -148,7 +176,20 @@ def test_cli_success(sandbox, cfg):
     path = _write_csv(sandbox, "gold.csv", GOLD_CSV)
     code, s = _cli(sandbox, cfg(), path)
     assert code == 0 and s["status"] == "success"
-    assert s["out"] == f"runs/{RUN}/artifacts/{RUN}_data_peek.json" and s["summary"]["n_rows"] == 6
+    assert s["out"] == f"runs/{RUN}/artifacts/{RUN}_data_peek.json"
+    assert s["summary"]["n_rows"]["gold"] == 6
+
+
+def test_cli_batch(sandbox, cfg):
+    """CLI 批量:--input 多路径一次执行,信封合并全部文件,summary.peeked 逐文件"""
+    p1 = _write_csv(sandbox, "f1.csv", "v\n1\n2\n")
+    p2 = _write_csv(sandbox, "f2.csv", "v\n1\n2\n3\n")
+    code, s = _cli(sandbox, cfg(), p1, p2)
+    assert code == 0 and s["status"] == "success"
+    assert s["summary"]["peeked"] == ["f1", "f2"] and s["summary"]["files"] == 2
+    env = json.loads((sandbox / s["out"]).read_text(encoding="utf-8"))
+    assert set(env["results"]) == {"f1", "f2"}
+    assert env["results"]["f2"]["n_rows"] == 3
 
 
 def test_cli_error_envelopes(sandbox, cfg):

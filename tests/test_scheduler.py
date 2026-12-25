@@ -360,16 +360,21 @@ def test_advance_bad_value_counts_missing(sandbox, cfg, bad):
     assert not Path("runs", RUN, "artifacts", f"{RUN}_data_peek.json").exists()
 
 
-def test_advance_list_input_counts_missing(sandbox, cfg):
-    """重现缺陷:input 为 list(旧会话残留/登记放行)视同缺键 → need_params,
-    不得过门混入 subprocess 命令裸抛 TypeError"""
+def test_advance_list_input_batch_executes(sandbox, cfg):
+    """input 为路径 list:类型门放行,一次放行批量执行全部文件,
+    单步即停,信封按 file_key 合并全部文件"""
     cfg()
-    r = advance(RUN, step_params={"data_peek": {"input": ["data/a.csv", "data/b.csv"]}},
+    a = _write_csv(sandbox, "a.csv")
+    b = _write_csv(sandbox, "b.csv", "c,d\n5,6\n")
+    r = advance(RUN, step_params={"data_peek": {"input": [a, b]}},
                 dispatch_approved=True, required_params={"data_peek": ["input"]})
-    assert r["state"] == "need_params" and r["missing_params"] == ["input"]
-    assert r["executed"] == []
+    assert len(r["executed"]) == 1 and r["executed"][0]["step"] == "data_peek"
+    assert r["executed"][0]["status"] == "success"
+    assert r["state"] == "await_dispatch" and r["step"] == "column_role_infer"
+    env = json.loads(Path("runs", RUN, "artifacts", f"{RUN}_data_peek.json").read_text(encoding="utf-8"))
+    assert set(env["results"]) == {"a", "b"}
+    assert env["summary"]["peeked"] == ["a", "b"] and env["summary"]["failed"] == []
     assert not Path("runs", RUN, "errors", f"{RUN}_data_peek.json").exists()
-    assert not Path("runs", RUN, "artifacts", f"{RUN}_data_peek.json").exists()
 
 
 def test_advance_single_step_stops_after_success(sandbox, cfg):

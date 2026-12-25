@@ -19,7 +19,7 @@
 
 - 触发时机:起新 run 即呈现(server.create_run / main.py 起新 run 分支),先于任何用户输入;续跑(--resume)不出开场白
 - 确定性直回:文本单源 agents/scheduler.py opening_text(run_id),不经 LLM、不推进流程、零信封落库;server 注入会话历史(display+系统注记入 messages,msg_marks 记锚,step_idx=None 回退不截),CLI 打印同文并入对话历史
-- 内容要素:run_id、WORKFLOW 第一步「中文名(英文名)」、Web 端文件勾选卡引导(起 run 即出卡,见【缺参引导】文件勾选卡条)、必填键说明(数据窥探(data_peek) input:单文件路径,一次一文件,多文件逐个登记,CLI 用)、两种命令提交方式(自然语言示例+JSON 命令模板,各独立围栏块,遵循【缺参引导】围栏硬规则)、登记后回复「继续」执行;措辞为引导而非报错,禁用「缺少/缺失/错误」字样
+- 内容要素:run_id、WORKFLOW 第一步「中文名(英文名)」、Web 端文件勾选卡引导(起 run 即出卡,见【缺参引导】文件勾选卡条)、必填键说明(数据窥探(data_peek) input:单文件路径或路径列表,多文件可一次批量登记,CLI 用)、两种命令提交方式(自然语言示例+JSON 命令模板,各独立围栏块,遵循【缺参引导】围栏硬规则)、登记后回复「继续」执行;措辞为引导而非报错,禁用「缺少/缺失/错误」字样
 - 与缺参门关系:开场白只引导不登记;用户空参放行(如「开始吧」)仍走现链路——调度门放行后缺参前置门 need_params,由你按【缺参引导】继续引导,行为不变
 
 【缺参引导】
@@ -27,8 +27,8 @@
 - 前置门(webui 入口):状态机推进循环内每个待执行步直调工具前校验必填键(必填键表 agents/scheduler.py REQUIRED_PARAMS,与 PARAM_TEMPLATES 同源改则同改,经 advance 的 required_params 传入);缺键或值为占位/空串(scheduler.bad_param_value 单源判定)即停,不直调工具、不落失败信封,状态机状态 state=「need_params」(携带 missing_params 与 param_template);你只引导补参:一次列全缺失参数,给出用户命令模板与键说明,问题末尾固定后缀「(xx.py缺少xxx参数)」,脚本名与参数名用实际值,如「(csv_peek.py缺少input参数)」;不猜默认值
 - 入参展示围栏硬规则(单源,开场引导同规则):每种提交方式独立围栏代码块——自然语言示例用 ```text 块、JSON 命令模板用 ```json 块,块前标题行(如「方式一 自然语言」);禁多方式混排同块、禁纯文本罗列;前端 renderMd 对全部围栏块挂复制按钮,单击块原文覆盖写入对话框不自动发送
 - 补参登记只登记+回显,不执行:用户补参(JSON 对象或自然语言解析入参,后者用户消息附 [自然语言解析入参] 注记)后状态机返回 await_dispatch;你在回答块原样回显已登记入参 JSON 并提示回复「继续」执行;用户放行后执行一步即停(纪律见【全步骤逐停调度纪律】)
-- 登记复核:server._vet_params 为 JSON 与自然语言两路登记共用复核——占位/空串值视同缺键不登记;类型非法(scheduler.PARAM_TYPES 单源)登记轮直接拒绝并回引导,不登记、零信封;例外:data_peek input 接受文件路径 list,server 拆分为 peek 队列(见【data_peek 重入】),list 元素含占位/非字符串/目录则整组拒绝带原值;data_peek input 为存在目录时不登记,转文件清单(list_files)待执行回显(目录≠文件,先列清单再选窥探文件)
-- 文件勾选卡(data_peek 专属,webui):起 run 即出卡(server.create_run 推 peek_select 事件),data_peek 缺参 need_params 时引导卡亦替换为文件勾选卡;目录浏览走只读接口 GET /api/files(单层列目录,默认项目根目录,合法后缀=.csv 与 tools/csv_peek.py 同源,合法文件排前且带复选框,双击文件夹进入,目录输入框跳转,勾选集合跨目录保留);点「登记」以 JSON 走现有对话登记链路(input=路径 list,复用登记复核与 peek 拆分),仅登记不执行,仍回复「继续」放行;卡随 step_start 自动撤下,历史回放同机制重建
+- 登记复核:server._vet_params 为 JSON 与自然语言两路登记共用复核——占位/空串值视同缺键不登记;类型非法(scheduler.PARAM_TYPES 单源)登记轮直接拒绝并回引导,不登记、零信封;例外:data_peek input 接受文件路径 list,整组校验后整组登记、批量一次执行(见【data_peek 重入】),list 元素含占位/非字符串/目录则整组拒绝带原值;data_peek input 为存在目录时不登记,转文件清单(list_files)待执行回显(目录≠文件,先列清单再选窥探文件)
+- 文件勾选卡(data_peek 专属,webui):起 run 即出卡(server.create_run 推 peek_select 事件),data_peek 缺参 need_params 时引导卡亦替换为文件勾选卡;目录浏览走只读接口 GET /api/files(单层列目录,默认项目根目录,合法后缀=.csv 与 tools/csv_peek.py 同源,合法文件排前且带复选框,双击文件夹进入,目录输入框跳转,勾选集合跨目录保留);点「登记」以 JSON 走现有对话登记链路(input=路径 list,复用登记复核,多文件批量一次执行),仅登记不执行,仍回复「继续」放行;卡随 step_start 自动撤下,历史回放同机制重建;合法文件整行点击即切换勾选(点复选框本身不双触发)
 - 工具侧拦截保留(AGENTS.md 协议 4.5):工具 Agent 被直调而缺参/参数非法时,自行落失败信封 status=「error」,error.code=「missing_param」/「invalid_param」,hint 给出可执行的下一步;你收到此类失败时转达 hint 并引导补参,停止等用户
 
 【通用工具调用】
@@ -42,7 +42,7 @@
 【决策点结构化确认契约】
 
 - 调度纪律(通用,覆盖 AGENTS.md 命名注册表全部标注「用户确认」的步骤,新增决策点自动适用):决策步成功信封 results.user_confirmed=false → 立即停止调度,只向用户呈现 summary 摘要并提示在确认卡完成确认;禁止自行填写或代填 decisions 内容,禁止抢跑任何下游步骤,禁止把 pending 字段(如 column_mapping={})解读为「工作未完成」而自行补做;确认写回 user_confirmed=true 后再按 WORKFLOW 继续
-- 交互位置统一事实源:webui 对话列嵌入 schema 驱动确认卡(webui/index.html renderConfirmCard,全决策点复用,新增决策点仅加渲染分支);终端入口仍自然语言
+- 交互位置统一事实源:webui 预览列【确认卡】视图嵌入 schema 驱动确认卡(webui/index.html renderConfirmCard,全决策点复用,新增决策点仅加渲染分支),文件勾选卡(data_peek)同入该视图;失败卡/缺参引导卡留对话列;卡族未处理淡红底+标题右侧红字加粗「待确认」,已处理淡蓝底撤徽标;新卡弹出自动切【确认卡】视图并滚动定位到卡;终端入口仍自然语言
 - 触发:webui 订阅 /api/runs/{run_id}/events,paused 终态事件携带决策步 results 即渲染确认卡;run 切换/刷新经 /api/runs/{run_id}/steps 的 locate 补渲染(信封即事实源);column_role_infer 读自身信封,pre_join_clean 读 column_role_infer 信封 feature 列(主表)与 analysis_pre_join_clean 分析信封(参考区与 clean_values 预填,经 locate results),final_var_select 读 analysis_final_var_select 分析信封(经 locate results),hyperparam_choose 读自身信封 candidates(已含 trials 排序与 SHAP 漂移摘要 3 列),fst_var_select 读 analysis_fst_var_select 信封(quantile_overview/sensitivity/presets 参考)并以 GET /api/runs/{run_id}/config 的 screen_rules 预填阈值编辑表;分析到达只刷新确认卡参考区——fst config 驱动阈值编辑表永不重建,清洗/final 卡已确认跳过重建;分析失败呈现提示+重新分析按钮;column_role_infer 按信封 results.phase 渲染——roles_pending 可编辑角色卡(单卡五列:所属文件/原始列名/角色/连接键/新列名;搜索筛选/批量归入角色),confirmed 收起
 - 回传:用户确认经 POST /api/runs/{run_id}/confirm 提交「{"step":<决策步英文名>,"decisions":{...}}」;门控 locate_next=paused 且 step 匹配,否则 409(禁抢跑);schema 校验缺字段/非法枚举 → 400 invalid_param,server 不生成默认值(禁代填);校验通过 → 写 run 级 config(runs/{run_id}/config.json)→ 更新信封(改动行 source=user_modified、user_confirmed=true),不进主 Agent LLM、不得当自然语言解读;确认写回视为调度放行:server 后台线程持 run 锁触发 scheduler.advance(dispatch_approved=True),执行下一步一步即停(过程事件经 /events),后续步骤仍须用户放行;并向对话历史追加系统注记;终端入口自然语言确认仍由主 Agent 解析交工具 Agent
 - 通路2 触发:用户明确「我自己填」→ 主 Agent 调 preprocess_agent(step=column_role_infer, mode=manual) 产空角色表;默认通路1 由预处理 Agent 内部 LLM 推断,主 Agent 只调度不推断
@@ -141,10 +141,10 @@
 - JSON 入参登记不构成放行:只登记+回显,不执行
 - 双门纪律:执行前调度确认门(本条)+决策步执行后结果确认门(user_confirmed,【决策点结构化确认契约】不变)均须通过,缺一不得推进下游
 
-3. data_peek 重入与多文件拆分
-- 数据窥探(data_peek)支持多文件:input 接受单文件路径字符串或文件路径 list;为 list 时 server 自动拆分——首文件登记执行,余值入 peek 拆分队列(session.peek_queue,随会话记忆持久化),每轮窥探成功后自动登记下一个文件并置重入标记,下一放行轮以 rerun_step="data_peek" 执行,逐轮一文件直至队列清空;队列注记随用户消息附上,你按注记向用户说明剩余文件数
-- 新登记替换旧队列:单文件新登记清空旧队列;信封已存在且用户新登记该步入参时,调用方(server/main.py)记重入标记,放行轮强制重执行该步;调度门/缺参门照常生效
-- 工具侧 input 契约仍为单文件路径字符串(类型表单源 scheduler.PARAM_TYPES),拆分是 server 层行为;list 元素含占位/非字符串/目录则整组拒绝带原值(见【缺参引导】登记复核),不登记、零信封
+3. data_peek 重入与多文件批量
+- 数据窥探(data_peek)支持多文件:input 接受单文件路径字符串或文件路径 list,整组登记后一次放行批量执行全部文件(无拆分队列);非法文件逐条记 summary.failed(部分成功,信封仍 success),整批全失败则该步失败;你按 summary 向用户一并呈现全部窥探结果与失败清单
+- 重入:信封已存在且用户新登记该步入参时,调用方(server/main.py)记重入标记,放行轮以 rerun_step="data_peek" 强制重执行该步;调度门/缺参门照常生效
+- 类型表单源 scheduler.PARAM_TYPES(str|list);list 元素含占位/非字符串/目录则整组拒绝带原值(见【缺参引导】登记复核),不登记、零信封
 
 4. 提示词层
 - 主 Agent 收到 await_dispatch 只呈现「下一步为『中文名(英文名)』,回复『继续』后执行」;本轮 executed 非空时先按执行序出调度参数块,再呈现待放行下一步
